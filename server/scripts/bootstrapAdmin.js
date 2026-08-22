@@ -1,0 +1,50 @@
+import { config as loadEnvironment } from "dotenv";
+import { createInterface } from "node:readline/promises";
+import { stdin, stdout } from "node:process";
+import { createPool } from "../config/db.js";
+import { loadConfig } from "../config/env.js";
+import { createAdminUserService } from "../services/adminUserService.js";
+
+loadEnvironment();
+const config = loadConfig();
+const pool = createPool(config.database);
+const prompt = createInterface({ input: stdin, output: stdout });
+
+try {
+  const count = await pool.query(
+    "SELECT count(*)::integer AS count FROM admin_users"
+  );
+  if (count.rows[0].count !== 0) {
+    throw new Error(
+      "Bootstrap is allowed only when no Admin or Staff users exist."
+    );
+  }
+  const name = await prompt.question("Initial Admin name: ");
+  const email = await prompt.question("Initial Admin email: ");
+  const confirmation = await prompt.question(
+    "Create the initial Admin? Type CREATE: "
+  );
+  if (confirmation !== "CREATE") throw new Error("Bootstrap cancelled.");
+
+  const service = createAdminUserService({
+    pool,
+    clientUrl: config.clientUrl,
+    authConfig: config.auth,
+  });
+  const result = await service.createUser({
+    name,
+    email,
+    role: "admin",
+    actorUserId: null,
+  });
+  stdout.write(
+    "Initial Admin created. Deliver this one-time setup link securely:\n"
+  );
+  stdout.write(`${result.setupUrl}\n`);
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
+} finally {
+  prompt.close();
+  await pool.end();
+}

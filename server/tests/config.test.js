@@ -3,6 +3,9 @@ import test from "node:test";
 import { loadConfig } from "../config/env.js";
 
 const VALID_ENVIRONMENT = {
+  NODE_ENV: "development",
+  ADMIN_COOKIE_SAME_SITE: "lax",
+  AUTH_RATE_LIMIT_HMAC_KEY: "12345678901234567890123456789012",
   DB_HOST: "localhost",
   DB_PORT: "5432",
   DB_NAME: "cosmic_beauty",
@@ -14,8 +17,17 @@ test("loadConfig normalizes valid configuration and applies defaults", () => {
   const config = loadConfig(VALID_ENVIRONMENT);
 
   assert.deepEqual(config, {
+    nodeEnvironment: "development",
     port: 5000,
     clientUrl: "http://localhost:5173",
+    auth: {
+      cookieSameSite: "lax",
+      cookieSecure: false,
+      rateLimitHmacKey: "12345678901234567890123456789012",
+      sessionTtlMilliseconds: 28_800_000,
+      passwordTokenTtlMilliseconds: 3_600_000,
+      bcryptCost: 12,
+    },
     database: {
       host: "localhost",
       port: 5432,
@@ -26,6 +38,7 @@ test("loadConfig normalizes valid configuration and applies defaults", () => {
   });
   assert.equal(Object.isFrozen(config), true);
   assert.equal(Object.isFrozen(config.database), true);
+  assert.equal(Object.isFrozen(config.auth), true);
 });
 
 test("loadConfig accepts explicit server and client settings", () => {
@@ -64,5 +77,17 @@ test("loadConfig rejects a non-HTTP client URL", () => {
   assert.throws(
     () => loadConfig({ ...VALID_ENVIRONMENT, CLIENT_URL: "ftp://example.com" }),
     /CLIENT_URL must be a valid HTTP or HTTPS URL/
+  );
+});
+
+test("loadConfig requires approved cookie and HMAC configuration", () => {
+  assert.throws(
+    () => loadConfig({ ...VALID_ENVIRONMENT, ADMIN_COOKIE_SAME_SITE: "none" }),
+    /ADMIN_COOKIE_SAME_SITE must be lax/
+  );
+  assert.throws(
+    () =>
+      loadConfig({ ...VALID_ENVIRONMENT, AUTH_RATE_LIMIT_HMAC_KEY: "short" }),
+    /at least 32 bytes/
   );
 });

@@ -1,0 +1,57 @@
+import { Router } from "express";
+import { createAdminUserController } from "../controllers/adminUserController.js";
+import { authorizeRoles } from "../middleware/authorizeRoles.js";
+import { requireJson } from "../middleware/validateRequest.js";
+import { ADMIN_ROLES } from "../utils/adminPermissions.js";
+
+export function createAdminUserRoutes({
+  adminUserService,
+  authenticateAdmin,
+  csrfProtection,
+  requireTrustedOrigin,
+}) {
+  const router = Router();
+  const controller = createAdminUserController({ adminUserService });
+
+  router.use(authenticateAdmin, authorizeRoles(ADMIN_ROLES.ADMIN));
+  router.get("/", controller.list);
+  router.post(
+    "/",
+    requireTrustedOrigin,
+    requireJson,
+    csrfProtection,
+    controller.create
+  );
+  router.patch(
+    "/:id/role",
+    requireTrustedOrigin,
+    requireJson,
+    csrfProtection,
+    controller.changeRole
+  );
+  router.post(
+    "/:id/setup-link",
+    requireTrustedOrigin,
+    csrfProtection,
+    controller.setupLink
+  );
+  router.post(
+    "/:id/reset-link",
+    requireTrustedOrigin,
+    csrfProtection,
+    controller.resetLink
+  );
+  router.post(
+    "/:id/deactivate",
+    requireTrustedOrigin,
+    csrfProtection,
+    controller.deactivate
+  );
+  router.post(
+    "/:id/reactivate",
+    requireTrustedOrigin,
+    csrfProtection,
+    controller.reactivate
+  );
+  return router;
+}

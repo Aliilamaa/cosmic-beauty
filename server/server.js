@@ -2,12 +2,18 @@ import { config as loadEnvironment } from "dotenv";
 import { createApp } from "./app.js";
 import { createPool } from "./config/db.js";
 import { loadConfig } from "./config/env.js";
+import { startMaintenanceService } from "./services/maintenanceService.js";
 
 async function startServer() {
   loadEnvironment();
   const config = loadConfig();
   const pool = createPool(config.database);
-  const app = createApp({ clientUrl: config.clientUrl, pool });
+  const app = createApp({
+    clientUrl: config.clientUrl,
+    pool,
+    authConfig: config.auth,
+  });
+  const stopMaintenance = startMaintenanceService({ pool });
 
   const server = app.listen(config.port, () => {
     console.log(
@@ -23,6 +29,7 @@ async function startServer() {
     }
 
     isShuttingDown = true;
+    stopMaintenance();
     console.log(`${signal} received. Shutting down Cosmic Beauty server.`);
 
     server.close(async (serverError) => {

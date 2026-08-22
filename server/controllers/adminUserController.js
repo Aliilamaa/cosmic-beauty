@@ -1,0 +1,96 @@
+function publicUser(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    email: row.email,
+    role: row.role,
+    isActive: row.is_active ?? row.isActive,
+    passwordSetAt: row.password_set_at ?? row.passwordSetAt,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function createAdminUserController({ adminUserService }) {
+  return {
+    async list(_request, response, next) {
+      try {
+        const users = await adminUserService.listUsers();
+        response.status(200).json({ users: users.map(publicUser) });
+      } catch (error) {
+        next(error);
+      }
+    },
+    async create(request, response, next) {
+      try {
+        const result = await adminUserService.createUser({
+          ...request.body,
+          actorUserId: request.adminUser.id,
+        });
+        response.status(201).json(result);
+      } catch (error) {
+        next(error);
+      }
+    },
+    async changeRole(request, response, next) {
+      try {
+        const user = await adminUserService.changeRole({
+          userId: request.params.id,
+          role: request.body.role,
+          actorUserId: request.adminUser.id,
+        });
+        response.status(200).json({ user: publicUser(user) });
+      } catch (error) {
+        next(error);
+      }
+    },
+    async deactivate(request, response, next) {
+      try {
+        const user = await adminUserService.setActive({
+          userId: request.params.id,
+          isActive: false,
+          actorUserId: request.adminUser.id,
+        });
+        response.status(200).json({ user: publicUser(user) });
+      } catch (error) {
+        next(error);
+      }
+    },
+    async reactivate(request, response, next) {
+      try {
+        const user = await adminUserService.setActive({
+          userId: request.params.id,
+          isActive: true,
+          actorUserId: request.adminUser.id,
+        });
+        response.status(200).json({ user: publicUser(user) });
+      } catch (error) {
+        next(error);
+      }
+    },
+    async setupLink(request, response, next) {
+      try {
+        const result = await adminUserService.generatePasswordLink({
+          userId: request.params.id,
+          purpose: "setup",
+          actorUserId: request.adminUser.id,
+        });
+        response.status(200).json(result);
+      } catch (error) {
+        next(error);
+      }
+    },
+    async resetLink(request, response, next) {
+      try {
+        const result = await adminUserService.generatePasswordLink({
+          userId: request.params.id,
+          purpose: "reset",
+          actorUserId: request.adminUser.id,
+        });
+        response.status(200).json(result);
+      } catch (error) {
+        next(error);
+      }
+    },
+  };
+}

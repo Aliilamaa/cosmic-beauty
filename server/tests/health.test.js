@@ -4,9 +4,21 @@ import test from "node:test";
 import { createApp } from "../app.js";
 
 const CLIENT_URL = "http://localhost:5173";
+const AUTH_CONFIG = {
+  bcryptCost: 12,
+  cookieSameSite: "lax",
+  cookieSecure: false,
+  passwordTokenTtlMilliseconds: 3_600_000,
+  rateLimitHmacKey: "12345678901234567890123456789012",
+  sessionTtlMilliseconds: 28_800_000,
+};
 
 async function withTestServer(pool, callback) {
-  const app = createApp({ clientUrl: CLIENT_URL, pool });
+  const app = createApp({
+    clientUrl: CLIENT_URL,
+    pool,
+    authConfig: AUTH_CONFIG,
+  });
   const server = app.listen(0);
 
   await once(server, "listening");

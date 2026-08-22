@@ -4,6 +4,7 @@
   "main": "index.js",
   "scripts": {
     "dev": "concurrently \"npm run dev --prefix client\" \"npm run dev --prefix server\"",
+    "test": "npm run test --prefix server",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "npm run lint --prefix client && npm run lint --prefix server",

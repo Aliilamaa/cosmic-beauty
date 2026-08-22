@@ -1,54 +1,59 @@
-import express from "express";
-import cors from "cors";
-import helmet from "helmet";
-import cookieParser from "cookie-parser";
-import dotenv from "dotenv";
-import pool from "./config/db.js";
-dotenv.config();
+import { config as loadEnvironment } from "dotenv";
+import { createApp } from "./app.js";
+import { createPool } from "./config/db.js";
+import { loadConfig } from "./config/env.js";
 
-const app = express();
+async function startServer() {
+  loadEnvironment();
+  const config = loadConfig();
+  const pool = createPool(config.database);
+  const app = createApp({ clientUrl: config.clientUrl, pool });
 
-const PORT = process.env.PORT || 5000;
-
-app.use(helmet());
-
-app.use(
-  cors({
-    origin: process.env.CLIENT_URL || "http://localhost:5173",
-    credentials: true,
-  })
-);
-
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
-app.use(cookieParser());
-
-app.get("/api/health", (req, res) => {
-  res.status(200).json({
-    status: "ok",
-    message: "Cosmic Beauty API is running",
+  const server = app.listen(config.port, () => {
+    console.log(
+      `Cosmic Beauty server running on http://localhost:${config.port}`
+    );
   });
-});
 
-app.listen(PORT, () => {
-  console.log(`Cosmic Beauty server running on http://localhost:${PORT}`);
-});
+  let isShuttingDown = false;
 
-app.get("/api/db-health", async (req, res) => {
-  try {
-    const result = await pool.query("SELECT NOW()");
+  async function shutdown(signal) {
+    if (isShuttingDown) {
+      return;
+    }
 
-    res.status(200).json({
-      status: "ok",
-      message: "PostgreSQL connection successful",
-      databaseTime: result.rows[0].now,
-    });
-  } catch (error) {
-    console.error("Database connection error:", error);
+    isShuttingDown = true;
+    console.log(`${signal} received. Shutting down Cosmic Beauty server.`);
 
-    res.status(500).json({
-      status: "error",
-      message: "PostgreSQL connection failed",
+    server.close(async (serverError) => {
+      try {
+        await pool.end();
+      } catch (databaseError) {
+        console.error(
+          "Failed to close PostgreSQL pool:",
+          databaseError.message
+        );
+        process.exitCode = 1;
+      }
+
+      if (serverError) {
+        console.error("Failed to close HTTP server:", serverError.message);
+        process.exitCode = 1;
+      }
     });
   }
+
+  server.on("error", async (error) => {
+    console.error("Failed to start Cosmic Beauty server:", error.message);
+    await pool.end();
+    process.exitCode = 1;
+  });
+
+  process.once("SIGINT", () => shutdown("SIGINT"));
+  process.once("SIGTERM", () => shutdown("SIGTERM"));
+}
+
+await startServer().catch((error) => {
+  console.error("Cosmic Beauty server startup failed:", error.message);
+  process.exitCode = 1;
 });

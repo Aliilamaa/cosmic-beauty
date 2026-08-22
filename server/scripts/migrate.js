@@ -1,5 +1,7 @@
-import "dotenv/config";
+import { fileURLToPath } from "node:url";
+import { config as loadEnvironment } from "dotenv";
 import { runner } from "node-pg-migrate";
+import { loadConfig } from "../config/env.js";
 
 const direction = process.argv[2];
 
@@ -8,16 +10,15 @@ if (!["up", "down"].includes(direction)) {
   process.exit(1);
 }
 
-await runner({
-  databaseUrl: {
-    host: process.env.DB_HOST,
-    port: Number(process.env.DB_PORT),
-    database: process.env.DB_NAME,
-    user: process.env.DB_USER,
-    password: process.env.DB_PASSWORD,
-  },
+loadEnvironment();
+const config = loadConfig();
+const migrationsDirectory = fileURLToPath(
+  new URL("../db/migrations", import.meta.url)
+);
 
-  dir: "db/migrations",
+await runner({
+  databaseUrl: config.database,
+  dir: migrationsDirectory,
   migrationsTable: "pgmigrations",
   direction,
   count: direction === "down" ? 1 : undefined,

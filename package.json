@@ -1,0 +1,29 @@
+{
+  "name": "cosmic-beauty",
+  "version": "1.0.0",
+  "main": "index.js",
+  "scripts": {
+    "dev": "concurrently \"npm run dev --prefix client\" \"npm run dev --prefix server\"",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "lint": "npm run lint --prefix client && npm run lint --prefix server",
+    "db:migrate": "npm run migrate:up --prefix server",
+    "db:rollback": "npm run migrate:down --prefix server"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Aliilamaa/cosmic-beauty.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/Aliilamaa/cosmic-beauty/issues"
+  },
+  "homepage": "https://github.com/Aliilamaa/cosmic-beauty#readme",
+  "description": "",
+  "devDependencies": {
+    "concurrently": "^10.0.5",
+    "prettier": "^3.9.6"
+  }
+}

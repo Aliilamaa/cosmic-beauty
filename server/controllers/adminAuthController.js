@@ -15,7 +15,7 @@ export function createAdminAuthController({ authService, authConfig }) {
     async login(request, response, next) {
       try {
         const result = await authService.login({
-          email: request.body.email,
+          username: request.body.username,
           password: request.body.password,
           sourceAddress: request.socket.remoteAddress,
         });

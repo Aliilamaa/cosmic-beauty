@@ -113,6 +113,7 @@ export function createApp({ clientUrl, pool, authConfig, imageStorage }) {
       authenticateAdmin,
       csrfProtection,
       requireTrustedOrigin,
+      authConfig,
     })
   );
   app.use(

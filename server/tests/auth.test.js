@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import bcrypt from "bcryptjs";
 import {
   getPasswordMetrics,
   normalizeEmail,
+  normalizeUsername,
   validatePassword,
+  validateUsername,
 } from "../utils/validation.js";
+import { createAuthService } from "../services/authService.js";
+import { createLoginRateLimitService } from "../services/loginRateLimitService.js";
 
 test("password validation accepts 72 ASCII bytes and rejects 73", () => {
   assert.equal(validatePassword("a".repeat(72)), "a".repeat(72));
@@ -30,4 +35,205 @@ test("password validation does not trim or normalize", () => {
 
 test("email normalization trims and lowercases only email identifiers", () => {
   assert.equal(normalizeEmail("  ADMIN@Example.COM "), "admin@example.com");
+});
+
+test("username normalization and validation enforce the approved contract", () => {
+  assert.equal(normalizeUsername("  Team.Member-2  "), "team.member-2");
+  for (const username of ["ali", "staff.01", "beauty_team", "manager-2"]) {
+    assert.equal(validateUsername(username), username);
+  }
+  for (const username of [
+    "ab",
+    "_staff",
+    "staff-",
+    "staff..one",
+    "téam",
+    "a".repeat(33),
+    "admin",
+    "cosmic_beauty",
+  ]) {
+    assert.throws(() => validateUsername(username), /Username|reserved/);
+  }
+});
+
+test("login normalizes usernames and does not query by email", async () => {
+  const calls = [];
+  const rateCalls = [];
+  const pool = {
+    async query(sql, parameters) {
+      calls.push({ sql, parameters });
+      if (sql.includes("FROM admin_users")) return { rows: [], rowCount: 0 };
+      if (sql.includes("INSERT INTO audit_events")) {
+        return { rows: [], rowCount: 1 };
+      }
+      throw new Error(`Unexpected query: ${sql}`);
+    },
+  };
+  const service = createAuthService({
+    pool,
+    authConfig: { bcryptCost: 4 },
+    rateLimitService: {
+      async assertAllowed(...args) {
+        rateCalls.push(["allowed", ...args]);
+      },
+      async recordFailure(...args) {
+        rateCalls.push(["failure", ...args]);
+      },
+      async clearPair() {
+        throw new Error("A failed login must not clear its limiter");
+      },
+    },
+  });
+
+  await assert.rejects(
+    service.login({
+      username: "  Team.Member  ",
+      password: "incorrect passphrase",
+      sourceAddress: "test-source",
+    }),
+    (error) =>
+      error.status === 401 &&
+      error.code === "INVALID_CREDENTIALS" &&
+      error.message === "Unable to sign in with those credentials"
+  );
+
+  assert.match(calls[0].sql, /WHERE username = \$1/);
+  assert.doesNotMatch(calls[0].sql, /WHERE email/);
+  assert.deepEqual(calls[0].parameters, ["team.member"]);
+  assert.deepEqual(rateCalls, [
+    ["allowed", "team.member", "test-source"],
+    ["failure", "team.member", "test-source"],
+  ]);
+});
+
+test("successful username login preserves sessions and returns username and email", async () => {
+  const password = "valid test passphrase";
+  const passwordHash = await bcrypt.hash(password, 4);
+  const transactionQueries = [];
+  let released = false;
+  const client = {
+    async query(sql) {
+      transactionQueries.push(sql);
+      return { rows: [], rowCount: 1 };
+    },
+    release() {
+      released = true;
+    },
+  };
+  const rateCalls = [];
+  const service = createAuthService({
+    pool: {
+      async query(sql, parameters) {
+        assert.match(sql, /FROM admin_users WHERE username = \$1/);
+        assert.deepEqual(parameters, ["team.member"]);
+        return {
+          rows: [
+            {
+              id: "user-id",
+              name: "Team Member",
+              username: "team.member",
+              email: "team@example.test",
+              role: "staff",
+              password_hash: passwordHash,
+              is_active: true,
+            },
+          ],
+          rowCount: 1,
+        };
+      },
+      connect: async () => client,
+    },
+    authConfig: { bcryptCost: 4, sessionTtlMilliseconds: 60_000 },
+    rateLimitService: {
+      async assertAllowed(...args) {
+        rateCalls.push(["allowed", ...args]);
+      },
+      async recordFailure() {
+        throw new Error("A successful login must not record a failure");
+      },
+      async clearPair(...args) {
+        rateCalls.push(["clear", ...args]);
+      },
+    },
+  });
+
+  const result = await service.login({
+    username: " TEAM.MEMBER ",
+    password,
+    sourceAddress: "test-source",
+  });
+  assert.deepEqual(result.user, {
+    id: "user-id",
+    name: "Team Member",
+    username: "team.member",
+    email: "team@example.test",
+    role: "staff",
+  });
+  assert.equal(typeof result.sessionToken, "string");
+  assert.equal(typeof result.csrfToken, "string");
+  assert.ok(transactionQueries.includes("BEGIN"));
+  assert.ok(transactionQueries.includes("COMMIT"));
+  assert.equal(released, true);
+  assert.deepEqual(rateCalls, [
+    ["allowed", "team.member", "test-source"],
+    ["clear", "team.member", "test-source"],
+  ]);
+});
+
+test("an email-shaped login identifier receives the generic failure", async () => {
+  const service = createAuthService({
+    pool: {
+      async query(sql) {
+        if (sql.includes("FROM admin_users")) return { rows: [], rowCount: 0 };
+        if (sql.includes("INSERT INTO audit_events")) {
+          return { rows: [], rowCount: 1 };
+        }
+        throw new Error(`Unexpected query: ${sql}`);
+      },
+    },
+    authConfig: { bcryptCost: 4 },
+    rateLimitService: {
+      assertAllowed: async () => {},
+      recordFailure: async () => {},
+      clearPair: async () => {},
+    },
+  });
+  await assert.rejects(
+    service.login({
+      username: "person@example.test",
+      password: "incorrect passphrase",
+      sourceAddress: "test-source",
+    }),
+    (error) => error.status === 401 && error.code === "INVALID_CREDENTIALS"
+  );
+});
+
+test("login throttling uses username scopes and approved limits", async () => {
+  const queries = [];
+  const service = createLoginRateLimitService({
+    pool: {
+      async query(sql, parameters) {
+        queries.push({ sql, parameters });
+        return { rows: [], rowCount: 0 };
+      },
+    },
+    hmacKey: "x".repeat(32),
+  });
+  await service.assertAllowed("team.member", "test-source");
+  await service.recordFailure("team.member", "test-source");
+  await service.clearPair("team.member", "test-source");
+
+  const inserts = queries.filter(({ sql }) =>
+    sql.includes("INSERT INTO auth_rate_limits")
+  );
+  assert.equal(inserts.length, 2);
+  assert.deepEqual(
+    inserts.map(({ parameters }) => parameters.slice(1)),
+    [
+      ["username", 15, 10],
+      ["username_source", 15, 5],
+    ]
+  );
+  assert.match(queries.at(-1).sql, /DELETE FROM auth_rate_limits/);
+  assert.equal(queries.at(-1).parameters[0], inserts[1].parameters[0]);
 });

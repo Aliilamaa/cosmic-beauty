@@ -4,7 +4,7 @@ import { AppError } from "../utils/appError.js";
 import { createId, createOpaqueToken, hashToken } from "../utils/authTokens.js";
 import {
   getPasswordMetrics,
-  normalizeEmail,
+  normalizeUsername,
   validatePassword,
 } from "../utils/validation.js";
 
@@ -54,17 +54,27 @@ export function createAuthService({ pool, authConfig, rateLimitService }) {
   }
 
   function publicUser(row) {
-    return { id: row.id, name: row.name, email: row.email, role: row.role };
+    return {
+      id: row.id,
+      name: row.name,
+      username: row.username,
+      email: row.email,
+      role: row.role,
+    };
   }
 
-  async function login({ email: submittedEmail, password, sourceAddress }) {
-    const email = normalizeEmail(submittedEmail);
-    await rateLimitService.assertAllowed(email, sourceAddress);
+  async function login({
+    username: submittedUsername,
+    password,
+    sourceAddress,
+  }) {
+    const username = normalizeUsername(submittedUsername);
+    await rateLimitService.assertAllowed(username, sourceAddress);
 
     const result = await pool.query(
-      `SELECT id, name, email, role, password_hash, is_active
-       FROM admin_users WHERE email = $1`,
-      [email]
+      `SELECT id, name, username, email, role, password_hash, is_active
+       FROM admin_users WHERE username = $1`,
+      [username]
     );
     const user = result.rows[0];
     const metrics = getPasswordMetrics(password);
@@ -78,7 +88,7 @@ export function createAuthService({ pool, authConfig, rateLimitService }) {
     );
 
     if (!user || !user.is_active || !user.password_hash || !passwordMatches) {
-      await rateLimitService.recordFailure(email, sourceAddress);
+      await rateLimitService.recordFailure(username, sourceAddress);
       await recordAudit(pool, {
         action: "auth.login_failed",
         targetType: "admin_user",
@@ -105,7 +115,7 @@ export function createAuthService({ pool, authConfig, rateLimitService }) {
       });
       return token;
     });
-    await rateLimitService.clearPair(email, sourceAddress);
+    await rateLimitService.clearPair(username, sourceAddress);
     return {
       user: publicUser(user),
       sessionId,
@@ -126,7 +136,8 @@ export function createAuthService({ pool, authConfig, rateLimitService }) {
          AND session.expires_at > now()
          AND admin_user.is_active
        RETURNING session.id AS session_id, session.expires_at,
-         admin_user.id, admin_user.name, admin_user.email, admin_user.role`,
+         admin_user.id, admin_user.name, admin_user.username,
+         admin_user.email, admin_user.role`,
       [hashToken(sessionToken)]
     );
     if (result.rowCount === 0) return null;

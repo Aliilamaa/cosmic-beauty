@@ -5,6 +5,7 @@ import {
   validateEmail,
   validateName,
   validateRole,
+  validateUsername,
 } from "../utils/validation.js";
 
 export function createAdminUserService({ pool, clientUrl, authConfig }) {
@@ -17,7 +18,20 @@ export function createAdminUserService({ pool, clientUrl, authConfig }) {
       return result;
     } catch (error) {
       await client.query("ROLLBACK");
-      if (error.code === "23505") {
+      if (
+        error.code === "23505" &&
+        error.constraint === "admin_users_username_key"
+      ) {
+        throw new AppError(
+          409,
+          "A user with that username already exists",
+          "USERNAME_CONFLICT"
+        );
+      }
+      if (
+        error.code === "23505" &&
+        error.constraint === "admin_users_email_key"
+      ) {
         throw new AppError(
           409,
           "A user with that email already exists",
@@ -65,24 +79,25 @@ export function createAdminUserService({ pool, clientUrl, authConfig }) {
 
   async function listUsers() {
     const result = await pool.query(
-      `SELECT id, name, email, role, is_active, password_set_at, created_at, updated_at
-       FROM admin_users ORDER BY created_at, email`
+      `SELECT id, name, username, email, role, is_active, password_set_at, created_at, updated_at
+       FROM admin_users ORDER BY created_at, username`
     );
     return result.rows;
   }
 
-  async function createUser({ name, email, role, actorUserId }) {
+  async function createUser({ name, username, email, role, actorUserId }) {
     const user = {
       id: createId(),
       name: validateName(name),
+      username: validateUsername(username),
       email: validateEmail(email),
       role: validateRole(role),
     };
     return withTransaction(async (client) => {
       await client.query(
-        `INSERT INTO admin_users (id, name, email, role, created_by)
-         VALUES ($1, $2, $3, $4, $5)`,
-        [user.id, user.name, user.email, user.role, actorUserId]
+        `INSERT INTO admin_users (id, name, username, email, role, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [user.id, user.name, user.username, user.email, user.role, actorUserId]
       );
       const setupUrl = await insertPasswordToken(
         client,
@@ -104,12 +119,60 @@ export function createAdminUserService({ pool, clientUrl, authConfig }) {
     });
   }
 
+  async function changeUsername({
+    userId,
+    username,
+    currentUsername,
+    actorUserId,
+  }) {
+    const nextUsername = validateUsername(username);
+    const expectedUsername = validateUsername(currentUsername);
+    if (nextUsername === expectedUsername) {
+      throw new AppError(
+        422,
+        "New username must be different from the current username",
+        "VALIDATION_ERROR"
+      );
+    }
+    return withTransaction(async (client) => {
+      const result = await client.query(
+        `UPDATE admin_users SET username = $1, updated_at = now()
+         WHERE id = $2 AND username = $3
+         RETURNING id, name, username, email, role, is_active, password_set_at`,
+        [nextUsername, userId, expectedUsername]
+      );
+      if (result.rowCount !== 1) {
+        throw new AppError(
+          409,
+          "The user changed. Reload and try again",
+          "USER_CONFLICT"
+        );
+      }
+      await client.query(
+        `UPDATE admin_sessions SET revoked_at = now(), revoked_reason = 'username_changed'
+         WHERE user_id = $1 AND revoked_at IS NULL`,
+        [userId]
+      );
+      await recordAudit(client, {
+        actorUserId,
+        action: "admin_user.username_changed",
+        targetType: "admin_user",
+        targetId: userId,
+        metadata: {
+          previousUsername: expectedUsername,
+          username: nextUsername,
+        },
+      });
+      return result.rows[0];
+    });
+  }
+
   async function changeRole({ userId, role, actorUserId }) {
     const nextRole = validateRole(role);
     return withTransaction(async (client) => {
       const result = await client.query(
         `UPDATE admin_users SET role = $1, updated_at = now()
-         WHERE id = $2 RETURNING id, name, email, role, is_active, password_set_at`,
+         WHERE id = $2 RETURNING id, name, username, email, role, is_active, password_set_at`,
         [nextRole, userId]
       );
       if (result.rowCount !== 1)
@@ -135,9 +198,9 @@ export function createAdminUserService({ pool, clientUrl, authConfig }) {
       const result = await client.query(
         `UPDATE admin_users SET is_active = $1,
            deactivated_at = CASE WHEN $1 THEN NULL ELSE now() END,
-           deactivated_by = CASE WHEN $1 THEN NULL ELSE $2 END,
+           deactivated_by = CASE WHEN $1 THEN NULL ELSE $2::uuid END,
            updated_at = now()
-         WHERE id = $3 RETURNING id, name, email, role, is_active, password_set_at`,
+         WHERE id = $3 RETURNING id, name, username, email, role, is_active, password_set_at`,
         [isActive, actorUserId, userId]
       );
       if (result.rowCount !== 1)
@@ -206,6 +269,7 @@ export function createAdminUserService({ pool, clientUrl, authConfig }) {
 
   return {
     changeRole,
+    changeUsername,
     createUser,
     generatePasswordLink,
     listUsers,

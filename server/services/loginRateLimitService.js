@@ -2,24 +2,27 @@ import { AppError } from "../utils/appError.js";
 import { hmacIdentifier } from "../utils/authTokens.js";
 
 const WINDOW_MINUTES = 15;
-const LIMITS = Object.freeze({ email: 10, email_source: 5 });
+const LIMITS = Object.freeze({ username: 10, username_source: 5 });
 
 export function createLoginRateLimitService({ pool, hmacKey }) {
-  function keysFor(email, sourceAddress) {
+  function keysFor(username, sourceAddress) {
     return [
-      { scope: "email", key: hmacIdentifier(`email:${email}`, hmacKey) },
       {
-        scope: "email_source",
+        scope: "username",
+        key: hmacIdentifier(`username:${username}`, hmacKey),
+      },
+      {
+        scope: "username_source",
         key: hmacIdentifier(
-          `email_source:${email}:${sourceAddress || "unknown"}`,
+          `username_source:${username}:${sourceAddress || "unknown"}`,
           hmacKey
         ),
       },
     ];
   }
 
-  async function assertAllowed(email, sourceAddress) {
-    const keys = keysFor(email, sourceAddress);
+  async function assertAllowed(username, sourceAddress) {
+    const keys = keysFor(username, sourceAddress);
     const result = await pool.query(
       `SELECT blocked_until FROM auth_rate_limits
        WHERE key_hash = ANY($1::char(64)[]) AND blocked_until > now()`,
@@ -34,8 +37,8 @@ export function createLoginRateLimitService({ pool, hmacKey }) {
     }
   }
 
-  async function recordFailure(email, sourceAddress) {
-    for (const { scope, key } of keysFor(email, sourceAddress)) {
+  async function recordFailure(username, sourceAddress) {
+    for (const { scope, key } of keysFor(username, sourceAddress)) {
       const threshold = LIMITS[scope];
       await pool.query(
         `INSERT INTO auth_rate_limits
@@ -58,9 +61,9 @@ export function createLoginRateLimitService({ pool, hmacKey }) {
     }
   }
 
-  async function clearPair(email, sourceAddress) {
-    const pair = keysFor(email, sourceAddress).find(
-      ({ scope }) => scope === "email_source"
+  async function clearPair(username, sourceAddress) {
+    const pair = keysFor(username, sourceAddress).find(
+      ({ scope }) => scope === "username_source"
     );
     await pool.query("DELETE FROM auth_rate_limits WHERE key_hash = $1", [
       pair.key,

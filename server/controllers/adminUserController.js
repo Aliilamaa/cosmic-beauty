@@ -1,7 +1,10 @@
+import { SESSION_COOKIE_NAME } from "./adminAuthController.js";
+
 function publicUser(row) {
   return {
     id: row.id,
     name: row.name,
+    username: row.username,
     email: row.email,
     role: row.role,
     isActive: row.is_active ?? row.isActive,
@@ -11,12 +14,39 @@ function publicUser(row) {
   };
 }
 
-export function createAdminUserController({ adminUserService }) {
+export function createAdminUserController({ adminUserService, authConfig }) {
+  function clearSessionCookie(response) {
+    response.clearCookie(SESSION_COOKIE_NAME, {
+      httpOnly: true,
+      secure: authConfig.cookieSecure,
+      sameSite: authConfig.cookieSameSite,
+      path: "/",
+    });
+  }
+
   return {
     async list(_request, response, next) {
       try {
         const users = await adminUserService.listUsers();
         response.status(200).json({ users: users.map(publicUser) });
+      } catch (error) {
+        next(error);
+      }
+    },
+    async changeUsername(request, response, next) {
+      try {
+        const user = await adminUserService.changeUsername({
+          userId: request.params.id,
+          username: request.body.username,
+          currentUsername: request.body.currentUsername,
+          actorUserId: request.adminUser.id,
+        });
+        const requiresReauthentication = request.adminUser.id === user.id;
+        if (requiresReauthentication) clearSessionCookie(response);
+        response.status(200).json({
+          user: publicUser(user),
+          requiresReauthentication,
+        });
       } catch (error) {
         next(error);
       }

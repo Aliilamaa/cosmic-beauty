@@ -9,9 +9,13 @@ export function createAdminUserRoutes({
   authenticateAdmin,
   csrfProtection,
   requireTrustedOrigin,
+  authConfig,
 }) {
   const router = Router();
-  const controller = createAdminUserController({ adminUserService });
+  const controller = createAdminUserController({
+    adminUserService,
+    authConfig,
+  });
 
   router.use(authenticateAdmin, authorizeRoles(ADMIN_ROLES.ADMIN));
   router.get("/", controller.list);
@@ -21,6 +25,13 @@ export function createAdminUserRoutes({
     requireJson,
     csrfProtection,
     controller.create
+  );
+  router.patch(
+    "/:id/username",
+    requireTrustedOrigin,
+    requireJson,
+    csrfProtection,
+    controller.changeUsername
   );
   router.patch(
     "/:id/role",

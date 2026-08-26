@@ -22,7 +22,7 @@ try {
     await prompt.question("Admin email to recover: ")
   );
   const userResult = await pool.query(
-    "SELECT id, role, is_active FROM admin_users WHERE email = $1",
+    "SELECT id, username, role, is_active FROM admin_users WHERE email = $1",
     [email]
   );
   if (userResult.rowCount !== 1 || userResult.rows[0].role !== "admin") {
@@ -50,6 +50,7 @@ try {
     purpose: "reset",
     actorUserId: null,
   });
+  stdout.write(`Admin username: ${userResult.rows[0].username}\n`);
   stdout.write("Admin recovered. Deliver this one-time reset link securely:\n");
   stdout.write(`${result.url}\n`);
 } catch (error) {

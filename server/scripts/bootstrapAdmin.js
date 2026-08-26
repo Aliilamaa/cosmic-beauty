@@ -20,6 +20,7 @@ try {
     );
   }
   const name = await prompt.question("Initial Admin name: ");
+  const username = await prompt.question("Initial Admin username: ");
   const email = await prompt.question("Initial Admin email: ");
   const confirmation = await prompt.question(
     "Create the initial Admin? Type CREATE: "
@@ -33,6 +34,7 @@ try {
   });
   const result = await service.createUser({
     name,
+    username,
     email,
     role: "admin",
     actorUserId: null,

@@ -60,12 +60,20 @@ async function getMigrationCounts() {
     .filter(
       (entry) => entry.isFile() && /^\d+_[a-z0-9_]+[.]js$/i.test(entry.name)
     )
-    .map((entry) => entry.name);
+    .map((entry) => entry.name)
+    .sort();
+  const numbered = (minimum, maximum) =>
+    migrationNames.filter((name) => {
+      const number = Number.parseInt(name.split("_", 1)[0], 10);
+      return number >= minimum && number <= maximum;
+    });
   return {
+    names: migrationNames,
     total: migrationNames.length,
-    phaseThree: migrationNames.filter(
-      (name) => Number.parseInt(name.split("_", 1)[0], 10) >= 3
-    ).length,
+    phaseOneTwo: numbered(1, 2).length,
+    phaseThree: numbered(3, 5).length,
+    usernameAmendment: numbered(6, 6).length,
+    emailAmendment: numbered(7, 7).length,
   };
 }
 
@@ -140,14 +148,14 @@ function createMemoryImageStorage() {
   };
 }
 
-async function insertUser(role, email) {
+async function insertUser(role, username, email) {
   const id = createId();
   const hash = await bcrypt.hash(SYNTHETIC_PASSWORD, 4);
   await pool.query(
     `INSERT INTO admin_users
-       (id,name,email,role,password_hash,password_set_at)
-     VALUES ($1,$2,$3,$4,$5,now())`,
-    [id, `Synthetic ${role}`, email, role, hash]
+       (id,name,username,email,role,password_hash,password_set_at)
+     VALUES ($1,$2,$3,$4,$5,$6,now())`,
+    [id, `Synthetic ${role}`, username, email, role, hash]
   );
   return id;
 }
@@ -520,11 +528,11 @@ async function createActiveProduct(options) {
   return options.productService.getProduct(product.id);
 }
 
-async function login(apiUrl, email) {
+async function login(apiUrl, username) {
   const response = await fetch(`${apiUrl}/api/admin/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: CLIENT_URL },
-    body: JSON.stringify({ email, password: SYNTHETIC_PASSWORD }),
+    body: JSON.stringify({ username, password: SYNTHETIC_PASSWORD }),
   });
   assert.equal(response.status, 200);
   return {
@@ -604,11 +612,21 @@ test(
           await verifyTarget();
           disposableTargetVerified = true;
           const migrationCounts = await getMigrationCounts();
+          assert.deepEqual(migrationCounts.names, [
+            "001_admin_auth_foundation.js",
+            "002_store_details.js",
+            "003_catalog_categories_brands.js",
+            "004_catalog_products_media.js",
+            "005_inventory.js",
+            "006_admin_username_authentication.js",
+            "007_transactional_email.js",
+          ]);
+          assert.equal(migrationCounts.phaseOneTwo, 2);
           assert.equal(migrationCounts.phaseThree, 3);
-          const phaseTwoMigrationCount =
-            migrationCounts.total - migrationCounts.phaseThree;
+          assert.equal(migrationCounts.usernameAmendment, 1);
+          assert.equal(migrationCounts.emailAmendment, 1);
           await migrate("down", migrationCounts.total);
-          await migrate("up", phaseTwoMigrationCount);
+          await migrate("up", migrationCounts.phaseOneTwo);
           const migrationActorId = createId();
           await pool.query(
             `INSERT INTO admin_users (id,name,email,role)
@@ -879,7 +897,7 @@ test(
               (await pool.query("SELECT count(*) FROM pgmigrations")).rows[0]
                 .count
             ),
-            migrationCounts.total - migrationCounts.phaseThree
+            migrationCounts.phaseOneTwo
           );
           await migrate("up", 1);
           await migrate("up", 1);
@@ -947,13 +965,34 @@ test(
               (await pool.query("SELECT count(*) FROM pgmigrations")).rows[0]
                 .count
             ),
-            migrationCounts.total
+            migrationCounts.phaseOneTwo + migrationCounts.phaseThree
+          );
+
+          await migrate(
+            "down",
+            migrationCounts.phaseOneTwo + migrationCounts.phaseThree
+          );
+          await migrate("up");
+          const fullyAppliedMigrations = await pool.query(
+            "SELECT name FROM pgmigrations ORDER BY run_on,id"
+          );
+          assert.deepEqual(
+            fullyAppliedMigrations.rows.map(({ name }) => `${name}.js`),
+            migrationCounts.names
           );
         }
       );
 
-      context.adminId = await insertUser("admin", "phase3-admin@example.test");
-      context.staffId = await insertUser("staff", "phase3-staff@example.test");
+      context.adminId = await insertUser(
+        "admin",
+        "phase3_admin_user",
+        "phase3-admin@example.test"
+      );
+      context.staffId = await insertUser(
+        "staff",
+        "phase3_staff_user",
+        "phase3-staff@example.test"
+      );
       context.categoryService = createCatalogCategoryService({ pool });
       context.brandService = createCatalogBrandService({ pool });
       context.productService = createCatalogProductService({ pool });
@@ -990,11 +1029,11 @@ test(
           }
           context.adminSession = await login(
             context.apiUrl,
-            "phase3-admin@example.test"
+            "phase3_admin_user"
           );
           context.staffSession = await login(
             context.apiUrl,
-            "phase3-staff@example.test"
+            "phase3_staff_user"
           );
           for (const session of [context.adminSession, context.staffSession]) {
             for (const path of [

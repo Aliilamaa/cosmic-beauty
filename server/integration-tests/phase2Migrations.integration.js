@@ -105,9 +105,9 @@ test("Phase 2 migrations pass up, constraints, down, and up", async () => {
     const firstAdmin = createId();
     const secondAdmin = createId();
     await pool.query(
-      `INSERT INTO admin_users (id, name, email, role)
-       VALUES ($1, 'First Admin', 'first@example.test', 'admin'),
-              ($2, 'Second Admin', 'second@example.test', 'admin')`,
+      `INSERT INTO admin_users (id, name, username, email, role)
+       VALUES ($1, 'First Admin', 'phase2_first_admin', 'first@example.test', 'admin'),
+              ($2, 'Second Admin', 'phase2_second_admin', 'second@example.test', 'admin')`,
       [firstAdmin, secondAdmin]
     );
     const firstClient = await pool.connect();
@@ -175,7 +175,7 @@ test("Phase 2 migrations pass up, constraints, down, and up", async () => {
       [passwordHash, [firstAdmin, secondAdmin]]
     );
     const fixtureUsers = await pool.query(
-      `SELECT id, email, role FROM admin_users
+      `SELECT id, username, email, role FROM admin_users
        WHERE id = ANY($1::uuid[]) ORDER BY role`,
       [[firstAdmin, secondAdmin]]
     );
@@ -198,14 +198,14 @@ test("Phase 2 migrations pass up, constraints, down, and up", async () => {
     const server = await listen(app);
     const apiUrl = `http://127.0.0.1:${server.address().port}`;
     try {
-      const login = async (email, suppliedPassword = password) =>
+      const login = async (username, suppliedPassword = password) =>
         fetch(`${apiUrl}/api/admin/auth/login`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Origin: clientUrl },
-          body: JSON.stringify({ email, password: suppliedPassword }),
+          body: JSON.stringify({ username, password: suppliedPassword }),
         });
 
-      const adminLogin = await login(adminUser.email);
+      const adminLogin = await login(adminUser.username);
       assert.equal(adminLogin.status, 200);
       const adminBody = await adminLogin.json();
       const adminCookie = sessionCookie(adminLogin);
@@ -229,7 +229,7 @@ test("Phase 2 migrations pass up, constraints, down, and up", async () => {
       });
       assert.equal(adminUsers.status, 200);
 
-      const staffLogin = await login(staffUser.email);
+      const staffLogin = await login(staffUser.username);
       assert.equal(staffLogin.status, 200);
       const staffCookie = sessionCookie(staffLogin);
       const staffUsers = await fetch(`${apiUrl}/api/admin/users`, {
@@ -271,13 +271,10 @@ test("Phase 2 migrations pass up, constraints, down, and up", async () => {
       assert.equal(loggedOutSession.status, 401);
 
       for (let attempt = 0; attempt < 5; attempt += 1) {
-        const failure = await login(
-          "isolated-limit@example.test",
-          "wrong passphrase"
-        );
+        const failure = await login("phase2_unknown_user", "wrong passphrase");
         assert.equal(failure.status, 401);
       }
-      const unaffectedAccount = await login(adminUser.email);
+      const unaffectedAccount = await login(adminUser.username);
       assert.equal(unaffectedAccount.status, 200);
 
       await pool.query(

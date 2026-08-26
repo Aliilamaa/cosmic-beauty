@@ -1,6 +1,15 @@
 const DEFAULT_PORT = 5000;
 const DEFAULT_CLIENT_URL = "http://localhost:5173";
 const VALID_NODE_ENVIRONMENTS = new Set(["development", "test", "production"]);
+const VALID_EMAIL_PROVIDERS = new Set(["disabled", "resend"]);
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function containsHeaderControl(value) {
+  return Array.from(value).some((character) => {
+    const code = character.codePointAt(0);
+    return code <= 31 || code === 127;
+  });
+}
 
 function readRequiredValue(
   environment,
@@ -43,6 +52,72 @@ function readClientUrl(value) {
   }
 
   return url.origin;
+}
+
+function readEmailAddress(environment, key) {
+  const value = readRequiredValue(environment, key).toLowerCase();
+  if (
+    value.length > 254 ||
+    !EMAIL_PATTERN.test(value) ||
+    containsHeaderControl(value)
+  ) {
+    throw new Error(`${key} must be one valid email address`);
+  }
+  return value;
+}
+
+function readEmailConfig(environment) {
+  const provider = readRequiredValue(
+    environment,
+    "EMAIL_PROVIDER"
+  ).toLowerCase();
+  if (!VALID_EMAIL_PROVIDERS.has(provider)) {
+    throw new Error("EMAIL_PROVIDER must be disabled or resend");
+  }
+  if (provider === "disabled") {
+    return Object.freeze({ provider, enabled: false });
+  }
+
+  const fromName = readRequiredValue(environment, "EMAIL_FROM_NAME");
+  if (fromName.length > 100 || containsHeaderControl(fromName)) {
+    throw new Error(
+      "EMAIL_FROM_NAME must contain at most 100 characters and no control characters"
+    );
+  }
+  const encryptionKey = readRequiredValue(
+    environment,
+    "EMAIL_PAYLOAD_ENCRYPTION_KEY",
+    { preserveWhitespace: true }
+  );
+  const decodedEncryptionKey = Buffer.from(encryptionKey, "base64");
+  if (
+    decodedEncryptionKey.length !== 32 ||
+    decodedEncryptionKey.toString("base64") !== encryptionKey
+  ) {
+    throw new Error(
+      "EMAIL_PAYLOAD_ENCRYPTION_KEY must be exactly 32 base64-encoded bytes"
+    );
+  }
+
+  return Object.freeze({
+    provider,
+    enabled: true,
+    apiKey: readRequiredValue(environment, "RESEND_API_KEY", {
+      preserveWhitespace: true,
+    }),
+    fromName,
+    fromAddress: readEmailAddress(environment, "EMAIL_FROM_ADDRESS"),
+    replyToAddress: readEmailAddress(environment, "EMAIL_REPLY_TO_ADDRESS"),
+    payloadEncryptionKey: encryptionKey,
+    webhookSigningSecret: readRequiredValue(
+      environment,
+      "RESEND_WEBHOOK_SIGNING_SECRET",
+      { preserveWhitespace: true }
+    ),
+    providerTimeoutMilliseconds: 10_000,
+    workerPollMilliseconds: 30_000,
+    terminalRetentionDays: 90,
+  });
 }
 
 export function loadConfig(environment = process.env) {
@@ -88,6 +163,7 @@ export function loadConfig(environment = process.env) {
     catalog: Object.freeze({
       imageStorageDirectory: catalogImageStorageDirectory,
     }),
+    email: readEmailConfig(environment),
     database: Object.freeze({
       host: readRequiredValue(environment, "DB_HOST"),
       port: readPort(environment.DB_PORT, "DB_PORT"),

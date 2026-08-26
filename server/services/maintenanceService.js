@@ -1,7 +1,11 @@
 const SIX_HOURS = 6 * 60 * 60 * 1000;
 const CLEANUP_LOCK_ID = 2026082202;
 
-export function startMaintenanceService({ pool, imageCleanupService = null }) {
+export function startMaintenanceService({
+  pool,
+  imageCleanupService = null,
+  emailDeliveryService = null,
+}) {
   let cleanupRunning = false;
 
   async function cleanup() {
@@ -62,6 +66,14 @@ export function startMaintenanceService({ pool, imageCleanupService = null }) {
           }
         } catch {
           console.error("Catalog image cleanup failed");
+        }
+      }
+
+      if (emailDeliveryService) {
+        try {
+          await emailDeliveryService.cleanupTerminal();
+        } catch {
+          console.error("Transactional email record cleanup failed");
         }
       }
     } finally {

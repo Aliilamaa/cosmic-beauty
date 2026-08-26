@@ -141,9 +141,17 @@ client redirects Staff to its forbidden page. Accounts are retained rather
 than deleted, audit events are immutable, and the database prevents removal of
 the final active Admin.
 
-No email provider is configured. Setup and reset links are generated for
-manual, secure delivery and are shown once. To create the first Admin in a new
-local environment, run the interactive bootstrap deliberately:
+The transactional-email foundation provides a provider-neutral adapter,
+AES-256-GCM encrypted PostgreSQL outbox, bounded idempotent delivery worker,
+application-owned HTML/plain-text templates, and signed Resend webhook
+handling. It remains disabled until the Resend domain, sender identity, secrets,
+private environment changes, and migration 007 receive their separate
+approvals. Automated tests inject a fake provider and never send email.
+
+Admin setup and reset integration belongs to the next email gate, so those
+links continue to use the existing manual, one-time delivery behavior for now.
+To create the first Admin in a new local environment, run the interactive
+bootstrap deliberately:
 
 ```bash
 npm run admin:bootstrap --prefix server

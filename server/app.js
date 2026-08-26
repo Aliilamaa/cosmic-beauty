@@ -14,6 +14,7 @@ import { createHealthRoutes } from "./routes/healthRoutes.js";
 import { createStoreDetailsRoutes } from "./routes/storeDetailsRoutes.js";
 import { createCatalogRoutes } from "./routes/catalogRoutes.js";
 import { createInventoryRoutes } from "./routes/inventoryRoutes.js";
+import { createEmailWebhookRoutes } from "./routes/emailWebhookRoutes.js";
 import { createAdminUserService } from "./services/adminUserService.js";
 import { createAuthService } from "./services/authService.js";
 import { createLoginRateLimitService } from "./services/loginRateLimitService.js";
@@ -38,7 +39,14 @@ function createCorsOptions(clientUrl) {
   };
 }
 
-export function createApp({ clientUrl, pool, authConfig, imageStorage }) {
+export function createApp({
+  clientUrl,
+  pool,
+  authConfig,
+  imageStorage,
+  emailProvider = null,
+  emailDeliveryService = null,
+}) {
   assertImageStorageAdapter(imageStorage);
   const app = express();
   const rateLimitService = createLoginRateLimitService({
@@ -62,6 +70,13 @@ export function createApp({ clientUrl, pool, authConfig, imageStorage }) {
   app.use(helmet());
   app.use(cors(createCorsOptions(clientUrl)));
   app.use(cookieParser());
+
+  if (emailProvider && emailDeliveryService) {
+    app.use(
+      "/api/webhooks/resend",
+      createEmailWebhookRoutes({ emailProvider, emailDeliveryService })
+    );
+  }
 
   const categoryService = createCatalogCategoryService({ pool });
   const brandService = createCatalogBrandService({ pool });

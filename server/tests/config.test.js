@@ -12,6 +12,7 @@ const VALID_ENVIRONMENT = {
   DB_USER: "cosmic_beauty_app",
   DB_PASSWORD: "test-password",
   CATALOG_IMAGE_STORAGE_DIR: "C:\\test-data\\catalog-images",
+  EMAIL_PROVIDER: "disabled",
 };
 
 test("loadConfig normalizes valid configuration and applies defaults", () => {
@@ -32,6 +33,10 @@ test("loadConfig normalizes valid configuration and applies defaults", () => {
     catalog: {
       imageStorageDirectory: "C:\\test-data\\catalog-images",
     },
+    email: {
+      provider: "disabled",
+      enabled: false,
+    },
     database: {
       host: "localhost",
       port: 5432,
@@ -44,6 +49,7 @@ test("loadConfig normalizes valid configuration and applies defaults", () => {
   assert.equal(Object.isFrozen(config.database), true);
   assert.equal(Object.isFrozen(config.auth), true);
   assert.equal(Object.isFrozen(config.catalog), true);
+  assert.equal(Object.isFrozen(config.email), true);
 });
 
 test("loadConfig accepts explicit server and client settings", () => {

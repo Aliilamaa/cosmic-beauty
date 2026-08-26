@@ -5,6 +5,10 @@ import { loadConfig } from "./config/env.js";
 import { startMaintenanceService } from "./services/maintenanceService.js";
 import { createLocalImageStorageAdapter } from "./services/localImageStorageAdapter.js";
 import { createCatalogImageCleanupService } from "./services/catalogImageCleanupService.js";
+import { createResendEmailProvider } from "./services/resendEmailProvider.js";
+import { createEmailPayloadCrypto } from "./utils/emailPayloadCrypto.js";
+import { createEmailDeliveryService } from "./services/emailDeliveryService.js";
+import { startEmailDeliveryWorker } from "./services/emailDeliveryWorker.js";
 
 async function startServer() {
   loadEnvironment();
@@ -14,11 +18,33 @@ async function startServer() {
     rootDirectory: config.catalog.imageStorageDirectory,
   });
   await imageStorage.initialize();
+  let emailProvider = null;
+  let emailDeliveryService = null;
+  let stopEmailWorker = () => {};
+  if (config.email.enabled) {
+    emailProvider = createResendEmailProvider({
+      apiKey: config.email.apiKey,
+      fromName: config.email.fromName,
+      fromAddress: config.email.fromAddress,
+      replyToAddress: config.email.replyToAddress,
+      webhookSigningSecret: config.email.webhookSigningSecret,
+      timeoutMilliseconds: config.email.providerTimeoutMilliseconds,
+    });
+    emailDeliveryService = createEmailDeliveryService({
+      pool,
+      emailProvider,
+      payloadCrypto: createEmailPayloadCrypto(
+        config.email.payloadEncryptionKey
+      ),
+    });
+  }
   const app = createApp({
     clientUrl: config.clientUrl,
     pool,
     authConfig: config.auth,
     imageStorage,
+    emailProvider,
+    emailDeliveryService,
   });
   const imageCleanupService = createCatalogImageCleanupService({
     pool,
@@ -27,7 +53,14 @@ async function startServer() {
   const stopMaintenance = startMaintenanceService({
     pool,
     imageCleanupService,
+    emailDeliveryService,
   });
+  if (emailDeliveryService) {
+    stopEmailWorker = startEmailDeliveryWorker({
+      emailDeliveryService,
+      pollMilliseconds: config.email.workerPollMilliseconds,
+    });
+  }
 
   const server = app.listen(config.port, () => {
     console.log(
@@ -44,6 +77,7 @@ async function startServer() {
 
     isShuttingDown = true;
     stopMaintenance();
+    stopEmailWorker();
     console.log(`${signal} received. Shutting down Cosmic Beauty server.`);
 
     server.close(async (serverError) => {

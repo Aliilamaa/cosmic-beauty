@@ -148,10 +148,11 @@ handling. It remains disabled until the Resend domain, sender identity, secrets,
 private environment changes, and migration 007 receive their separate
 approvals. Automated tests inject a fake provider and never send email.
 
-Admin setup and reset integration belongs to the next email gate, so those
-links continue to use the existing manual, one-time delivery behavior for now.
-To create the first Admin in a new local environment, run the interactive
-bootstrap deliberately:
+Admin and Staff account setup, Admin-triggered reset, and generic self-service
+forgot-password requests now queue the encrypted transactional email. Normal
+Admin APIs never return setup or reset URLs. The first-Admin bootstrap requires
+transactional email to be configured and queues setup delivery atomically. The
+emergency recovery script is the sole manual one-time-link exception:
 
 ```bash
 npm run admin:bootstrap --prefix server

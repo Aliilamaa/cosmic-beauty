@@ -12,7 +12,7 @@ export const deactivateUser = (id) =>
   apiRequest(`/api/admin/users/${id}/deactivate`, { method: "POST" });
 export const reactivateUser = (id) =>
   apiRequest(`/api/admin/users/${id}/reactivate`, { method: "POST" });
-export const generateSetupLink = (id) =>
-  apiRequest(`/api/admin/users/${id}/setup-link`, { method: "POST" });
-export const generateResetLink = (id) =>
-  apiRequest(`/api/admin/users/${id}/reset-link`, { method: "POST" });
+export const sendSetupEmail = (id) =>
+  apiRequest(`/api/admin/users/${id}/setup-email`, { method: "POST" });
+export const sendResetEmail = (id) =>
+  apiRequest(`/api/admin/users/${id}/reset-email`, { method: "POST" });

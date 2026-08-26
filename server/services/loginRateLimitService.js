@@ -1,45 +1,50 @@
 import { AppError } from "../utils/appError.js";
 import { hmacIdentifier } from "../utils/authTokens.js";
 
-const WINDOW_MINUTES = 15;
-const LIMITS = Object.freeze({ username: 10, username_source: 5 });
+const LOGIN_LIMITS = Object.freeze({ username: 10, username_source: 5 });
+const RECOVERY_LIMITS = Object.freeze({ email: 5, email_source: 3 });
 
-export function createLoginRateLimitService({ pool, hmacKey }) {
-  function keysFor(username, sourceAddress) {
+function createRateLimitService({
+  pool,
+  hmacKey,
+  identifierName,
+  windowMinutes,
+  limits,
+  blockedMessage,
+  blockedCode,
+}) {
+  function keysFor(identifier, sourceAddress) {
+    const pairScope = `${identifierName}_source`;
     return [
       {
-        scope: "username",
-        key: hmacIdentifier(`username:${username}`, hmacKey),
+        scope: identifierName,
+        key: hmacIdentifier(`${identifierName}:${identifier}`, hmacKey),
       },
       {
-        scope: "username_source",
+        scope: pairScope,
         key: hmacIdentifier(
-          `username_source:${username}:${sourceAddress || "unknown"}`,
+          `${pairScope}:${identifier}:${sourceAddress || "unknown"}`,
           hmacKey
         ),
       },
     ];
   }
 
-  async function assertAllowed(username, sourceAddress) {
-    const keys = keysFor(username, sourceAddress);
+  async function assertAllowed(identifier, sourceAddress) {
+    const keys = keysFor(identifier, sourceAddress);
     const result = await pool.query(
       `SELECT blocked_until FROM auth_rate_limits
        WHERE key_hash = ANY($1::char(64)[]) AND blocked_until > now()`,
       [keys.map(({ key }) => key)]
     );
     if (result.rowCount > 0) {
-      throw new AppError(
-        429,
-        "Unable to sign in. Try again later.",
-        "LOGIN_THROTTLED"
-      );
+      throw new AppError(429, blockedMessage, blockedCode);
     }
   }
 
-  async function recordFailure(username, sourceAddress) {
-    for (const { scope, key } of keysFor(username, sourceAddress)) {
-      const threshold = LIMITS[scope];
+  async function recordAttempt(identifier, sourceAddress) {
+    for (const { scope, key } of keysFor(identifier, sourceAddress)) {
+      const threshold = limits[scope];
       await pool.query(
         `INSERT INTO auth_rate_limits
           (key_hash, scope, window_started_at, expires_at, attempt_count, blocked_until, updated_at)
@@ -56,19 +61,52 @@ export function createLoginRateLimitService({ pool, hmacKey }) {
                OR (CASE WHEN auth_rate_limits.expires_at <= now() THEN 1 ELSE auth_rate_limits.attempt_count + 1 END) >= $4
              THEN now() + ($3 * interval '1 minute') ELSE auth_rate_limits.expires_at END,
            updated_at = now()`,
-        [key, scope, WINDOW_MINUTES, threshold]
+        [key, scope, windowMinutes, threshold]
       );
     }
   }
 
-  async function clearPair(username, sourceAddress) {
-    const pair = keysFor(username, sourceAddress).find(
-      ({ scope }) => scope === "username_source"
+  async function clearPair(identifier, sourceAddress) {
+    const pair = keysFor(identifier, sourceAddress).find(
+      ({ scope }) => scope === `${identifierName}_source`
     );
     await pool.query("DELETE FROM auth_rate_limits WHERE key_hash = $1", [
       pair.key,
     ]);
   }
 
-  return { assertAllowed, clearPair, recordFailure };
+  return { assertAllowed, clearPair, recordAttempt };
+}
+
+export function createLoginRateLimitService({ pool, hmacKey }) {
+  const service = createRateLimitService({
+    pool,
+    hmacKey,
+    identifierName: "username",
+    windowMinutes: 15,
+    limits: LOGIN_LIMITS,
+    blockedMessage: "Unable to sign in. Try again later.",
+    blockedCode: "LOGIN_THROTTLED",
+  });
+  return {
+    assertAllowed: service.assertAllowed,
+    clearPair: service.clearPair,
+    recordFailure: service.recordAttempt,
+  };
+}
+
+export function createPasswordRecoveryRateLimitService({ pool, hmacKey }) {
+  const service = createRateLimitService({
+    pool,
+    hmacKey,
+    identifierName: "email",
+    windowMinutes: 30,
+    limits: RECOVERY_LIMITS,
+    blockedMessage: "Unable to request a password reset. Try again later.",
+    blockedCode: "PASSWORD_RESET_THROTTLED",
+  });
+  return {
+    assertAllowed: service.assertAllowed,
+    recordAttempt: service.recordAttempt,
+  };
 }

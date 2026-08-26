@@ -1,6 +1,13 @@
 const SESSION_COOKIE_NAME = "cb_admin_session";
 
-export function createAdminAuthController({ authService, authConfig }) {
+const PASSWORD_RESET_REQUEST_MESSAGE =
+  "If an active account matches that email, a password reset email will be sent.";
+
+export function createAdminAuthController({
+  authService,
+  adminUserService,
+  authConfig,
+}) {
   function cookieOptions(expires) {
     return {
       httpOnly: true,
@@ -81,6 +88,18 @@ export function createAdminAuthController({ authService, authConfig }) {
       }
     },
 
+    async forgotPassword(request, response) {
+      try {
+        await adminUserService.requestPasswordReset({
+          email: request.body.email,
+          sourceAddress: request.socket.remoteAddress,
+        });
+      } catch {
+        console.error("Password reset request was not accepted");
+      }
+      response.status(202).json({ message: PASSWORD_RESET_REQUEST_MESSAGE });
+    },
+
     async changePassword(request, response, next) {
       try {
         await authService.changePassword({
@@ -98,3 +117,4 @@ export function createAdminAuthController({ authService, authConfig }) {
 }
 
 export { SESSION_COOKIE_NAME };
+export { PASSWORD_RESET_REQUEST_MESSAGE };

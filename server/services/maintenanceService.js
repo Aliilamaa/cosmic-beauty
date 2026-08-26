@@ -34,9 +34,14 @@ export function startMaintenanceService({
           await client.query(`
             WITH doomed AS (
               SELECT id FROM admin_password_tokens
-              WHERE expires_at < now() - interval '30 days'
-                 OR consumed_at < now() - interval '30 days'
-                 OR invalidated_at < now() - interval '30 days'
+              WHERE (
+                expires_at < now() - interval '30 days'
+                OR consumed_at < now() - interval '30 days'
+                OR invalidated_at < now() - interval '30 days'
+              ) AND NOT EXISTS (
+                SELECT 1 FROM email_deliveries
+                WHERE password_token_id = admin_password_tokens.id
+              )
               LIMIT 500
             ) DELETE FROM admin_password_tokens WHERE id IN (SELECT id FROM doomed)
           `);

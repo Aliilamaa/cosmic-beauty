@@ -2,13 +2,20 @@ import { recordAudit } from "./auditService.js";
 import { AppError } from "../utils/appError.js";
 import { createId, createOpaqueToken, hashToken } from "../utils/authTokens.js";
 import {
+  normalizeEmail,
   validateEmail,
   validateName,
   validateRole,
   validateUsername,
 } from "../utils/validation.js";
 
-export function createAdminUserService({ pool, clientUrl, authConfig }) {
+export function createAdminUserService({
+  pool,
+  clientUrl,
+  authConfig,
+  emailDeliveryService = null,
+  passwordRecoveryRateLimitService = null,
+}) {
   async function withTransaction(callback) {
     const client = await pool.connect();
     try {
@@ -60,21 +67,72 @@ export function createAdminUserService({ pool, clientUrl, authConfig }) {
 
   async function insertPasswordToken(client, userId, purpose, actorUserId) {
     const token = createOpaqueToken();
+    const tokenId = createId();
     const expiresAt = new Date(
       Date.now() + authConfig.passwordTokenTtlMilliseconds
     );
-    await client.query(
+    const invalidated = await client.query(
       `UPDATE admin_password_tokens SET invalidated_at = now()
-       WHERE user_id = $1 AND purpose = $2 AND consumed_at IS NULL AND invalidated_at IS NULL`,
+       WHERE user_id = $1 AND purpose = $2
+         AND consumed_at IS NULL AND invalidated_at IS NULL
+       RETURNING id`,
       [userId, purpose]
     );
+    if (invalidated.rows.length > 0) {
+      await client.query(
+        `UPDATE email_deliveries
+         SET state='failed',terminal_at=now(),updated_at=now(),
+             payload_ciphertext=NULL,payload_iv=NULL,payload_auth_tag=NULL,
+             last_error_category='superseded',
+             last_error_code='password_token_replaced'
+         WHERE password_token_id=ANY($1::uuid[])
+           AND state IN ('pending','retry_wait')`,
+        [invalidated.rows.map(({ id }) => id)]
+      );
+    }
     await client.query(
       `INSERT INTO admin_password_tokens
         (id, user_id, purpose, token_hash, created_by, expires_at)
        VALUES ($1, $2, $3, $4, $5, $6)`,
-      [createId(), userId, purpose, hashToken(token), actorUserId, expiresAt]
+      [tokenId, userId, purpose, hashToken(token), actorUserId, expiresAt]
     );
-    return linkFor(purpose, token);
+    return {
+      id: tokenId,
+      url: linkFor(purpose, token),
+    };
+  }
+
+  function requireEmailDelivery() {
+    if (!emailDeliveryService) {
+      throw new AppError(
+        503,
+        "Transactional email is temporarily unavailable",
+        "EMAIL_UNAVAILABLE"
+      );
+    }
+  }
+
+  async function issuePasswordEmail(client, { user, purpose, actorUserId }) {
+    const passwordToken = await insertPasswordToken(
+      client,
+      user.id,
+      purpose,
+      actorUserId
+    );
+    requireEmailDelivery();
+    await emailDeliveryService.enqueue(client, {
+      messageType:
+        purpose === "setup" ? "admin_account_setup" : "admin_password_reset",
+      recipientEmail: user.email,
+      templateData: {
+        recipientName: user.name,
+        actionUrl: passwordToken.url,
+      },
+      deduplicationKey: `admin-password-${purpose}/${passwordToken.id}`,
+      adminUserId: user.id,
+      passwordTokenId: passwordToken.id,
+    });
+    return { emailQueued: true };
   }
 
   async function listUsers() {
@@ -85,7 +143,13 @@ export function createAdminUserService({ pool, clientUrl, authConfig }) {
     return result.rows;
   }
 
-  async function createUser({ name, username, email, role, actorUserId }) {
+  async function createUserRecord({
+    name,
+    username,
+    email,
+    role,
+    actorUserId,
+  }) {
     const user = {
       id: createId(),
       name: validateName(name),
@@ -93,18 +157,18 @@ export function createAdminUserService({ pool, clientUrl, authConfig }) {
       email: validateEmail(email),
       role: validateRole(role),
     };
+    requireEmailDelivery();
     return withTransaction(async (client) => {
       await client.query(
         `INSERT INTO admin_users (id, name, username, email, role, created_by)
          VALUES ($1, $2, $3, $4, $5, $6)`,
         [user.id, user.name, user.username, user.email, user.role, actorUserId]
       );
-      const setupUrl = await insertPasswordToken(
-        client,
-        user.id,
-        "setup",
-        actorUserId
-      );
+      await issuePasswordEmail(client, {
+        user,
+        purpose: "setup",
+        actorUserId,
+      });
       await recordAudit(client, {
         actorUserId,
         action: "admin_user.created",
@@ -114,9 +178,17 @@ export function createAdminUserService({ pool, clientUrl, authConfig }) {
       });
       return {
         user: { ...user, isActive: true, passwordSetAt: null },
-        setupUrl,
+        message: "Account created and setup email queued.",
       };
     });
+  }
+
+  async function createUser(input) {
+    return createUserRecord(input);
+  }
+
+  async function createBootstrapUser(input) {
+    return createUserRecord(input);
   }
 
   async function changeUsername({
@@ -251,7 +323,7 @@ export function createAdminUserService({ pool, clientUrl, authConfig }) {
           [userId]
         );
       }
-      const url = await insertPasswordToken(
+      const passwordToken = await insertPasswordToken(
         client,
         userId,
         purpose,
@@ -263,16 +335,115 @@ export function createAdminUserService({ pool, clientUrl, authConfig }) {
         targetType: "admin_user",
         targetId: userId,
       });
-      return { url };
+      return { url: passwordToken.url };
     });
+  }
+
+  async function sendPasswordEmail({ userId, purpose, actorUserId }) {
+    requireEmailDelivery();
+    if (!["setup", "reset"].includes(purpose)) {
+      throw new AppError(
+        422,
+        "Password-email purpose is invalid",
+        "VALIDATION_ERROR"
+      );
+    }
+    return withTransaction(async (client) => {
+      const userResult = await client.query(
+        `SELECT id,name,email,password_hash FROM admin_users
+         WHERE id=$1 AND is_active FOR UPDATE`,
+        [userId]
+      );
+      if (userResult.rowCount !== 1) {
+        throw new AppError(404, "User not found", "NOT_FOUND");
+      }
+      const user = userResult.rows[0];
+      if (purpose === "setup" && user.password_hash) {
+        throw new AppError(
+          409,
+          "Password setup is already complete",
+          "SETUP_COMPLETE"
+        );
+      }
+      if (purpose === "reset") {
+        await client.query(
+          `UPDATE admin_sessions SET revoked_at=now(),revoked_reason='reset_requested'
+           WHERE user_id=$1 AND revoked_at IS NULL`,
+          [userId]
+        );
+      }
+      await issuePasswordEmail(client, { user, purpose, actorUserId });
+      await recordAudit(client, {
+        actorUserId,
+        action: `admin_user.${purpose}_link_generated`,
+        targetType: "admin_user",
+        targetId: userId,
+      });
+      return {
+        message:
+          purpose === "setup"
+            ? "Password setup email queued."
+            : "Password reset email queued.",
+      };
+    });
+  }
+
+  async function requestPasswordReset({ email, sourceAddress }) {
+    requireEmailDelivery();
+    if (!passwordRecoveryRateLimitService) {
+      throw new Error("Password recovery rate limiting is unavailable");
+    }
+    const normalizedEmail = normalizeEmail(email);
+    let lookupEmail;
+    try {
+      lookupEmail = validateEmail(normalizedEmail);
+    } catch {
+      lookupEmail = "invalid-password-recovery@example.invalid";
+    }
+    await passwordRecoveryRateLimitService.assertAllowed(
+      lookupEmail,
+      sourceAddress
+    );
+    await passwordRecoveryRateLimitService.recordAttempt(
+      lookupEmail,
+      sourceAddress
+    );
+    try {
+      await withTransaction(async (client) => {
+        const userResult = await client.query(
+          `SELECT id,name,email,password_hash FROM admin_users
+           WHERE email=$1 AND is_active FOR UPDATE`,
+          [lookupEmail]
+        );
+        if (userResult.rowCount !== 1 || !userResult.rows[0].password_hash) {
+          return;
+        }
+        const user = userResult.rows[0];
+        await issuePasswordEmail(client, {
+          user,
+          purpose: "reset",
+          actorUserId: null,
+        });
+        await recordAudit(client, {
+          action: "auth.password_reset_requested",
+          targetType: "admin_user",
+          targetId: user.id,
+        });
+      });
+    } catch {
+      console.error("Password reset request could not be queued");
+    }
   }
 
   return {
     changeRole,
     changeUsername,
+    createBootstrapUser,
     createUser,
     generatePasswordLink,
     listUsers,
+    requestPasswordReset,
+    sendPasswordEmail,
     setActive,
   };
 }

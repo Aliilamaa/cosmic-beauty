@@ -11,6 +11,7 @@ import AdminOverviewPage from "./pages/AdminOverviewPage.jsx";
 import AdminUsersPage from "./pages/AdminUsersPage.jsx";
 import PasswordResetPage from "./pages/PasswordResetPage.jsx";
 import PasswordSetupPage from "./pages/PasswordSetupPage.jsx";
+import ForgotPasswordPage from "./pages/ForgotPasswordPage.jsx";
 import StoreDetailsPage from "./pages/StoreDetailsPage.jsx";
 import UnavailableAdminSectionPage from "./pages/UnavailableAdminSectionPage.jsx";
 import AdminProductsPage from "./pages/AdminProductsPage.jsx";
@@ -25,6 +26,7 @@ function App() {
       <Routes>
         <Route path="/" element={<Navigate to="/admin/login" replace />} />
         <Route path="/admin/login" element={<AdminLoginPage />} />
+        <Route path="/admin/forgot-password" element={<ForgotPasswordPage />} />
         <Route path="/admin/setup-password" element={<PasswordSetupPage />} />
         <Route path="/admin/reset-password" element={<PasswordResetPage />} />
         <Route element={<ProtectedRoute />}>

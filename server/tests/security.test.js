@@ -70,3 +70,36 @@ test("maintenance cleanup rolls back and releases its client after a query failu
     console.error = originalError;
   }
 });
+
+test("password-token cleanup preserves rows referenced by retained email metadata", async () => {
+  const queries = [];
+  let released = false;
+  const client = {
+    async query(sql) {
+      queries.push(sql);
+      if (sql === "BEGIN" || sql === "COMMIT") return { rows: [] };
+      if (sql.includes("pg_try_advisory_xact_lock")) {
+        return { rows: [{ acquired: true }] };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+    release() {
+      released = true;
+    },
+  };
+  const stop = startMaintenanceService({
+    pool: { connect: async () => client },
+  });
+  try {
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    const passwordCleanup = queries.find((sql) =>
+      sql.includes("SELECT id FROM admin_password_tokens")
+    );
+    assert.match(passwordCleanup, /NOT EXISTS/);
+    assert.match(passwordCleanup, /email_deliveries/);
+    assert.equal(released, true);
+  } finally {
+    stop();
+  }
+});

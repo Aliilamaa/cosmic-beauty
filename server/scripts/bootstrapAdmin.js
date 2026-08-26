@@ -4,6 +4,9 @@ import { stdin, stdout } from "node:process";
 import { createPool } from "../config/db.js";
 import { loadConfig } from "../config/env.js";
 import { createAdminUserService } from "../services/adminUserService.js";
+import { createEmailDeliveryService } from "../services/emailDeliveryService.js";
+import { createResendEmailProvider } from "../services/resendEmailProvider.js";
+import { createEmailPayloadCrypto } from "../utils/emailPayloadCrypto.js";
 
 loadEnvironment();
 const config = loadConfig();
@@ -11,6 +14,11 @@ const pool = createPool(config.database);
 const prompt = createInterface({ input: stdin, output: stdout });
 
 try {
+  if (!config.email.enabled) {
+    throw new Error(
+      "Transactional email must be configured before bootstrapping an Admin."
+    );
+  }
   const count = await pool.query(
     "SELECT count(*)::integer AS count FROM admin_users"
   );
@@ -27,22 +35,33 @@ try {
   );
   if (confirmation !== "CREATE") throw new Error("Bootstrap cancelled.");
 
+  const emailProvider = createResendEmailProvider({
+    apiKey: config.email.apiKey,
+    fromName: config.email.fromName,
+    fromAddress: config.email.fromAddress,
+    replyToAddress: config.email.replyToAddress,
+    webhookSigningSecret: config.email.webhookSigningSecret,
+    timeoutMilliseconds: config.email.providerTimeoutMilliseconds,
+  });
+  const emailDeliveryService = createEmailDeliveryService({
+    pool,
+    emailProvider,
+    payloadCrypto: createEmailPayloadCrypto(config.email.payloadEncryptionKey),
+  });
   const service = createAdminUserService({
     pool,
     clientUrl: config.clientUrl,
     authConfig: config.auth,
+    emailDeliveryService,
   });
-  const result = await service.createUser({
+  await service.createBootstrapUser({
     name,
     username,
     email,
     role: "admin",
     actorUserId: null,
   });
-  stdout.write(
-    "Initial Admin created. Deliver this one-time setup link securely:\n"
-  );
-  stdout.write(`${result.setupUrl}\n`);
+  stdout.write("Initial Admin created. Password setup email queued.\n");
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

@@ -57,7 +57,10 @@ export function createAdminUserController({ adminUserService, authConfig }) {
           ...request.body,
           actorUserId: request.adminUser.id,
         });
-        response.status(201).json(result);
+        response.status(201).json({
+          user: publicUser(result.user),
+          message: result.message,
+        });
       } catch (error) {
         next(error);
       }
@@ -100,24 +103,24 @@ export function createAdminUserController({ adminUserService, authConfig }) {
     },
     async setupLink(request, response, next) {
       try {
-        const result = await adminUserService.generatePasswordLink({
+        const result = await adminUserService.sendPasswordEmail({
           userId: request.params.id,
           purpose: "setup",
           actorUserId: request.adminUser.id,
         });
-        response.status(200).json(result);
+        response.status(200).json({ message: result.message });
       } catch (error) {
         next(error);
       }
     },
     async resetLink(request, response, next) {
       try {
-        const result = await adminUserService.generatePasswordLink({
+        const result = await adminUserService.sendPasswordEmail({
           userId: request.params.id,
           purpose: "reset",
           actorUserId: request.adminUser.id,
         });
-        response.status(200).json(result);
+        response.status(200).json({ message: result.message });
       } catch (error) {
         next(error);
       }

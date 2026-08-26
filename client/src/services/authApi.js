@@ -39,3 +39,10 @@ export function resetPassword(token, password) {
     body: { token, password },
   });
 }
+
+export function forgotPassword(email) {
+  return apiRequest("/api/admin/auth/forgot-password", {
+    method: "POST",
+    body: { email },
+  });
+}

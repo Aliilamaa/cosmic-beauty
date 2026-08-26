@@ -41,13 +41,13 @@ export function createAdminUserRoutes({
     controller.changeRole
   );
   router.post(
-    "/:id/setup-link",
+    "/:id/setup-email",
     requireTrustedOrigin,
     csrfProtection,
     controller.setupLink
   );
   router.post(
-    "/:id/reset-link",
+    "/:id/reset-email",
     requireTrustedOrigin,
     csrfProtection,
     controller.resetLink

@@ -9,7 +9,10 @@ import {
   validateUsername,
 } from "../utils/validation.js";
 import { createAuthService } from "../services/authService.js";
-import { createLoginRateLimitService } from "../services/loginRateLimitService.js";
+import {
+  createLoginRateLimitService,
+  createPasswordRecoveryRateLimitService,
+} from "../services/loginRateLimitService.js";
 
 test("password validation accepts 72 ASCII bytes and rejects 73", () => {
   assert.equal(validatePassword("a".repeat(72)), "a".repeat(72));
@@ -236,4 +239,102 @@ test("login throttling uses username scopes and approved limits", async () => {
   );
   assert.match(queries.at(-1).sql, /DELETE FROM auth_rate_limits/);
   assert.equal(queries.at(-1).parameters[0], inserts[1].parameters[0]);
+});
+
+test("password recovery throttling uses retained email scopes and approved limits", async () => {
+  const queries = [];
+  const service = createPasswordRecoveryRateLimitService({
+    pool: {
+      async query(sql, parameters) {
+        queries.push({ sql, parameters });
+        return { rows: [], rowCount: 0 };
+      },
+    },
+    hmacKey: "x".repeat(32),
+  });
+  await service.assertAllowed("person@example.test", "test-source");
+  await service.recordAttempt("person@example.test", "test-source");
+
+  const inserts = queries.filter(({ sql }) =>
+    sql.includes("INSERT INTO auth_rate_limits")
+  );
+  assert.deepEqual(
+    inserts.map(({ parameters }) => parameters.slice(1)),
+    [
+      ["email", 30, 5],
+      ["email_source", 30, 3],
+    ]
+  );
+  assert.equal(
+    inserts.some(({ parameters }) =>
+      parameters.some((value) => value === "person@example.test")
+    ),
+    false
+  );
+});
+
+test("self-service reset revokes sessions only after successful token consumption", async () => {
+  const invalidQueries = [];
+  const invalidClient = {
+    async query(sql) {
+      invalidQueries.push(sql);
+      if (sql === "BEGIN" || sql === "ROLLBACK") return { rowCount: 0 };
+      if (sql.includes("FROM admin_password_tokens")) {
+        return { rows: [], rowCount: 0 };
+      }
+      throw new Error(`Unexpected invalid-token query: ${sql}`);
+    },
+    release() {},
+  };
+  const invalidService = createAuthService({
+    pool: { connect: async () => invalidClient },
+    authConfig: { bcryptCost: 4 },
+    rateLimitService: {},
+  });
+  await assert.rejects(
+    invalidService.consumePasswordToken({
+      token: "invalid-token",
+      password: "valid reset passphrase",
+      purpose: "reset",
+    }),
+    (error) => error.code === "INVALID_TOKEN"
+  );
+  assert.equal(
+    invalidQueries.some((sql) => sql.includes("UPDATE admin_sessions")),
+    false
+  );
+
+  const successfulQueries = [];
+  const successfulClient = {
+    async query(sql) {
+      successfulQueries.push(sql);
+      if (sql === "BEGIN" || sql === "COMMIT") return { rowCount: 0 };
+      if (sql.includes("FROM admin_password_tokens")) {
+        return {
+          rows: [{ id: "password-token", user_id: "target-user" }],
+          rowCount: 1,
+        };
+      }
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const successfulService = createAuthService({
+    pool: { connect: async () => successfulClient },
+    authConfig: { bcryptCost: 4 },
+    rateLimitService: {},
+  });
+  await successfulService.consumePasswordToken({
+    token: "valid-token",
+    password: "valid reset passphrase",
+    purpose: "reset",
+  });
+  const consumedIndex = successfulQueries.findIndex((sql) =>
+    sql.includes("SET consumed_at")
+  );
+  const revokedIndex = successfulQueries.findIndex((sql) =>
+    sql.includes("UPDATE admin_sessions")
+  );
+  assert.ok(consumedIndex >= 0);
+  assert.ok(revokedIndex > consumedIndex);
 });

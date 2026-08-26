@@ -87,6 +87,51 @@ test("enqueue stores only encrypted payload and deterministic opaque keys", asyn
   );
 });
 
+test("an identical concurrent password enqueue converges after either unique conflict", async () => {
+  const payloadCrypto = createEmailPayloadCrypto(KEY);
+  const queries = [];
+  const existingId = "00000000-0000-4000-8000-000000000011";
+  const service = createEmailDeliveryService({
+    pool: transactionPool(async () => ({ rows: [], rowCount: 0 })),
+    emailProvider: { send: async () => {} },
+    payloadCrypto,
+  });
+  const queryable = {
+    async query(sql, parameters) {
+      queries.push({ sql, parameters });
+      if (sql.includes("INSERT INTO email_deliveries")) {
+        return { rows: [], rowCount: 0 };
+      }
+      if (sql.includes("WHERE deduplication_key = $1")) {
+        return {
+          rows: [{ id: existingId, state: "pending" }],
+          rowCount: 1,
+        };
+      }
+      throw new Error(`Unexpected query: ${sql}`);
+    },
+  };
+  const result = await service.enqueue(queryable, {
+    messageType: "admin_password_reset",
+    recipientEmail: "synthetic@example.test",
+    templateData: {
+      recipientName: "Synthetic Admin",
+      actionUrl: "https://example.test/#token=synthetic-secret",
+    },
+    deduplicationKey: "admin-reset/token-1",
+    adminUserId: "00000000-0000-4000-8000-000000000012",
+    passwordTokenId: "00000000-0000-4000-8000-000000000013",
+  });
+  assert.deepEqual(result, {
+    deliveryId: existingId,
+    state: "pending",
+    created: false,
+  });
+  assert.match(queries[0].sql, /ON CONFLICT DO NOTHING/);
+  assert.doesNotMatch(queries[0].sql, /ON CONFLICT \(deduplication_key\)/);
+  assert.equal(queries.length, 2);
+});
+
 test("delivery processing decrypts in memory, accepts once, and erases payload", async () => {
   const payloadCrypto = createEmailPayloadCrypto(KEY);
   const statements = [];

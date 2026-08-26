@@ -43,8 +43,34 @@ test("user creation validates username before opening a transaction", async () =
   assert.equal(connected, false);
 });
 
+test("normal user creation stops before database access when email is unavailable", async () => {
+  let connected = false;
+  const service = createAdminUserService({
+    pool: {
+      async connect() {
+        connected = true;
+        throw new Error("The database must not be reached");
+      },
+    },
+    clientUrl: "http://localhost:5173",
+    authConfig: { passwordTokenTtlMilliseconds: 60_000 },
+  });
+  await assert.rejects(
+    service.createUser({
+      name: "Synthetic Staff",
+      username: "synthetic.staff",
+      email: "staff@example.test",
+      role: "staff",
+      actorUserId: "actor-user",
+    }),
+    (error) => error.status === 503 && error.code === "EMAIL_UNAVAILABLE"
+  );
+  assert.equal(connected, false);
+});
+
 test("user creation stores canonical username and retains email", async () => {
   const queries = [];
+  let queued;
   const client = {
     async query(sql, parameters) {
       queries.push({ sql, parameters });
@@ -56,6 +82,12 @@ test("user creation stores canonical username and retains email", async () => {
     pool: { connect: async () => client },
     clientUrl: "http://localhost:5173",
     authConfig: { passwordTokenTtlMilliseconds: 60_000 },
+    emailDeliveryService: {
+      async enqueue(_client, input) {
+        queued = input;
+        return { created: true };
+      },
+    },
   });
   const result = await service.createUser({
     name: "Synthetic Staff",
@@ -71,7 +103,222 @@ test("user creation stores canonical username and retains email", async () => {
   assert.equal(insert.parameters[3], "staff@example.test");
   assert.equal(result.user.username, "team.member");
   assert.equal(result.user.email, "staff@example.test");
-  assert.match(result.setupUrl, /\/admin\/setup-password#token=/);
+  assert.equal(result.setupUrl, undefined);
+  assert.equal(result.message, "Account created and setup email queued.");
+  assert.equal(queued.messageType, "admin_account_setup");
+  assert.equal(queued.recipientEmail, "staff@example.test");
+  assert.match(queued.templateData.actionUrl, /\/admin\/setup-password#token=/);
+  assert.equal(queued.adminUserId, result.user.id);
+  assert.equal(typeof queued.passwordTokenId, "string");
+});
+
+test("bootstrap refuses before database access when transactional email is disabled", async () => {
+  let connected = false;
+  const service = createAdminUserService({
+    pool: {
+      async connect() {
+        connected = true;
+        throw new Error("Database access was not expected");
+      },
+    },
+    clientUrl: "http://localhost:5173",
+    authConfig: { passwordTokenTtlMilliseconds: 60_000 },
+  });
+  await assert.rejects(
+    service.createBootstrapUser({
+      name: "Initial Admin",
+      username: "initial.admin",
+      email: "initial@example.test",
+      role: "admin",
+      actorUserId: null,
+    }),
+    (error) => error.code === "EMAIL_UNAVAILABLE"
+  );
+  assert.equal(connected, false);
+});
+
+test("bootstrap atomically queues setup email without exposing a URL", async () => {
+  const queries = [];
+  let queued;
+  const client = {
+    async query(sql, parameters) {
+      queries.push({ sql, parameters });
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const service = createAdminUserService({
+    pool: { connect: async () => client },
+    clientUrl: "http://localhost:5173",
+    authConfig: { passwordTokenTtlMilliseconds: 60_000 },
+    emailDeliveryService: {
+      async enqueue(_client, input) {
+        queued = input;
+        return { created: true };
+      },
+    },
+  });
+  const result = await service.createBootstrapUser({
+    name: "Initial Admin",
+    username: "initial.admin",
+    email: "initial@example.test",
+    role: "admin",
+    actorUserId: null,
+  });
+  assert.equal(result.setupUrl, undefined);
+  assert.equal(result.message, "Account created and setup email queued.");
+  assert.equal(queued.messageType, "admin_account_setup");
+  assert.deepEqual(
+    queries
+      .filter(({ sql }) => ["BEGIN", "COMMIT"].includes(sql))
+      .map(({ sql }) => sql),
+    ["BEGIN", "COMMIT"]
+  );
+  assert.equal(
+    queries.some(({ sql }) => sql.includes("INSERT INTO admin_users")),
+    true
+  );
+  assert.equal(
+    queries.some(({ sql }) =>
+      sql.includes("INSERT INTO admin_password_tokens")
+    ),
+    true
+  );
+  assert.equal(
+    queries.some(({ sql }) => sql.includes("INSERT INTO audit_events")),
+    true
+  );
+});
+
+test("Admin-triggered reset queues email and revokes sessions in one transaction", async () => {
+  const queries = [];
+  let queued;
+  const client = {
+    async query(sql, parameters) {
+      queries.push({ sql, parameters });
+      if (sql === "BEGIN" || sql === "COMMIT") return { rowCount: 0 };
+      if (sql.includes("SELECT id,name,email,password_hash")) {
+        return {
+          rows: [
+            {
+              id: "target-user",
+              name: "Synthetic Staff",
+              email: "staff@example.test",
+              password_hash: "existing-hash",
+            },
+          ],
+          rowCount: 1,
+        };
+      }
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const service = createAdminUserService({
+    pool: { connect: async () => client },
+    clientUrl: "http://localhost:5173",
+    authConfig: { passwordTokenTtlMilliseconds: 60_000 },
+    emailDeliveryService: {
+      async enqueue(_client, input) {
+        queued = input;
+      },
+    },
+  });
+
+  assert.deepEqual(
+    await service.sendPasswordEmail({
+      userId: "target-user",
+      purpose: "reset",
+      actorUserId: "actor-user",
+    }),
+    { message: "Password reset email queued." }
+  );
+  assert.ok(
+    queries.some(({ sql }) => sql.includes("revoked_reason='reset_requested'"))
+  );
+  assert.equal(queued.messageType, "admin_password_reset");
+  assert.equal(queued.recipientEmail, "staff@example.test");
+  assert.match(queued.templateData.actionUrl, /\/admin\/reset-password#token=/);
+  assert.ok(
+    queries.some(({ sql }) => sql.includes("INSERT INTO audit_events"))
+  );
+});
+
+test("a replacement password token terminally suppresses its pending email", async () => {
+  const queries = [];
+  const client = {
+    async query(sql, parameters) {
+      queries.push({ sql, parameters });
+      if (sql === "BEGIN" || sql === "COMMIT") return { rowCount: 0 };
+      if (sql.includes("SELECT id,name,email,password_hash")) {
+        return {
+          rows: [
+            {
+              id: "target-user",
+              name: "Synthetic Staff",
+              email: "staff@example.test",
+              password_hash: null,
+            },
+          ],
+          rowCount: 1,
+        };
+      }
+      if (sql.includes("UPDATE admin_password_tokens SET invalidated_at")) {
+        return { rows: [{ id: "replaced-token" }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const service = createAdminUserService({
+    pool: { connect: async () => client },
+    clientUrl: "http://localhost:5173",
+    authConfig: { passwordTokenTtlMilliseconds: 60_000 },
+    emailDeliveryService: { enqueue: async () => {} },
+  });
+  await service.sendPasswordEmail({
+    userId: "target-user",
+    purpose: "setup",
+    actorUserId: "actor-user",
+  });
+  const suppression = queries.find(({ sql }) =>
+    sql.includes("last_error_category='superseded'")
+  );
+  assert.deepEqual(suppression.parameters, [["replaced-token"]]);
+  assert.match(suppression.sql, /state IN \('pending','retry_wait'\)/);
+  assert.match(suppression.sql, /payload_ciphertext=NULL/);
+});
+
+test("normal Admin password-email responses never contain a URL", async () => {
+  let responseBody;
+  const controller = createAdminUserController({
+    adminUserService: {
+      async sendPasswordEmail() {
+        return { message: "Password setup email queued." };
+      },
+    },
+    authConfig: { cookieSecure: false, cookieSameSite: "lax" },
+  });
+  await controller.setupLink(
+    {
+      params: { id: "target-user" },
+      adminUser: { id: "actor-user" },
+    },
+    {
+      status(value) {
+        assert.equal(value, 200);
+        return this;
+      },
+      json(value) {
+        responseBody = value;
+      },
+    },
+    (error) => {
+      throw error;
+    }
+  );
+  assert.deepEqual(responseBody, { message: "Password setup email queued." });
+  assert.equal(JSON.stringify(responseBody).includes("http"), false);
 });
 
 test("username change is optimistic, audited, and revokes sessions", async () => {

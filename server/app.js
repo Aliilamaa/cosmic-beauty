@@ -17,7 +17,10 @@ import { createInventoryRoutes } from "./routes/inventoryRoutes.js";
 import { createEmailWebhookRoutes } from "./routes/emailWebhookRoutes.js";
 import { createAdminUserService } from "./services/adminUserService.js";
 import { createAuthService } from "./services/authService.js";
-import { createLoginRateLimitService } from "./services/loginRateLimitService.js";
+import {
+  createLoginRateLimitService,
+  createPasswordRecoveryRateLimitService,
+} from "./services/loginRateLimitService.js";
 import { createStoreDetailsService } from "./services/storeDetailsService.js";
 import { createCatalogCategoryService } from "./services/catalogCategoryService.js";
 import { createCatalogBrandService } from "./services/catalogBrandService.js";
@@ -53,11 +56,18 @@ export function createApp({
     pool,
     hmacKey: authConfig.rateLimitHmacKey,
   });
+  const passwordRecoveryRateLimitService =
+    createPasswordRecoveryRateLimitService({
+      pool,
+      hmacKey: authConfig.rateLimitHmacKey,
+    });
   const authService = createAuthService({ pool, authConfig, rateLimitService });
   const adminUserService = createAdminUserService({
     pool,
     clientUrl,
     authConfig,
+    emailDeliveryService,
+    passwordRecoveryRateLimitService,
   });
   const storeDetailsService = createStoreDetailsService({ pool });
   const authenticateAdmin = createAuthenticateAdmin({
@@ -106,6 +116,7 @@ export function createApp({
     "/api/admin/auth",
     createAdminAuthRoutes({
       authService,
+      adminUserService,
       authConfig,
       authenticateAdmin,
       csrfProtection,

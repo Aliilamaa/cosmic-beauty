@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useState } from "react";
 import FormField from "../components/FormField.jsx";
-import OneTimeLinkDialog from "../components/OneTimeLinkDialog.jsx";
 import * as usersApi from "../services/adminUsersApi.js";
 import { formatLebanonDate } from "../utils/dateTime.js";
 
 export default function AdminUsersPage() {
   const [users, setUsers] = useState([]);
-  const [form, setForm] = useState({ name: "", email: "", role: "staff" });
+  const [form, setForm] = useState({
+    name: "",
+    username: "",
+    email: "",
+    role: "staff",
+  });
   const [error, setError] = useState("");
-  const [oneTimeUrl, setOneTimeUrl] = useState(null);
+  const [status, setStatus] = useState("");
   const load = useCallback(async () => {
     try {
       setUsers((await usersApi.getUsers()).users);
@@ -30,10 +34,11 @@ export default function AdminUsersPage() {
   async function create(event) {
     event.preventDefault();
     setError("");
+    setStatus("");
     try {
       const result = await usersApi.createUser(form);
-      setOneTimeUrl(result.setupUrl);
-      setForm({ name: "", email: "", role: "staff" });
+      setStatus(result.message);
+      setForm({ name: "", username: "", email: "", role: "staff" });
       await load();
     } catch (requestError) {
       setError(requestError.message);
@@ -41,9 +46,10 @@ export default function AdminUsersPage() {
   }
   async function action(callback) {
     setError("");
+    setStatus("");
     try {
       const result = await callback();
-      if (result?.url) setOneTimeUrl(result.url);
+      if (result?.message) setStatus(result.message);
       await load();
     } catch (requestError) {
       setError(requestError.message);
@@ -69,6 +75,14 @@ export default function AdminUsersPage() {
               onChange={(e) => setForm({ ...form, email: e.target.value })}
             />
           </FormField>
+          <FormField label="Username">
+            <input
+              required
+              autoComplete="off"
+              value={form.username}
+              onChange={(e) => setForm({ ...form, username: e.target.value })}
+            />
+          </FormField>
           <FormField label="Role">
             <select
               value={form.role}
@@ -78,7 +92,7 @@ export default function AdminUsersPage() {
               <option value="admin">Admin</option>
             </select>
           </FormField>
-          <button type="submit">Create and generate setup link</button>
+          <button type="submit">Create user and send setup email</button>
         </form>
       </section>
       <section className="panel wide-panel">
@@ -88,6 +102,7 @@ export default function AdminUsersPage() {
             {error}
           </p>
         ) : null}
+        {status ? <p className="success-message">{status}</p> : null}
         <div className="table-wrap">
           <table>
             <thead>
@@ -104,6 +119,8 @@ export default function AdminUsersPage() {
                 <tr key={user.id}>
                   <td>
                     <strong>{user.name}</strong>
+                    <br />
+                    <small>@{user.username}</small>
                     <br />
                     <small>{user.email}</small>
                   </td>
@@ -134,19 +151,19 @@ export default function AdminUsersPage() {
                       {!user.passwordSetAt && user.isActive ? (
                         <button
                           onClick={() =>
-                            action(() => usersApi.generateSetupLink(user.id))
+                            action(() => usersApi.sendSetupEmail(user.id))
                           }
                         >
-                          Generate setup link
+                          Send setup email
                         </button>
                       ) : null}
                       {user.passwordSetAt && user.isActive ? (
                         <button
                           onClick={() =>
-                            action(() => usersApi.generateResetLink(user.id))
+                            action(() => usersApi.sendResetEmail(user.id))
                           }
                         >
-                          Generate reset link
+                          Send reset email
                         </button>
                       ) : null}
                       {user.isActive ? (
@@ -175,7 +192,6 @@ export default function AdminUsersPage() {
           </table>
         </div>
       </section>
-      <OneTimeLinkDialog url={oneTimeUrl} onClose={() => setOneTimeUrl(null)} />
     </div>
   );
 }

@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import FormField from "../components/FormField.jsx";
 import { useAuth } from "../hooks/useAuth.js";
 
 export default function AdminLoginPage() {
   const { user, loading, login } = useAuth();
-  const [email, setEmail] = useState("");
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -18,7 +19,7 @@ export default function AdminLoginPage() {
     setError("");
     setSubmitting(true);
     try {
-      await login({ email, password });
+      await login({ username, password });
       navigate(location.state?.from?.pathname || "/admin", { replace: true });
     } catch (requestError) {
       setError(requestError.message);
@@ -39,13 +40,12 @@ export default function AdminLoginPage() {
             {error}
           </p>
         ) : null}
-        <FormField label="Email">
+        <FormField label="Username">
           <input
-            type="email"
             autoComplete="username"
             required
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
           />
         </FormField>
         <FormField label="Password">
@@ -60,6 +60,7 @@ export default function AdminLoginPage() {
         <button type="submit" disabled={submitting}>
           {submitting ? "Signing in…" : "Sign in"}
         </button>
+        <Link to="/admin/forgot-password">Forgot password?</Link>
       </form>
     </main>
   );

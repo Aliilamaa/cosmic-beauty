@@ -97,7 +97,7 @@ export function createEmailDeliveryService({
          admin_user_id, password_token_id, source_reference_type,
          source_reference_id, deduplication_key, idempotency_key)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-       ON CONFLICT (deduplication_key) DO NOTHING
+       ON CONFLICT DO NOTHING
        RETURNING id, state`,
       [
         deliveryId,

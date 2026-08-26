@@ -3,17 +3,31 @@ import { createApp } from "./app.js";
 import { createPool } from "./config/db.js";
 import { loadConfig } from "./config/env.js";
 import { startMaintenanceService } from "./services/maintenanceService.js";
+import { createLocalImageStorageAdapter } from "./services/localImageStorageAdapter.js";
+import { createCatalogImageCleanupService } from "./services/catalogImageCleanupService.js";
 
 async function startServer() {
   loadEnvironment();
   const config = loadConfig();
   const pool = createPool(config.database);
+  const imageStorage = createLocalImageStorageAdapter({
+    rootDirectory: config.catalog.imageStorageDirectory,
+  });
+  await imageStorage.initialize();
   const app = createApp({
     clientUrl: config.clientUrl,
     pool,
     authConfig: config.auth,
+    imageStorage,
   });
-  const stopMaintenance = startMaintenanceService({ pool });
+  const imageCleanupService = createCatalogImageCleanupService({
+    pool,
+    imageStorage,
+  });
+  const stopMaintenance = startMaintenanceService({
+    pool,
+    imageCleanupService,
+  });
 
   const server = app.listen(config.port, () => {
     console.log(

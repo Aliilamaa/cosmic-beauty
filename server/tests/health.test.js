@@ -12,12 +12,20 @@ const AUTH_CONFIG = {
   rateLimitHmacKey: "12345678901234567890123456789012",
   sessionTtlMilliseconds: 28_800_000,
 };
+const IMAGE_STORAGE = Object.freeze({
+  initialize: async () => {},
+  put: async () => {},
+  read: async () => Buffer.alloc(0),
+  delete: async () => {},
+  exists: async () => false,
+});
 
 async function withTestServer(pool, callback) {
   const app = createApp({
     clientUrl: CLIENT_URL,
     pool,
     authConfig: AUTH_CONFIG,
+    imageStorage: IMAGE_STORAGE,
   });
   const server = app.listen(0);
 
@@ -34,6 +42,18 @@ async function withTestServer(pool, callback) {
     });
   }
 }
+
+test("application startup requires a valid catalog image storage adapter", () => {
+  assert.throws(
+    () =>
+      createApp({
+        clientUrl: CLIENT_URL,
+        pool: { query: async () => ({ rows: [] }) },
+        authConfig: AUTH_CONFIG,
+      }),
+    /valid image storage adapter/i
+  );
+});
 
 test("GET /api/health reports API availability", async () => {
   const pool = { query: async () => ({ rows: [] }) };
@@ -108,21 +128,28 @@ test("unknown routes return a JSON 404 response", async () => {
   });
 });
 
-test("oversized JSON receives a controlled 413 response", async () => {
+test("oversized non-catalog JSON and URL-encoded bodies receive controlled 413 responses", async () => {
   const pool = { query: async () => ({ rows: [] }) };
 
   await withTestServer(pool, async (baseUrl) => {
-    const response = await fetch(`${baseUrl}/api/health`, {
+    const jsonResponse = await fetch(`${baseUrl}/api/health`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ value: "x".repeat(110_000) }),
     });
-
-    assert.equal(response.status, 413);
-    assert.deepEqual(await response.json(), {
-      status: "error",
-      message: "Request body is too large",
+    const formResponse = await fetch(`${baseUrl}/api/health`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: `value=${"x".repeat(110_000)}`,
     });
+
+    for (const response of [jsonResponse, formResponse]) {
+      assert.equal(response.status, 413);
+      assert.deepEqual(await response.json(), {
+        status: "error",
+        message: "Request body is too large",
+      });
+    }
   });
 });
 

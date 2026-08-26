@@ -1,0 +1,133 @@
+import { json, Router } from "express";
+import { createCatalogCategoryController } from "../controllers/catalogCategoryController.js";
+import { createCatalogBrandController } from "../controllers/catalogBrandController.js";
+import { createCatalogProductController } from "../controllers/catalogProductController.js";
+import { authorizeRoles } from "../middleware/authorizeRoles.js";
+import { requireJson } from "../middleware/validateRequest.js";
+import { productImageUpload } from "../middleware/productImageUpload.js";
+import { ADMIN_ROLES } from "../utils/adminPermissions.js";
+
+const STANDARD_JSON_LIMIT = "100kb";
+const LARGE_CATALOG_JSON_LIMIT = "1mb";
+
+export function createCatalogRoutes({
+  categoryService,
+  brandService,
+  productService,
+  imageService,
+  recommendationService,
+  authenticateAdmin,
+  csrfProtection,
+  requireTrustedOrigin,
+}) {
+  const router = Router(),
+    categories = createCatalogCategoryController({ service: categoryService }),
+    brands = createCatalogBrandController({ service: brandService }),
+    products = createCatalogProductController({
+      productService,
+      imageService,
+      recommendationService,
+    });
+  router.use(
+    authenticateAdmin,
+    authorizeRoles(ADMIN_ROLES.ADMIN, ADMIN_ROLES.STAFF)
+  );
+  const protectedJson = [requireTrustedOrigin, csrfProtection, requireJson];
+  const jsonMutation = [...protectedJson, json({ limit: STANDARD_JSON_LIMIT })];
+  const largeJsonMutation = [
+    ...protectedJson,
+    json({ limit: LARGE_CATALOG_JSON_LIMIT }),
+  ];
+  router.get("/categories", categories.list);
+  router.post("/categories", ...jsonMutation, categories.create);
+  router.put("/categories/order", ...jsonMutation, categories.reorder);
+  router.put("/categories/:id", ...jsonMutation, categories.update);
+  router.post("/categories/:id/archive", ...jsonMutation, categories.archive);
+  router.post(
+    "/categories/:id/reactivate",
+    ...jsonMutation,
+    categories.reactivate
+  );
+  router.get("/brands", brands.list);
+  router.post("/brands", ...jsonMutation, brands.create);
+  router.put("/brands/:id", ...jsonMutation, brands.update);
+  router.post("/brands/:id/archive", ...jsonMutation, brands.archive);
+  router.post("/brands/:id/reactivate", ...jsonMutation, brands.reactivate);
+  router.get("/products", products.list);
+  router.post("/products", ...largeJsonMutation, products.create);
+  router.get("/products/:id", products.get);
+  router.put("/products/:id", ...largeJsonMutation, products.update);
+  router.put("/products/:id/quick-facts", ...jsonMutation, products.quickFacts);
+  router.put(
+    "/products/:id/configuration",
+    ...largeJsonMutation,
+    products.configuration
+  );
+  router.post(
+    "/products/:id/variants",
+    ...jsonMutation,
+    products.createVariant
+  );
+  router.put(
+    "/products/:id/variants/:variantId",
+    ...jsonMutation,
+    products.updateVariant
+  );
+  for (const action of ["archive", "reactivate"]) {
+    router.post(
+      `/products/:id/variants/:variantId/${action}`,
+      ...jsonMutation,
+      (request, response, next) => {
+        request.params.action = action;
+        return products.setVariantActive(request, response, next);
+      }
+    );
+  }
+  router.put(
+    "/products/:id/complete-look",
+    ...jsonMutation,
+    products.completeLook
+  );
+  router.get("/products/:id/similar", products.similar);
+  router.post(
+    "/products/:id/images",
+    requireTrustedOrigin,
+    csrfProtection,
+    productImageUpload,
+    products.addImage
+  );
+  router.put(
+    "/products/:id/images/order",
+    ...jsonMutation,
+    products.reorderImages
+  );
+  router.put(
+    "/products/:id/images/:imageId",
+    requireTrustedOrigin,
+    csrfProtection,
+    productImageUpload,
+    products.replaceImage
+  );
+  router.delete(
+    "/products/:id/images/:imageId",
+    ...jsonMutation,
+    products.archiveImage
+  );
+  router.post(
+    "/products/:id/images/:imageId/restore",
+    ...jsonMutation,
+    products.restoreImage
+  );
+  router.get("/images/:imageId/:rendition", products.readImage);
+  for (const action of ["activate", "archive", "restore"]) {
+    router.post(
+      `/products/:id/${action}`,
+      ...jsonMutation,
+      (request, response, next) => {
+        request.params.action = action;
+        return products.transition(request, response, next);
+      }
+    );
+  }
+  return router;
+}

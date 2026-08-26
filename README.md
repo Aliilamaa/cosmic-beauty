@@ -17,6 +17,8 @@ Cosmic Beauty is a custom full-stack e-commerce web application.
 - Node.js
 - Express.js
 - JavaScript
+- PostgreSQL `pg` driver
+- Multer and Sharp for bounded product-image intake and processing
 
 ### Database
 
@@ -58,8 +60,9 @@ Copy-Item server/.env.example server/.env
 Configure the local files for your environment. Do not commit them. The client
 uses `VITE_API_URL`. The server uses `PORT`, `CLIENT_URL`, `NODE_ENV`,
 `ADMIN_COOKIE_SAME_SITE`, `AUTH_RATE_LIMIT_HMAC_KEY`, `DB_HOST`, `DB_PORT`,
-`DB_NAME`, `DB_USER`, and `DB_PASSWORD`. Generate a private random HMAC key of
-at least 32 bytes; never copy the example value into a real environment.
+`DB_NAME`, `DB_USER`, `DB_PASSWORD`, and `CATALOG_IMAGE_STORAGE_DIR`. Generate
+a private random HMAC key of at least 32 bytes; never copy the example value
+into a real environment.
 
 The expected local PostgreSQL database is `cosmic_beauty`, accessed by the
 application user `cosmic_beauty_app`. Do not configure the application to use
@@ -119,8 +122,10 @@ refuses to run when its environment, database name, or marker differs.
 npm run test:db
 ```
 
-This command runs destructive migration and synthetic-account checks. Never
-point it at `cosmic_beauty`; only forward migrations are permitted there.
+This command runs the full destructive migration lifecycle plus synthetic
+authentication, catalog, inventory, constraint, permission, and concurrency
+checks. Never point it at `cosmic_beauty`; only forward migrations are
+permitted there.
 
 ## Admin foundation
 
@@ -156,10 +161,50 @@ Neither command runs automatically. Do not paste generated one-time links into
 logs, tickets, or source control.
 
 The Orders, Products, Categories, Brands, Inventory, Transactions, Revenue, and
-Website Content areas are honest placeholders for later approved phases. They
-contain no commerce data or actions. Catalog, customers, storefront, checkout,
-tracking, orders, notifications, payments, refunds, transactions, revenue, and
-Website Content management are not implemented in Phase 2.
+Website Content areas originated as honest Phase 2 placeholders. Products,
+Categories, Brands, and Inventory are now implemented for authenticated Admin
+and Staff users. Orders, Transactions, Revenue, and Website Content remain
+honest later-phase placeholders without fabricated information or actions.
+
+## Catalog and inventory foundation
+
+Phase 3 provides retained two-level categories, brands,
+Draft/Active/Archived products, archived/reactivated options and variants,
+ordered Quick Facts, up to six product images, Featured products, up to 12
+ordered Complete the Look relationships, and an automatic Similar Products
+preview capped at six. Retained product configuration permits at most five
+active option types and 100 active values per option type. Prices are integer
+USD cents. Previously public product slugs are reserved in immutable history
+for Phase 4 redirects. These are authenticated Admin Dashboard tools; no
+customer-facing catalog or storefront is included in Phase 3.
+
+Before activation, every product requires at least one internal sellable
+variant. A product without visible options must have exactly one active Default
+variant; a product with visible options cannot have an active Default variant
+and every active variant must select one active value from every active option
+type. Drafts may remain incomplete while they are being prepared.
+
+Images are accepted through OS-temporary-disk intake only as JPEG, PNG, or WebP
+inputs of at most 3 MB. Main WebP outputs never exceed 1600 x 1600 or 500 KB,
+and thumbnails never exceed 480 x 480 or 100 KB. Removed images remain
+restorable for 30 days; maintenance then purges their bytes while retaining
+catalog and audit metadata. A durable cleanup queue retries orphan and due
+post-retention deletion without storing filesystem paths. Catalog code stores
+opaque keys through a provider-neutral adapter. Local development uses the
+private `CATALOG_IMAGE_STORAGE_DIR`, which must be persistent and writable.
+Automated retention purge events have no user actor; their immutable audit
+record and purge timestamp identify the system action without inventing a user.
+Production persistent storage requires a separate deployment approval before
+real image entry.
+
+Inventory tracks on-hand, reserved, and derived available quantities for one
+location. Admin and Staff adjustments lock the product, variant, and inventory
+level, are UUID-idempotent, and create immutable history with before/after
+snapshots, an actor, a required approved manual-adjustment reason, and a
+separate source reference. Future automatic movement sources can retain an
+optional reason; order reservations and returns are representable but are not
+implemented. The default low-stock threshold is 5 unless a variant overrides
+it.
 
 ## Quality checks
 

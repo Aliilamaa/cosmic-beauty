@@ -12,10 +12,19 @@ import { createAdminAuthRoutes } from "./routes/adminAuthRoutes.js";
 import { createAdminUserRoutes } from "./routes/adminUserRoutes.js";
 import { createHealthRoutes } from "./routes/healthRoutes.js";
 import { createStoreDetailsRoutes } from "./routes/storeDetailsRoutes.js";
+import { createCatalogRoutes } from "./routes/catalogRoutes.js";
+import { createInventoryRoutes } from "./routes/inventoryRoutes.js";
 import { createAdminUserService } from "./services/adminUserService.js";
 import { createAuthService } from "./services/authService.js";
 import { createLoginRateLimitService } from "./services/loginRateLimitService.js";
 import { createStoreDetailsService } from "./services/storeDetailsService.js";
+import { createCatalogCategoryService } from "./services/catalogCategoryService.js";
+import { createCatalogBrandService } from "./services/catalogBrandService.js";
+import { createCatalogProductService } from "./services/catalogProductService.js";
+import { createCatalogImageService } from "./services/catalogImageService.js";
+import { createInventoryService } from "./services/inventoryService.js";
+import { createRecommendationService } from "./services/recommendationService.js";
+import { assertImageStorageAdapter } from "./services/imageStorageAdapter.js";
 
 const REQUEST_BODY_LIMIT = "100kb";
 
@@ -29,7 +38,8 @@ function createCorsOptions(clientUrl) {
   };
 }
 
-export function createApp({ clientUrl, pool, authConfig }) {
+export function createApp({ clientUrl, pool, authConfig, imageStorage }) {
+  assertImageStorageAdapter(imageStorage);
   const app = express();
   const rateLimitService = createLoginRateLimitService({
     pool,
@@ -51,9 +61,30 @@ export function createApp({ clientUrl, pool, authConfig }) {
 
   app.use(helmet());
   app.use(cors(createCorsOptions(clientUrl)));
+  app.use(cookieParser());
+
+  const categoryService = createCatalogCategoryService({ pool });
+  const brandService = createCatalogBrandService({ pool });
+  const productService = createCatalogProductService({ pool });
+  const imageService = createCatalogImageService({ pool, imageStorage });
+  const inventoryService = createInventoryService({ pool });
+  const recommendationService = createRecommendationService({ pool });
+  app.use(
+    "/api/admin/catalog",
+    createCatalogRoutes({
+      categoryService,
+      brandService,
+      productService,
+      imageService,
+      recommendationService,
+      authenticateAdmin,
+      csrfProtection,
+      requireTrustedOrigin,
+    })
+  );
+
   app.use(express.json({ limit: REQUEST_BODY_LIMIT }));
   app.use(express.urlencoded({ extended: false, limit: REQUEST_BODY_LIMIT }));
-  app.use(cookieParser());
 
   app.use("/api", createHealthRoutes({ pool }));
   app.use(
@@ -61,6 +92,15 @@ export function createApp({ clientUrl, pool, authConfig }) {
     createAdminAuthRoutes({
       authService,
       authConfig,
+      authenticateAdmin,
+      csrfProtection,
+      requireTrustedOrigin,
+    })
+  );
+  app.use(
+    "/api/admin/inventory",
+    createInventoryRoutes({
+      inventoryService,
       authenticateAdmin,
       csrfProtection,
       requireTrustedOrigin,

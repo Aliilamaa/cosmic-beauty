@@ -1,0 +1,205 @@
+import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import CatalogFilters from "../components/CatalogFilters.jsx";
+import CatalogStatusBadge from "../components/CatalogStatusBadge.jsx";
+import {
+  listBrands,
+  listCategories,
+  listProducts,
+} from "../services/catalogApi.js";
+
+const PAGE_SIZE = 25;
+
+function priceSummary(product) {
+  const minimumValue = product.minimumPriceCents ?? product.minPriceCents,
+    maximumValue = product.maximumPriceCents ?? product.maxPriceCents,
+    minimum = Number(minimumValue),
+    maximum = Number(maximumValue);
+  if (minimumValue == null || !Number.isSafeInteger(minimum)) return "—";
+  const dollars = (cents) => `$${(cents / 100).toFixed(2)}`;
+  return minimum === maximum
+    ? dollars(minimum)
+    : `${dollars(minimum)}–${dollars(maximum)}`;
+}
+
+export default function AdminProductsPage() {
+  const [products, setProducts] = useState([]),
+    [categories, setCategories] = useState([]),
+    [brands, setBrands] = useState([]),
+    [filters, setFilters] = useState({
+      search: "",
+      status: "",
+      categoryId: "",
+      brandId: "",
+      featured: "",
+      stockState: "",
+    }),
+    [page, setPage] = useState(1),
+    [pagination, setPagination] = useState({ page: 1, totalPages: 1 }),
+    [loading, setLoading] = useState(true),
+    [error, setError] = useState(""),
+    requestSequence = useRef(0);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.all([listCategories(), listBrands()]).then(
+      ([categoryData, brandData]) => {
+        if (!active) return;
+        setCategories(categoryData.categories);
+        setBrands(brandData.brands);
+      },
+      (requestError) => active && setError(requestError.message)
+    );
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const sequence = ++requestSequence.current,
+      timer = setTimeout(() => {
+        setLoading(true);
+        void listProducts({ ...filters, page, pageSize: PAGE_SIZE }).then(
+          (response) => {
+            if (sequence !== requestSequence.current) return;
+            setProducts(response.products);
+            setPagination(
+              response.pagination || {
+                page,
+                totalPages: 1,
+                totalCount: response.products.length,
+              }
+            );
+            setError("");
+            setLoading(false);
+          },
+          (requestError) => {
+            if (sequence !== requestSequence.current) return;
+            setError(requestError.message);
+            setLoading(false);
+          }
+        );
+      }, 200);
+    return () => clearTimeout(timer);
+  }, [filters, page]);
+
+  function changeFilter(key, value) {
+    setFilters((current) => ({ ...current, [key]: value }));
+    setPage(1);
+  }
+
+  return (
+    <section className="panel">
+      <div className="section-heading">
+        <div>
+          <h2>Products</h2>
+          <p>
+            Create Draft products, variants, images and recommendations before
+            activation.
+          </p>
+        </div>
+        <Link className="button-link" to="/admin/products/new">
+          New product
+        </Link>
+      </div>
+      <CatalogFilters
+        search={filters.search}
+        onSearch={(value) => changeFilter("search", value)}
+        status={filters.status}
+        onStatus={(value) => changeFilter("status", value)}
+        categoryId={filters.categoryId}
+        onCategory={(value) => changeFilter("categoryId", value)}
+        categories={categories}
+        brandId={filters.brandId}
+        onBrand={(value) => changeFilter("brandId", value)}
+        brands={brands}
+        featured={filters.featured}
+        onFeatured={(value) => changeFilter("featured", value)}
+        stockState={filters.stockState}
+        onStockState={(value) => changeFilter("stockState", value)}
+      />
+      {error ? (
+        <p className="form-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      <div className="table-wrap" aria-busy={loading}>
+        <table>
+          <thead>
+            <tr>
+              <th>Product</th>
+              <th>Brand / Category</th>
+              <th>Status</th>
+              <th>Variants / Price</th>
+              <th>Images</th>
+              <th>Inventory</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {products.map((product) => (
+              <tr key={product.id}>
+                <td>
+                  <strong>{product.name}</strong>
+                  <small className="block-muted">/{product.slug}</small>
+                </td>
+                <td>
+                  {product.brandName || "Not set"}
+                  <small className="block-muted">
+                    {product.categoryName || "Not set"}
+                  </small>
+                </td>
+                <td>
+                  <CatalogStatusBadge status={product.status} />
+                </td>
+                <td>
+                  {product.variantCount ?? 0}
+                  <small className="block-muted">{priceSummary(product)}</small>
+                </td>
+                <td>{product.imageCount}</td>
+                <td>
+                  {product.availableQuantity ?? 0} available
+                  <small className="block-muted">
+                    {product.onHandQuantity ?? 0} on hand /{" "}
+                    {product.reservedQuantity ?? 0} reserved
+                  </small>
+                </td>
+                <td>
+                  <Link
+                    aria-label={`Edit ${product.name}`}
+                    to={`/admin/products/${product.id}`}
+                  >
+                    Edit
+                  </Link>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {!loading && products.length === 0 ? (
+          <p>No matching products.</p>
+        ) : null}
+      </div>
+      <nav className="pagination" aria-label="Products pagination">
+        <button
+          className="secondary"
+          disabled={loading || page <= 1}
+          onClick={() => setPage((current) => current - 1)}
+        >
+          Previous
+        </button>
+        <span>
+          Page {pagination.page || page} of{" "}
+          {Math.max(pagination.totalPages || 1, 1)}
+        </span>
+        <button
+          className="secondary"
+          disabled={loading || page >= (pagination.totalPages || 1)}
+          onClick={() => setPage((current) => current + 1)}
+        >
+          Next
+        </button>
+      </nav>
+    </section>
+  );
+}

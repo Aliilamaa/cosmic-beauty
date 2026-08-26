@@ -11,6 +11,7 @@ const VALID_ENVIRONMENT = {
   DB_NAME: "cosmic_beauty",
   DB_USER: "cosmic_beauty_app",
   DB_PASSWORD: "test-password",
+  CATALOG_IMAGE_STORAGE_DIR: "C:\\test-data\\catalog-images",
 };
 
 test("loadConfig normalizes valid configuration and applies defaults", () => {
@@ -28,6 +29,9 @@ test("loadConfig normalizes valid configuration and applies defaults", () => {
       passwordTokenTtlMilliseconds: 3_600_000,
       bcryptCost: 12,
     },
+    catalog: {
+      imageStorageDirectory: "C:\\test-data\\catalog-images",
+    },
     database: {
       host: "localhost",
       port: 5432,
@@ -39,6 +43,7 @@ test("loadConfig normalizes valid configuration and applies defaults", () => {
   assert.equal(Object.isFrozen(config), true);
   assert.equal(Object.isFrozen(config.database), true);
   assert.equal(Object.isFrozen(config.auth), true);
+  assert.equal(Object.isFrozen(config.catalog), true);
 });
 
 test("loadConfig accepts explicit server and client settings", () => {
@@ -59,6 +64,16 @@ test("loadConfig rejects a missing required database value", () => {
   assert.throws(
     () => loadConfig(environment),
     /Missing required environment variable: DB_PASSWORD/
+  );
+});
+
+test("loadConfig requires catalog image storage configuration", () => {
+  const environment = { ...VALID_ENVIRONMENT };
+  delete environment.CATALOG_IMAGE_STORAGE_DIR;
+
+  assert.throws(
+    () => loadConfig(environment),
+    /Missing required environment variable: CATALOG_IMAGE_STORAGE_DIR/
   );
 });
 

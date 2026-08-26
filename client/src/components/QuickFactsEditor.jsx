@@ -1,0 +1,125 @@
+import { useState } from "react";
+
+const withClientId = (fact) => ({
+  ...fact,
+  clientId: fact.clientId || fact.id || crypto.randomUUID(),
+});
+
+export default function QuickFactsEditor({ facts, onSave }) {
+  const [items, setItems] = useState(() => facts.map(withClientId)),
+    [saving, setSaving] = useState(false),
+    [error, setError] = useState("");
+
+  function change(index, key, value) {
+    setItems((current) =>
+      current.map((item, itemIndex) =>
+        itemIndex === index ? { ...item, [key]: value } : item
+      )
+    );
+  }
+
+  function move(index, direction) {
+    setItems((current) => {
+      const next = [...current],
+        target = index + direction;
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
+  }
+
+  async function save() {
+    if (saving) return;
+    setSaving(true);
+    setError("");
+    try {
+      await onSave(
+        items.map((item, displayOrder) => {
+          const output = { ...item };
+          delete output.clientId;
+          return { ...output, displayOrder };
+        })
+      );
+    } catch (saveError) {
+      setError(saveError.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <section className="panel">
+      <div className="section-heading">
+        <h2>
+          Quick Facts <small>({items.length}/20)</small>
+        </h2>
+        <button
+          className="secondary"
+          disabled={items.length >= 20}
+          onClick={() =>
+            setItems((current) => [
+              ...current,
+              withClientId({ label: "", value: "" }),
+            ])
+          }
+        >
+          Add fact
+        </button>
+      </div>
+      {error ? (
+        <p className="form-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {items.map((item, index) => (
+        <div className="repeat-row" key={item.clientId}>
+          <input
+            aria-label={`Fact ${index + 1} label`}
+            placeholder="Label"
+            maxLength="80"
+            value={item.label}
+            onChange={(event) => change(index, "label", event.target.value)}
+          />
+          <input
+            aria-label={`Fact ${index + 1} value`}
+            placeholder="Value"
+            maxLength="500"
+            value={item.value}
+            onChange={(event) => change(index, "value", event.target.value)}
+          />
+          <div className="action-list">
+            <button
+              className="secondary"
+              aria-label={`Move fact ${index + 1} earlier`}
+              disabled={index === 0}
+              onClick={() => move(index, -1)}
+            >
+              Earlier
+            </button>
+            <button
+              className="secondary"
+              aria-label={`Move fact ${index + 1} later`}
+              disabled={index === items.length - 1}
+              onClick={() => move(index, 1)}
+            >
+              Later
+            </button>
+            <button
+              className="danger"
+              aria-label={`Remove fact ${index + 1}`}
+              onClick={() =>
+                setItems((current) =>
+                  current.filter((_, itemIndex) => itemIndex !== index)
+                )
+              }
+            >
+              Remove
+            </button>
+          </div>
+        </div>
+      ))}
+      <button disabled={saving} onClick={save}>
+        {saving ? "Saving…" : "Save Quick Facts"}
+      </button>
+    </section>
+  );
+}

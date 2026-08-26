@@ -56,6 +56,10 @@ export function loadConfig(environment = process.env) {
     "AUTH_RATE_LIMIT_HMAC_KEY",
     { preserveWhitespace: true }
   );
+  const catalogImageStorageDirectory = readRequiredValue(
+    environment,
+    "CATALOG_IMAGE_STORAGE_DIR"
+  );
 
   if (!VALID_NODE_ENVIRONMENTS.has(nodeEnvironment)) {
     throw new Error("NODE_ENV must be development, test, or production");
@@ -80,6 +84,9 @@ export function loadConfig(environment = process.env) {
       sessionTtlMilliseconds: 8 * 60 * 60 * 1000,
       passwordTokenTtlMilliseconds: 60 * 60 * 1000,
       bcryptCost: 12,
+    }),
+    catalog: Object.freeze({
+      imageStorageDirectory: catalogImageStorageDirectory,
     }),
     database: Object.freeze({
       host: readRequiredValue(environment, "DB_HOST"),

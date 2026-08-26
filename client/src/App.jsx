@@ -13,6 +13,11 @@ import PasswordResetPage from "./pages/PasswordResetPage.jsx";
 import PasswordSetupPage from "./pages/PasswordSetupPage.jsx";
 import StoreDetailsPage from "./pages/StoreDetailsPage.jsx";
 import UnavailableAdminSectionPage from "./pages/UnavailableAdminSectionPage.jsx";
+import AdminProductsPage from "./pages/AdminProductsPage.jsx";
+import AdminProductEditorPage from "./pages/AdminProductEditorPage.jsx";
+import AdminCategoriesPage from "./pages/AdminCategoriesPage.jsx";
+import AdminBrandsPage from "./pages/AdminBrandsPage.jsx";
+import AdminInventoryPage from "./pages/AdminInventoryPage.jsx";
 
 function App() {
   return (
@@ -25,15 +30,18 @@ function App() {
         <Route element={<ProtectedRoute />}>
           <Route path="/admin" element={<AdminLayout />}>
             <Route index element={<AdminOverviewPage />} />
-            {["orders", "products", "categories", "brands", "inventory"].map(
-              (path) => (
-                <Route
-                  key={path}
-                  path={path}
-                  element={<UnavailableAdminSectionPage />}
-                />
-              )
-            )}
+            {["orders"].map((path) => (
+              <Route
+                key={path}
+                path={path}
+                element={<UnavailableAdminSectionPage />}
+              />
+            ))}
+            <Route path="products" element={<AdminProductsPage />} />
+            <Route path="products/:id" element={<AdminProductEditorPage />} />
+            <Route path="categories" element={<AdminCategoriesPage />} />
+            <Route path="brands" element={<AdminBrandsPage />} />
+            <Route path="inventory" element={<AdminInventoryPage />} />
             <Route path="forbidden" element={<AdminForbiddenPage />} />
             <Route element={<AdminOnlyRoute />}>
               <Route

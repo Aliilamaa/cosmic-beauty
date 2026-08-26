@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import bcrypt from "bcryptjs";
@@ -10,6 +11,7 @@ import { createId, createOpaqueToken, hashToken } from "../utils/authTokens.js";
 
 loadEnvironment({
   path: fileURLToPath(new URL("../.env.test", import.meta.url)),
+  quiet: true,
 });
 
 const REQUIRED_DATABASE = "cosmic_beauty_test";
@@ -31,6 +33,9 @@ const databaseUrl = {
 const migrationsDirectory = fileURLToPath(
   new URL("../db/migrations", import.meta.url)
 );
+const migrationCount = (
+  await readdir(migrationsDirectory, { withFileTypes: true })
+).filter((entry) => entry.isFile() && /^\d+.*\.js$/i.test(entry.name)).length;
 const pool = new pg.Pool(databaseUrl);
 
 async function migrate(direction, count) {
@@ -62,9 +67,23 @@ function sessionCookie(response) {
   return response.headers.get("set-cookie")?.split(";", 1)[0];
 }
 
+const imageStorage = Object.freeze({
+  initialize: async () => {},
+  put: async () => {},
+  read: async () => Buffer.alloc(0),
+  delete: async () => {},
+  exists: async () => false,
+});
+
 test("Phase 2 migrations pass up, constraints, down, and up", async () => {
   try {
-    await migrate("down", 2);
+    const identity = await pool.query(
+      "SELECT current_database() database_name, current_user role_name"
+    );
+    assert.equal(identity.rows[0].database_name, REQUIRED_DATABASE);
+    assert.equal(identity.rows[0].role_name, process.env.TEST_DB_USER);
+    assert.equal(process.env.CONFIRM_DISPOSABLE_DATABASE, REQUIRED_DATABASE);
+    await migrate("down", migrationCount);
     await migrate("up");
     const tables = await pool.query(
       `SELECT tablename FROM pg_tables
@@ -174,6 +193,7 @@ test("Phase 2 migrations pass up, constraints, down, and up", async () => {
         rateLimitHmacKey: process.env.AUTH_RATE_LIMIT_HMAC_KEY,
         sessionTtlMilliseconds: 8 * 60 * 60 * 1000,
       },
+      imageStorage,
     });
     const server = await listen(app);
     const apiUrl = `http://127.0.0.1:${server.address().port}`;
@@ -320,7 +340,7 @@ test("Phase 2 migrations pass up, constraints, down, and up", async () => {
       /null value/
     );
 
-    await migrate("down", 2);
+    await migrate("down", migrationCount);
     const removed = await pool.query(
       "SELECT to_regclass('public.admin_users') AS table_name"
     );

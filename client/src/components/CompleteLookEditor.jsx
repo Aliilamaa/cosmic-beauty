@@ -1,0 +1,398 @@
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
+import { listProducts } from "../services/catalogApi.js";
+
+function setMappedRef(map, key, node) {
+  if (node) map.current.set(key, node);
+  else map.current.delete(key);
+}
+
+const CompleteLookEditor = forwardRef(function CompleteLookEditor(
+  { product, onSave },
+  ref
+) {
+  const [choices, setChoices] = useState([]),
+    [selected, setSelected] = useState(() => product.completeLook),
+    [search, setSearch] = useState(""),
+    [candidateLoading, setCandidateLoading] = useState(true),
+    [candidateError, setCandidateError] = useState(""),
+    [saveError, setSaveError] = useState(""),
+    [announcement, setAnnouncement] = useState(
+      "Candidate status: Loading eligible products…"
+    ),
+    [retryVersion, setRetryVersion] = useState(0),
+    [saving, setSaving] = useState(false),
+    [focusRequest, setFocusRequest] = useState(0),
+    requestSequence = useRef(0),
+    savingRef = useRef(false),
+    pendingFocusRef = useRef(null),
+    searchRef = useRef(null),
+    retryRef = useRef(null),
+    saveRef = useRef(null),
+    addButtonRefs = useRef(new Map()),
+    removeButtonRefs = useRef(new Map()),
+    moveButtonRefs = useRef(new Map());
+
+  function requestFocus(request) {
+    pendingFocusRef.current = request;
+    setFocusRequest((current) => current + 1);
+  }
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      focusSave() {
+        saveRef.current?.focus();
+      },
+    }),
+    []
+  );
+
+  useEffect(() => {
+    const sequence = ++requestSequence.current;
+    const timer = setTimeout(() => {
+      void listProducts({ search, page: 1, pageSize: 100 }).then(
+        (response) => {
+          if (sequence !== requestSequence.current) return;
+          const eligible = response.products.filter(
+            (item) =>
+              item.id !== product.id &&
+              String(item.status).toLowerCase() !== "archived"
+          );
+          setChoices(eligible);
+          setCandidateError("");
+          setCandidateLoading(false);
+          setAnnouncement(
+            eligible.length === 0
+              ? search.trim()
+                ? "Candidate status: No eligible products match your search."
+                : "Candidate status: No eligible products are available."
+              : `${eligible.length} eligible product${eligible.length === 1 ? "" : "s"} available.`
+          );
+        },
+        () => {
+          if (sequence !== requestSequence.current) return;
+          setChoices([]);
+          setCandidateError("Eligible products could not be loaded.");
+          setCandidateLoading(false);
+          setAnnouncement("");
+        }
+      );
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [product.id, retryVersion, search]);
+
+  useEffect(() => {
+    const pending = pendingFocusRef.current;
+    if (!pending) return;
+    let target = null;
+    if (pending.kind === "add") {
+      target = [...pending.nextIds, ...pending.previousIds]
+        .map((id) => addButtonRefs.current.get(id))
+        .find((button) => button && !button.disabled);
+      target ||= removeButtonRefs.current.get(pending.selectedId);
+      target ||= searchRef.current;
+    } else if (pending.kind === "remove") {
+      const removedAdd = addButtonRefs.current.get(pending.removedId);
+      target = removedAdd && !removedAdd.disabled ? removedAdd : null;
+      target ||= pending.fallbackIds
+        .map((id) => removeButtonRefs.current.get(id))
+        .find(Boolean);
+      target ||= searchRef.current;
+    } else if (pending.kind === "move") {
+      const requested = moveButtonRefs.current.get(
+          `${pending.id}:${pending.direction}`
+        ),
+        alternate = moveButtonRefs.current.get(
+          `${pending.id}:${pending.direction * -1}`
+        );
+      target = requested && !requested.disabled ? requested : null;
+      target ||= alternate && !alternate.disabled ? alternate : null;
+      target ||= removeButtonRefs.current.get(pending.id);
+    } else if (pending.kind === "retry") {
+      if (candidateLoading) return;
+      if (candidateError) target = retryRef.current;
+      else {
+        target = choices
+          .map((item) => addButtonRefs.current.get(item.id))
+          .find((button) => button && !button.disabled);
+        target ||= searchRef.current;
+      }
+    } else if (pending.kind === "save") {
+      if (saving) return;
+      target = saveRef.current;
+    }
+    target?.focus();
+    pendingFocusRef.current = null;
+  }, [
+    candidateError,
+    candidateLoading,
+    choices,
+    focusRequest,
+    saving,
+    selected,
+  ]);
+
+  function changeSearch(event) {
+    requestSequence.current += 1;
+    setCandidateLoading(true);
+    setCandidateError("");
+    setAnnouncement("Candidate status: Loading eligible products…");
+    setSearch(event.target.value);
+  }
+
+  function retryCandidates() {
+    requestSequence.current += 1;
+    setCandidateLoading(true);
+    setCandidateError("");
+    setAnnouncement("Candidate status: Loading eligible products…");
+    requestFocus({ kind: "retry" });
+    setRetryVersion((current) => current + 1);
+  }
+
+  function add(item) {
+    if (
+      selected.length >= 12 ||
+      String(item.status).toLowerCase() === "archived" ||
+      selected.some((entry) => entry.id === item.id)
+    )
+      return;
+    const itemIndex = choices.findIndex((choice) => choice.id === item.id),
+      selectedIds = new Set([...selected.map((entry) => entry.id), item.id]),
+      availableIds = choices
+        .filter((choice) => !selectedIds.has(choice.id))
+        .map((choice) => choice.id),
+      nextIds = availableIds.filter(
+        (id) => choices.findIndex((choice) => choice.id === id) > itemIndex
+      ),
+      previousIds = availableIds
+        .filter(
+          (id) => choices.findIndex((choice) => choice.id === id) < itemIndex
+        )
+        .reverse(),
+      nextCount = selected.length + 1;
+    setSelected((current) => [...current, item]);
+    setAnnouncement(
+      `Added ${item.name}. ${nextCount} of 12 products selected.${nextCount === 12 ? " Maximum reached." : ""}`
+    );
+    requestFocus({ kind: "add", nextIds, previousIds, selectedId: item.id });
+  }
+
+  function remove(id) {
+    const index = selected.findIndex((item) => item.id === id),
+      item = selected[index],
+      fallbackIds = [selected[index + 1]?.id, selected[index - 1]?.id].filter(
+        Boolean
+      ),
+      nextCount = selected.length - 1;
+    setSelected((current) => current.filter((entry) => entry.id !== id));
+    setAnnouncement(
+      `Removed ${item.name}. ${nextCount} of 12 products selected.`
+    );
+    requestFocus({ kind: "remove", removedId: id, fallbackIds });
+  }
+
+  function move(index, direction) {
+    const item = selected[index];
+    setSelected((current) => {
+      const next = [...current],
+        target = index + direction;
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
+    setAnnouncement(
+      `Moved ${item.name} ${direction < 0 ? "earlier" : "later"}.`
+    );
+    requestFocus({ kind: "move", id: item.id, direction });
+  }
+
+  async function save() {
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    setSaveError("");
+    try {
+      const succeeded = await onSave(selected.map((item) => item.id));
+      if (succeeded !== true) requestFocus({ kind: "save" });
+    } catch (requestError) {
+      setSaveError(requestError.message);
+      requestFocus({ kind: "save" });
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  }
+
+  const selectedIds = new Set(selected.map((item) => item.id)),
+    hasSearch = search.trim().length > 0;
+  return (
+    <section
+      className="panel complete-look-editor"
+      aria-labelledby="complete-look-heading"
+    >
+      <h2 id="complete-look-heading">
+        Complete the Look{" "}
+        <small className="complete-look-count">
+          <span aria-hidden="true">({selected.length}/12)</span>
+          <span className="visually-hidden">
+            {selected.length} of 12 products selected
+          </span>
+        </small>
+      </h2>
+      <p
+        className="visually-hidden"
+        role="status"
+        aria-label="Complete the Look updates"
+        aria-live="polite"
+        aria-atomic="true"
+      >
+        {announcement}
+      </p>
+      {saveError ? (
+        <p className="form-error" role="alert">
+          {saveError}
+        </p>
+      ) : null}
+      <h3 id="complete-look-selected-heading">Selected order</h3>
+      <ol
+        className="ordered-selection"
+        aria-labelledby="complete-look-selected-heading"
+      >
+        {selected.map((item, index) => (
+          <li key={item.id}>
+            <span className="complete-look-product-label">
+              {item.name} <small>({item.status})</small>
+            </span>
+            <div className="action-list complete-look-actions">
+              <button
+                ref={(node) =>
+                  setMappedRef(moveButtonRefs, `${item.id}:-1`, node)
+                }
+                type="button"
+                className="secondary"
+                aria-label={`Move ${item.name} earlier`}
+                disabled={index === 0}
+                onClick={() => move(index, -1)}
+              >
+                Earlier
+              </button>
+              <button
+                ref={(node) =>
+                  setMappedRef(moveButtonRefs, `${item.id}:1`, node)
+                }
+                type="button"
+                className="secondary"
+                aria-label={`Move ${item.name} later`}
+                disabled={index === selected.length - 1}
+                onClick={() => move(index, 1)}
+              >
+                Later
+              </button>
+              <button
+                ref={(node) => setMappedRef(removeButtonRefs, item.id, node)}
+                type="button"
+                className="danger"
+                aria-label={`Remove ${item.name}`}
+                onClick={() => remove(item.id)}
+              >
+                Remove
+              </button>
+            </div>
+          </li>
+        ))}
+      </ol>
+      {selected.length === 0 ? <p>No related products selected.</p> : null}
+      <section
+        className="complete-look-candidates"
+        aria-labelledby="complete-look-candidates-heading"
+      >
+        <h3 id="complete-look-candidates-heading">Eligible products</h3>
+        <label className="search-field" htmlFor="complete-look-search">
+          Search products to add
+          <input
+            ref={searchRef}
+            id="complete-look-search"
+            type="search"
+            value={search}
+            onChange={changeSearch}
+          />
+        </label>
+        <div
+          className="complete-look-candidate-results"
+          role="region"
+          aria-label="Eligible product results"
+          aria-busy={candidateLoading}
+        >
+          {candidateLoading ? <p>Loading eligible products…</p> : null}
+          {!candidateLoading && candidateError ? (
+            <div className="form-error" role="alert">
+              <p>{candidateError}</p>
+              <button
+                ref={retryRef}
+                type="button"
+                className="secondary"
+                onClick={retryCandidates}
+              >
+                Retry
+              </button>
+            </div>
+          ) : null}
+          {!candidateLoading && !candidateError && choices.length === 0 ? (
+            <p>
+              {hasSearch
+                ? "No eligible products match your search."
+                : "No eligible products are available."}
+            </p>
+          ) : null}
+          {!candidateLoading && !candidateError && choices.length > 0 ? (
+            <ul
+              className="choice-list complete-look-candidate-list"
+              aria-labelledby="complete-look-candidates-heading"
+            >
+              {choices.map((item) => {
+                const isSelected = selectedIds.has(item.id);
+                return (
+                  <li key={item.id}>
+                    <span className="complete-look-product-label">
+                      {item.name} <small>({item.status})</small>
+                    </span>
+                    <button
+                      ref={(node) => setMappedRef(addButtonRefs, item.id, node)}
+                      type="button"
+                      className="secondary complete-look-candidate-action"
+                      disabled={isSelected || selected.length >= 12}
+                      aria-label={
+                        isSelected
+                          ? `${item.name} is selected`
+                          : `Add ${item.name}`
+                      }
+                      onClick={() => add(item)}
+                    >
+                      {isSelected ? "Selected" : "Add"}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
+        </div>
+      </section>
+      <button
+        ref={saveRef}
+        type="button"
+        aria-busy={saving}
+        disabled={saving}
+        onClick={save}
+      >
+        {saving ? "Saving…" : "Save Complete the Look"}
+      </button>
+    </section>
+  );
+});
+
+export default CompleteLookEditor;

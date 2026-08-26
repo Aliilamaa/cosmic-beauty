@@ -10,17 +10,20 @@ export function errorHandler(error, _request, response, next) {
   }
 
   const statusCode = Number.isInteger(error.status) ? error.status : 500;
-  const message =
-    error.name === "AppError" && error.expose
-      ? error.message
-      : CLIENT_ERROR_MESSAGES.get(statusCode) || "Internal server error";
+  const exposeAppError =
+    error.name === "AppError" && error.expose && statusCode < 500;
+  const message = exposeAppError
+    ? error.message
+    : CLIENT_ERROR_MESSAGES.get(statusCode) || "Internal server error";
 
   if (statusCode >= 500) {
-    console.error("Unhandled API error:", error.message);
+    console.error("Unhandled API error", { statusCode });
   }
 
   return response.status(statusCode).json({
     status: "error",
     message,
+    ...(exposeAppError ? { code: error.code } : {}),
+    ...(exposeAppError && error.details ? { details: error.details } : {}),
   });
 }

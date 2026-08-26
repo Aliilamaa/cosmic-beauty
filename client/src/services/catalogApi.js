@@ -1,0 +1,103 @@
+import { apiRequest } from "./api.js";
+export const listCategories = () => apiRequest("/api/admin/catalog/categories");
+export const createCategory = (body) =>
+  apiRequest("/api/admin/catalog/categories", { method: "POST", body });
+export const updateCategory = (id, body) =>
+  apiRequest(`/api/admin/catalog/categories/${id}`, { method: "PUT", body });
+export const reorderCategories = (parentId, categories) =>
+  apiRequest("/api/admin/catalog/categories/order", {
+    method: "PUT",
+    body: { parentId, categories },
+  });
+export const setCategoryActive = (id, active, version) =>
+  apiRequest(
+    `/api/admin/catalog/categories/${id}/${active ? "reactivate" : "archive"}`,
+    { method: "POST", body: { version } }
+  );
+export const listBrands = () => apiRequest("/api/admin/catalog/brands");
+export const createBrand = (body) =>
+  apiRequest("/api/admin/catalog/brands", { method: "POST", body });
+export const updateBrand = (id, body) =>
+  apiRequest(`/api/admin/catalog/brands/${id}`, { method: "PUT", body });
+export const setBrandActive = (id, active, version) =>
+  apiRequest(
+    `/api/admin/catalog/brands/${id}/${active ? "reactivate" : "archive"}`,
+    { method: "POST", body: { version } }
+  );
+export const listProducts = (filters = {}) => {
+  const query = new URLSearchParams(
+    Object.entries(filters).filter(
+      ([, value]) => value !== "" && value !== null && value !== undefined
+    )
+  );
+  return apiRequest(`/api/admin/catalog/products?${query}`);
+};
+export const getProduct = (id) =>
+  apiRequest(`/api/admin/catalog/products/${id}`);
+export const createProduct = (body) =>
+  apiRequest("/api/admin/catalog/products", { method: "POST", body });
+export const updateProduct = (id, body) =>
+  apiRequest(`/api/admin/catalog/products/${id}`, { method: "PUT", body });
+export const saveQuickFacts = (id, body) =>
+  apiRequest(`/api/admin/catalog/products/${id}/quick-facts`, {
+    method: "PUT",
+    body,
+  });
+export const saveConfiguration = (id, body) =>
+  apiRequest(`/api/admin/catalog/products/${id}/configuration`, {
+    method: "PUT",
+    body,
+  });
+export const saveCompleteLook = (id, body) =>
+  apiRequest(`/api/admin/catalog/products/${id}/complete-look`, {
+    method: "PUT",
+    body,
+  });
+export const transitionProduct = (id, action, version) =>
+  apiRequest(`/api/admin/catalog/products/${id}/${action}`, {
+    method: "POST",
+    body: { version },
+  });
+export const getSimilarProducts = (id) =>
+  apiRequest(`/api/admin/catalog/products/${id}/similar`);
+export function uploadProductImage(id, { file, altText, expectedVersion }) {
+  const body = new FormData();
+  body.append("image", file);
+  body.append("altText", altText);
+  body.append("expectedVersion", String(expectedVersion));
+  return apiRequest(`/api/admin/catalog/products/${id}/images`, {
+    method: "POST",
+    body,
+  });
+}
+export function replaceProductImage(
+  id,
+  imageId,
+  { file, altText, expectedVersion }
+) {
+  const body = new FormData();
+  if (file) body.append("image", file);
+  if (altText !== undefined) body.append("altText", altText);
+  body.append("expectedVersion", String(expectedVersion));
+  return apiRequest(`/api/admin/catalog/products/${id}/images/${imageId}`, {
+    method: "PUT",
+    body,
+  });
+}
+export const reorderProductImages = (id, imageIds, expectedVersion) =>
+  apiRequest(`/api/admin/catalog/products/${id}/images/order`, {
+    method: "PUT",
+    body: { imageIds, expectedVersion },
+  });
+export const archiveProductImage = (id, imageId, expectedVersion) =>
+  apiRequest(`/api/admin/catalog/products/${id}/images/${imageId}`, {
+    method: "DELETE",
+    body: { expectedVersion },
+  });
+export const restoreProductImage = (id, imageId, expectedVersion) =>
+  apiRequest(`/api/admin/catalog/products/${id}/images/${imageId}/restore`, {
+    method: "POST",
+    body: { expectedVersion },
+  });
+export const productImageUrl = (imageId, rendition = "thumbnail") =>
+  `${import.meta.env.VITE_API_URL}/api/admin/catalog/images/${imageId}/${rendition}`;

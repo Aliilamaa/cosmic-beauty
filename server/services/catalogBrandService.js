@@ -1,0 +1,200 @@
+import { createId } from "../utils/authTokens.js";
+import { AppError } from "../utils/appError.js";
+import {
+  validateBrand,
+  validateUuid,
+  validateVersion,
+} from "../utils/catalogValidation.js";
+import { recordAudit } from "./auditService.js";
+
+function publicBrand(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    isActive: row.is_active,
+    version: row.version,
+    draftProductCount:
+      row.draft_product_count === undefined
+        ? undefined
+        : Number(row.draft_product_count ?? 0),
+    activeProductCount:
+      row.active_product_count === undefined
+        ? undefined
+        : Number(row.active_product_count ?? 0),
+    archivedProductCount:
+      row.archived_product_count === undefined
+        ? undefined
+        : Number(row.archived_product_count ?? 0),
+    archivedAt: row.archived_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function translate(error) {
+  if (error instanceof AppError) throw error;
+  if (error.code === "23505")
+    throw new AppError(
+      409,
+      "That brand name is already in use",
+      "BRAND_CONFLICT"
+    );
+  if (error.code === "23514")
+    throw new AppError(
+      409,
+      "A brand with Active products cannot be archived",
+      "BRAND_INTEGRITY_CONFLICT"
+    );
+  throw error;
+}
+
+function versionConflict() {
+  return new AppError(
+    409,
+    "This brand was changed by another user. Reload and try again.",
+    "BRAND_VERSION_CONFLICT"
+  );
+}
+
+export function createCatalogBrandService({ pool }) {
+  async function listBrands(filters = {}) {
+    const search =
+      typeof filters === "string"
+        ? filters.trim()
+        : String(filters.search ?? "").trim();
+    const result = await pool.query(
+      `SELECT brand.*,
+         count(product.id) FILTER (WHERE product.status='draft')::integer draft_product_count,
+         count(product.id) FILTER (WHERE product.status='active')::integer active_product_count,
+         count(product.id) FILTER (WHERE product.status='archived')::integer archived_product_count
+       FROM catalog_brands brand
+       LEFT JOIN catalog_products product ON product.brand_id=brand.id
+       WHERE ($1='' OR brand.name ILIKE '%' || $1 || '%')
+       GROUP BY brand.id
+       ORDER BY brand.normalized_name`,
+      [search]
+    );
+    return result.rows.map(publicBrand);
+  }
+
+  async function createBrand(input, actorUserId) {
+    const value = validateBrand(input);
+    const id = createId();
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const result = await client.query(
+        `INSERT INTO catalog_brands
+          (id,name,created_by_user_id,updated_by_user_id)
+         VALUES ($1,$2,$3,$3)
+         RETURNING *`,
+        [id, value.name, actorUserId]
+      );
+      await recordAudit(client, {
+        actorUserId,
+        action: "catalog.brand.created",
+        targetType: "catalog_brand",
+        targetId: id,
+      });
+      await client.query("COMMIT");
+      return publicBrand(result.rows[0]);
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      translate(error);
+    } finally {
+      client.release();
+    }
+  }
+
+  async function updateBrand(id, input, actorUserId) {
+    validateUuid(id, "Brand");
+    const value = validateBrand(input);
+    validateVersion(value.version);
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const result = await client.query(
+        `UPDATE catalog_brands
+            SET name=$2,version=version+1,updated_at=now(),updated_by_user_id=$3
+          WHERE id=$1 AND version=$4
+          RETURNING *`,
+        [id, value.name, actorUserId, value.version]
+      );
+      if (!result.rowCount) {
+        const exists = await client.query(
+          "SELECT 1 FROM catalog_brands WHERE id=$1",
+          [id]
+        );
+        if (!exists.rowCount)
+          throw new AppError(404, "Brand not found", "BRAND_NOT_FOUND");
+        throw versionConflict();
+      }
+      await recordAudit(client, {
+        actorUserId,
+        action: "catalog.brand.updated",
+        targetType: "catalog_brand",
+        targetId: id,
+      });
+      await client.query("COMMIT");
+      return publicBrand(result.rows[0]);
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      translate(error);
+    } finally {
+      client.release();
+    }
+  }
+
+  async function setBrandActive(id, active, { version } = {}, actorUserId) {
+    validateUuid(id, "Brand");
+    validateVersion(version);
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const locked = await client.query(
+        "SELECT id,version FROM catalog_brands WHERE id=$1 FOR UPDATE",
+        [id]
+      );
+      if (!locked.rowCount)
+        throw new AppError(404, "Brand not found", "BRAND_NOT_FOUND");
+      if (locked.rows[0].version !== version) throw versionConflict();
+      if (!active) {
+        const dependencies = await client.query(
+          "SELECT EXISTS(SELECT 1 FROM catalog_products WHERE brand_id=$1 AND status='active') value",
+          [id]
+        );
+        if (dependencies.rows[0].value)
+          throw new AppError(
+            409,
+            "Archive Active products first",
+            "BRAND_HAS_DEPENDENCIES"
+          );
+      }
+      const result = await client.query(
+        `UPDATE catalog_brands
+            SET is_active=$2,
+                archived_at=CASE WHEN $2 THEN NULL ELSE now() END,
+                archived_by_user_id=CASE WHEN $2 THEN NULL::uuid ELSE $3::uuid END,
+                version=version+1,updated_at=now(),updated_by_user_id=$3
+          WHERE id=$1 AND version=$4
+          RETURNING *`,
+        [id, active, actorUserId, version]
+      );
+      if (!result.rowCount) throw versionConflict();
+      await recordAudit(client, {
+        actorUserId,
+        action: active ? "catalog.brand.reactivated" : "catalog.brand.archived",
+        targetType: "catalog_brand",
+        targetId: id,
+      });
+      await client.query("COMMIT");
+      return publicBrand(result.rows[0]);
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      translate(error);
+    } finally {
+      client.release();
+    }
+  }
+
+  return { listBrands, createBrand, updateBrand, setBrandActive };
+}

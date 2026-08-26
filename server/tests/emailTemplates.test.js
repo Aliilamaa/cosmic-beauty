@@ -37,14 +37,56 @@ const PAYLOADS = {
   },
 };
 
-test("all approved transactional templates produce HTML and plain text", () => {
+test("all approved transactional templates produce semantic v2 HTML and plain text", () => {
   assert.equal(EMAIL_MESSAGE_TYPES.length, 6);
   for (const messageType of EMAIL_MESSAGE_TYPES) {
-    assert.match(getEmailTemplateKey(messageType), /-v1$/);
+    assert.match(getEmailTemplateKey(messageType), /-v2$/);
     const rendered = renderEmailTemplate(messageType, PAYLOADS[messageType]);
     assert.equal(typeof rendered.subject, "string");
     assert.match(rendered.html, /Cosmic Beauty/);
     assert.match(rendered.text, /Cosmic Beauty/);
+    assert.match(rendered.html, /<!doctype html>/i);
+    assert.match(rendered.html, /<html lang="en">/);
+    assert.match(rendered.html, /name="viewport"/);
+    assert.match(rendered.html, /max-width:600px/);
+    assert.doesNotMatch(rendered.html, /<(?:img|script|iframe|link)\b/i);
+    assert.doesNotMatch(rendered.html, /animation:|@font-face/i);
+  }
+});
+
+test("stored v1 keys retain complete legacy rendering", () => {
+  for (const messageType of EMAIL_MESSAGE_TYPES) {
+    const legacyKey = getEmailTemplateKey(messageType).replace(/-v2$/, "-v1");
+    const rendered = renderEmailTemplate(
+      messageType,
+      PAYLOADS[messageType],
+      legacyKey
+    );
+    assert.match(rendered.html, /<h1>/);
+    assert.match(rendered.text, /Cosmic Beauty/);
+    assert.doesNotMatch(rendered.html, /<!doctype html>/i);
+  }
+});
+
+test("stored template keys must match their message type", () => {
+  assert.throws(
+    () =>
+      renderEmailTemplate(
+        "admin_account_setup",
+        PAYLOADS.admin_account_setup,
+        "admin-password-reset-v2"
+      ),
+    /template key is invalid/
+  );
+});
+
+test("v2 password templates include accessible actions and visible fallback URLs", () => {
+  for (const messageType of ["admin_account_setup", "admin_password_reset"]) {
+    const rendered = renderEmailTemplate(messageType, PAYLOADS[messageType]);
+    assert.match(rendered.html, /min-height:44px/);
+    assert.match(rendered.html, /copy and paste this link/i);
+    assert.ok(rendered.html.split(PAYLOADS[messageType].actionUrl).length >= 3);
+    assert.match(rendered.text, new RegExp(PAYLOADS[messageType].actionUrl));
   }
 });
 

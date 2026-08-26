@@ -103,6 +103,9 @@ textarea {
   color: #24643a;
   background: #eaf6ed;
 }
+.success-message:empty {
+  display: none;
+}
 .admin-shell {
   min-height: 100vh;
   display: flex;
@@ -250,6 +253,38 @@ textarea {
 .table-wrap {
   max-width: 100%;
   overflow-x: auto;
+}
+.users-heading-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.users-heading-row h2 {
+  margin-bottom: 0;
+}
+.admin-users-table-wrap {
+  overscroll-behavior-inline: contain;
+}
+.admin-user-identity,
+.email-delivery-status {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.admin-user-identity,
+.email-delivery-status {
+  display: grid;
+  gap: 0.2rem;
+}
+.email-delivery-status small {
+  color: var(--muted);
+}
+.email-delivery-status.status-failed strong {
+  color: var(--danger);
+}
+.email-delivery-status.status-delivered strong,
+.email-delivery-status.status-accepted strong {
+  color: #24643a;
 }
 .status-region {
   margin-bottom: 1rem;
@@ -703,7 +738,16 @@ td {
   .catalog-filters,
   .tree-row,
   .repeat-row,
-  .form-columns {
+  .form-columns,
+  .users-heading-row {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .admin-users-page .action-list button,
+  .users-heading-row button {
+    min-height: 44px;
+  }
+  .admin-users-page .action-list {
     align-items: stretch;
     flex-direction: column;
   }

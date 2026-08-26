@@ -81,7 +81,7 @@ export function createEmailDeliveryService({
   ) {
     const email = validateEmail(recipientEmail, "Email recipient");
     const templateKey = getEmailTemplateKey(messageType);
-    renderEmailTemplate(messageType, templateData);
+    renderEmailTemplate(messageType, templateData, templateKey);
     if (typeof deduplicationKey !== "string" || deduplicationKey.length === 0) {
       throw new TypeError("Email delivery deduplication key is required");
     }
@@ -276,7 +276,8 @@ export function createEmailDeliveryService({
       });
       const rendered = renderEmailTemplate(
         delivery.messageType,
-        payload.templateData
+        payload.templateData,
+        delivery.templateKey
       );
       result = await emailProvider.send({
         to: payload.recipientEmail,

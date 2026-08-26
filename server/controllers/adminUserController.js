@@ -1,6 +1,7 @@
 import { SESSION_COOKIE_NAME } from "./adminAuthController.js";
 
 function publicUser(row) {
+  const messageType = row.latest_password_email_type;
   return {
     id: row.id,
     name: row.name,
@@ -11,6 +12,13 @@ function publicUser(row) {
     passwordSetAt: row.password_set_at ?? row.passwordSetAt,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    latestPasswordEmail: messageType
+      ? {
+          purpose: messageType === "admin_account_setup" ? "setup" : "reset",
+          status: row.latest_password_email_status,
+          updatedAt: row.latest_password_email_updated_at,
+        }
+      : null,
   };
 }
 

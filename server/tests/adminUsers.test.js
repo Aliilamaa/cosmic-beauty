@@ -321,6 +321,103 @@ test("normal Admin password-email responses never contain a URL", async () => {
   assert.equal(JSON.stringify(responseBody).includes("http"), false);
 });
 
+test("user listing selects one deterministic sanitized password-email status", async () => {
+  let listingSql;
+  const service = createAdminUserService({
+    pool: {
+      async query(sql) {
+        listingSql = sql;
+        return { rows: [], rowCount: 0 };
+      },
+    },
+    clientUrl: "http://localhost:5173",
+    authConfig: { passwordTokenTtlMilliseconds: 60_000 },
+  });
+  await service.listUsers();
+  assert.match(listingSql, /LEFT JOIN LATERAL/);
+  assert.match(
+    listingSql,
+    /ORDER BY delivery\.created_at DESC, delivery\.id DESC/
+  );
+  assert.match(listingSql, /LIMIT 1/);
+  assert.match(listingSql, /WHEN 'retry_wait' THEN 'retrying'/);
+  assert.match(listingSql, /ELSE 'failed'/);
+
+  let responseBody;
+  const controller = createAdminUserController({
+    adminUserService: {
+      async listUsers() {
+        return [
+          {
+            id: "user-id",
+            name: "Synthetic User",
+            username: "synthetic.user",
+            email: "synthetic@example.test",
+            role: "staff",
+            is_active: true,
+            password_set_at: null,
+            created_at: "2026-08-26T00:00:00.000Z",
+            updated_at: "2026-08-26T00:00:00.000Z",
+            latest_password_email_type: "admin_account_setup",
+            latest_password_email_status: "retrying",
+            latest_password_email_updated_at: "2026-08-26T01:00:00.000Z",
+            provider_message_id: "must-not-leak",
+            last_error_code: "must-not-leak",
+          },
+        ];
+      },
+    },
+    authConfig: { cookieSecure: false, cookieSameSite: "lax" },
+  });
+  await controller.list(
+    {},
+    {
+      status() {
+        return this;
+      },
+      json(value) {
+        responseBody = value;
+      },
+    },
+    (error) => {
+      throw error;
+    }
+  );
+  assert.deepEqual(responseBody.users[0].latestPasswordEmail, {
+    purpose: "setup",
+    status: "retrying",
+    updatedAt: "2026-08-26T01:00:00.000Z",
+  });
+  assert.equal(JSON.stringify(responseBody).includes("must-not-leak"), false);
+});
+
+test("user listing returns a nullable password-email status", async () => {
+  let responseBody;
+  const controller = createAdminUserController({
+    adminUserService: {
+      async listUsers() {
+        return [{ id: "user-id", name: "Synthetic User" }];
+      },
+    },
+    authConfig: { cookieSecure: false, cookieSameSite: "lax" },
+  });
+  await controller.list(
+    {},
+    {
+      status() {
+        return this;
+      },
+      json(value) {
+        responseBody = value;
+      },
+    },
+    (error) => {
+      throw error;
+    }
+  );
+  assert.equal(responseBody.users[0].latestPasswordEmail, null);
+});
+
 test("username change is optimistic, audited, and revokes sessions", async () => {
   const queries = [];
   let released = false;

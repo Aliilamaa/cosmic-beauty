@@ -137,8 +137,34 @@ export function createAdminUserService({
 
   async function listUsers() {
     const result = await pool.query(
-      `SELECT id, name, username, email, role, is_active, password_set_at, created_at, updated_at
-       FROM admin_users ORDER BY created_at, username`
+      `SELECT admin_user.id, admin_user.name, admin_user.username,
+              admin_user.email, admin_user.role, admin_user.is_active,
+              admin_user.password_set_at, admin_user.created_at,
+              admin_user.updated_at,
+              latest_email.message_type AS latest_password_email_type,
+              latest_email.public_status AS latest_password_email_status,
+              latest_email.updated_at AS latest_password_email_updated_at
+       FROM admin_users AS admin_user
+       LEFT JOIN LATERAL (
+         SELECT delivery.message_type,
+                CASE delivery.state
+                  WHEN 'pending' THEN 'queued'
+                  WHEN 'processing' THEN 'sending'
+                  WHEN 'retry_wait' THEN 'retrying'
+                  WHEN 'accepted' THEN 'accepted'
+                  WHEN 'delivered' THEN 'delivered'
+                  ELSE 'failed'
+                END AS public_status,
+                delivery.updated_at
+         FROM email_deliveries AS delivery
+         WHERE delivery.admin_user_id = admin_user.id
+           AND delivery.message_type IN (
+             'admin_account_setup', 'admin_password_reset'
+           )
+         ORDER BY delivery.created_at DESC, delivery.id DESC
+         LIMIT 1
+       ) AS latest_email ON true
+       ORDER BY admin_user.created_at, admin_user.username`
     );
     return result.rows;
   }

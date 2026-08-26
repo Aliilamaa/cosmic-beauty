@@ -76,6 +76,7 @@ test("enqueue stores only encrypted payload and deterministic opaque keys", asyn
   });
   assert.equal(result.created, true);
   assert.match(insert.sql, /INSERT INTO email_deliveries/);
+  assert.equal(insert.parameters[2], "admin-account-setup-v2");
   assert.equal(insert.parameters[3].length, 64);
   assert.ok(Buffer.isBuffer(insert.parameters[4]));
   assert.equal(insert.parameters.includes("synthetic@example.test"), false);
@@ -163,6 +164,7 @@ test("delivery processing decrypts in memory, accepts once, and erases payload",
   });
   assert.equal(providerRequest.to, "synthetic@example.test");
   assert.equal(providerRequest.idempotencyKey, `email/${DELIVERY_ID}`);
+  assert.doesNotMatch(providerRequest.html, /<!doctype html>/i);
   const accepted = statements.find(({ sql }) =>
     sql.includes("SET state='accepted'")
   );

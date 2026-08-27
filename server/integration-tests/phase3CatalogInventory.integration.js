@@ -74,6 +74,7 @@ async function getMigrationCounts() {
     phaseThree: numbered(3, 5).length,
     usernameAmendment: numbered(6, 6).length,
     emailAmendment: numbered(7, 7).length,
+    pricingAmendment: numbered(8, 8).length,
   };
 }
 
@@ -484,6 +485,7 @@ async function createDefaultDraft({
       brandId,
       categoryId,
       description: "Synthetic integration-test description.",
+      basePriceCents: 2500,
       isFeatured,
     },
     actorUserId
@@ -620,11 +622,13 @@ test(
             "005_inventory.js",
             "006_admin_username_authentication.js",
             "007_transactional_email.js",
+            "008_dynamic_variant_pricing.js",
           ]);
           assert.equal(migrationCounts.phaseOneTwo, 2);
           assert.equal(migrationCounts.phaseThree, 3);
           assert.equal(migrationCounts.usernameAmendment, 1);
           assert.equal(migrationCounts.emailAmendment, 1);
+          assert.equal(migrationCounts.pricingAmendment, 1);
           await migrate("down", migrationCounts.total);
           await migrate("up", migrationCounts.phaseOneTwo);
           const migrationActorId = createId();
@@ -1521,6 +1525,7 @@ test(
               assert.equal(error.code, "PRODUCT_ACTIVATION_INCOMPLETE");
               const fields = error.details.fields.map((item) => item.field);
               for (const field of [
+                "basePriceCents",
                 "brandId",
                 "categoryId",
                 "description",
@@ -1548,6 +1553,7 @@ test(
               brandId: context.apiBrand.id,
               categoryId: context.apiCategory.id,
               description: "Completed description.",
+              basePriceCents: 1200,
             }),
             context.staffId
           );
@@ -1866,6 +1872,7 @@ test(
               brandId: context.apiBrand.id,
               categoryId: context.apiCategory.id,
               description: "Intentionally incomplete option assignment.",
+              basePriceCents: 1000,
             },
             context.staffId
           );
@@ -1928,6 +1935,7 @@ test(
               brandId: context.apiBrand.id,
               categoryId: context.apiCategory.id,
               description: "Visible option configuration.",
+              basePriceCents: 3000,
             },
             context.adminId
           );
@@ -2565,6 +2573,7 @@ test(
               brandId: context.apiBrand.id,
               categoryId: context.apiCategory.id,
               description: "Synthetic active-variant boundary verification.",
+              basePriceCents: 1000,
             },
             context.adminId
           );
@@ -6097,6 +6106,7 @@ test(
               brandId: context.apiBrand.id,
               categoryId: context.apiCategory.id,
               description: "Synthetic aggregate inventory coverage.",
+              basePriceCents: 2500,
             },
             context.adminId
           );

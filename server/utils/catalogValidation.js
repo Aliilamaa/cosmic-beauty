@@ -1,4 +1,8 @@
 import { AppError } from "./appError.js";
+import {
+  validateBasePriceCents,
+  validatePriceAdjustmentCents,
+} from "./pricing.js";
 
 const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -102,6 +106,12 @@ export function validateProduct(input) {
     howToUse: text(input?.howToUse, "How to Use", 10000, { optional: true }),
     warnings: text(input?.warnings, "Warnings", 10000, { optional: true }),
     isFeatured: input?.isFeatured ?? false,
+    basePriceCents: Object.prototype.hasOwnProperty.call(
+      input ?? {},
+      "basePriceCents"
+    )
+      ? validateBasePriceCents(input.basePriceCents)
+      : undefined,
     version,
   };
 }
@@ -119,9 +129,24 @@ export function validateVariant(input) {
     fail(
       "SKU must be 2 to 64 characters using letters, numbers, periods, underscores, or hyphens"
     );
-  const regularPriceCents = cents(input?.regularPriceCents, "Regular price");
+  if (
+    input?.isRegularPriceOverridden !== undefined &&
+    typeof input.isRegularPriceOverridden !== "boolean"
+  )
+    fail("Regular-price override state must be true or false");
+  const isRegularPriceOverridden =
+    input?.isRegularPriceOverridden === undefined
+      ? true
+      : input.isRegularPriceOverridden;
+  const regularPriceCents = isRegularPriceOverridden
+    ? cents(input?.regularPriceCents, "Regular price")
+    : null;
   const salePriceCents = cents(input?.salePriceCents, "Sale price", true);
-  if (salePriceCents !== null && salePriceCents >= regularPriceCents)
+  if (
+    isRegularPriceOverridden &&
+    salePriceCents !== null &&
+    salePriceCents >= regularPriceCents
+  )
     fail("Sale price must be lower than regular price");
   const threshold = input?.lowStockThreshold;
   if (
@@ -155,6 +180,7 @@ export function validateVariant(input) {
     id: input?.id ? validateUuid(input.id, "Variant") : null,
     sku,
     regularPriceCents,
+    isRegularPriceOverridden,
     salePriceCents,
     lowStockThreshold: threshold ?? null,
     isDefault,
@@ -195,6 +221,9 @@ export function validateOptionValue(input) {
   return {
     id: input?.id ? validateUuid(input.id, "Option value") : null,
     value: text(input?.value, "Option value", 160),
+    priceAdjustmentCents: validatePriceAdjustmentCents(
+      input?.priceAdjustmentCents
+    ),
     isActive: input?.isActive ?? true,
   };
 }

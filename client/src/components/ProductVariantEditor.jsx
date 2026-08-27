@@ -1,34 +1,15 @@
-import { useState } from "react";
-import { centsToDollars, dollarsToCents } from "../utils/catalogForm.js";
-
-function CurrencyInput({ value, optional = false, onChange, label, disabled }) {
-  const [text, setText] = useState(centsToDollars(value)),
-    parsedValue = text === "" && optional ? null : dollarsToCents(text),
-    invalid = parsedValue === null && !(optional && text === "");
-  return (
-    <input
-      aria-label={label}
-      inputMode="decimal"
-      min="0.01"
-      required={!optional}
-      aria-invalid={invalid}
-      disabled={disabled}
-      value={text}
-      onChange={(event) => {
-        const next = event.target.value;
-        const cents = next === "" && optional ? null : dollarsToCents(next);
-        setText(next);
-        onChange(next !== "" && cents === null ? next : cents);
-      }}
-    />
-  );
-}
+import CurrencyInput from "./CurrencyInput.jsx";
+import {
+  calculateRegularPricePreview,
+  centsToDollars,
+} from "../utils/catalogForm.js";
 
 export default function ProductVariantEditor({
   optionTypes,
   variants,
   images = [],
   setVariants,
+  basePriceCents = null,
 }) {
   const activeTypes = optionTypes.filter((type) => type.isActive !== false),
     activeVariants = variants.filter((variant) => variant.isActive !== false),
@@ -43,6 +24,8 @@ export default function ProductVariantEditor({
         id: crypto.randomUUID(),
         sku: "",
         regularPriceCents: null,
+        calculatedRegularPriceCents: null,
+        isRegularPriceOverridden: false,
         salePriceCents: null,
         lowStockThreshold: null,
         galleryImageId: null,
@@ -80,6 +63,26 @@ export default function ProductVariantEditor({
       {variants.map((variant, index) => {
         const isActive = variant.isActive !== false,
           disabled = !isActive,
+          isOverridden = variant.isRegularPriceOverridden !== false,
+          calculatedPrice = calculateRegularPricePreview(
+            basePriceCents,
+            optionTypes,
+            variant.optionValueIds
+          ),
+          calculatedPriceText =
+            calculatedPrice === null
+              ? "Unavailable until the base price and adjustments are valid"
+              : `$${centsToDollars(calculatedPrice)}`,
+          selectedValues = optionTypes.flatMap((type) => {
+            const selected = type.values.find((value) =>
+              variant.optionValueIds.includes(value.id)
+            );
+            return selected
+              ? [`${type.name || "Option"}: ${selected.value}`]
+              : [];
+          }),
+          pricingHelpId = `pricing-help-${variant.id || index}`,
+          calculatedStatusId = `calculated-price-${variant.id || index}`,
           onlyActiveDefault =
             activeTypes.length === 0 && isActive && activeVariants.length === 1,
           reactivationWouldDuplicateDefault =
@@ -106,18 +109,64 @@ export default function ProductVariantEditor({
                 onChange={(event) => update(index, { sku: event.target.value })}
               />
             </label>
-            <label>
-              Regular price (USD)
+            <div className="variant-selection-summary">
+              <strong>Selected option values</strong>
+              <span>{selectedValues.join(" · ") || "Default variant"}</span>
+            </div>
+            <div
+              className="variant-calculated-price"
+              id={calculatedStatusId}
+              aria-live="polite"
+              aria-atomic="true"
+            >
+              <strong>Calculated regular price</strong>
+              <output>{calculatedPriceText}</output>
+            </div>
+            <label className="variant-regular-price">
+              Effective / regular price (USD)
               <CurrencyInput
                 key={`${variant.id || index}-regular-${variant.version ?? "new"}`}
                 label={`Regular price for ${variant.sku || `variant ${index + 1}`}`}
-                value={variant.regularPriceCents}
+                describedBy={`${pricingHelpId} ${calculatedStatusId}`}
+                value={
+                  isOverridden ? variant.regularPriceCents : calculatedPrice
+                }
                 disabled={disabled}
                 onChange={(regularPriceCents) =>
-                  update(index, { regularPriceCents })
+                  update(index, {
+                    regularPriceCents,
+                    isRegularPriceOverridden: true,
+                  })
                 }
               />
+              <small id={pricingHelpId} className="block-muted">
+                {isOverridden
+                  ? "Manual override: dependency changes update the calculated suggestion without replacing this price."
+                  : "Automatic: this price follows the calculated regular price. Editing it creates a manual override."}
+              </small>
             </label>
+            <div className="variant-pricing-mode">
+              <strong>Pricing mode</strong>
+              <span className={isOverridden ? "manual-mode" : "automatic-mode"}>
+                {isOverridden ? "Manual override" : "Automatic"}
+              </span>
+              {isOverridden ? (
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={disabled || calculatedPrice === null}
+                  onClick={() =>
+                    update(index, {
+                      regularPriceCents: calculatedPrice,
+                      calculatedRegularPriceCents: calculatedPrice,
+                      isRegularPriceOverridden: false,
+                    })
+                  }
+                >
+                  Reset to calculated price
+                </button>
+              ) : null}
+            </div>
             <label>
               Sale price (optional)
               <CurrencyInput

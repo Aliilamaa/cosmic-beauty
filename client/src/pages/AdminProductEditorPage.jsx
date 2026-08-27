@@ -28,6 +28,9 @@ function createDefaultVariant(source = {}) {
     id: crypto.randomUUID(),
     sku: source.sku || "",
     regularPriceCents: source.regularPriceCents ?? null,
+    calculatedRegularPriceCents:
+      source.calculatedRegularPriceCents ?? source.regularPriceCents ?? null,
+    isRegularPriceOverridden: source.isRegularPriceOverridden ?? false,
     salePriceCents: source.salePriceCents ?? null,
     lowStockThreshold: source.lowStockThreshold ?? null,
     galleryImageId: source.galleryImageId ?? null,
@@ -39,7 +42,10 @@ function createDefaultVariant(source = {}) {
 }
 
 function configurationVariantPayload(variant) {
-  const { version, ...payload } = variant;
+  const { version } = variant,
+    payload = { ...variant };
+  delete payload.version;
+  delete payload.calculatedRegularPriceCents;
   return Number.isInteger(version) && version > 0
     ? { ...payload, version }
     : payload;
@@ -55,6 +61,7 @@ function formFromProduct(product) {
     ingredients: product.ingredients || "",
     howToUse: product.howToUse || "",
     warnings: product.warnings || "",
+    basePriceCents: product.basePriceCents ?? null,
     isFeatured: product.isFeatured,
   };
 }
@@ -138,6 +145,7 @@ export default function AdminProductEditorPage() {
     [variants, setVariants] = useState([]),
     [similar, setSimilar] = useState([]),
     [error, setError] = useState(""),
+    [errorDetails, setErrorDetails] = useState(null),
     [activationErrors, setActivationErrors] = useState([]),
     [conflict, setConflict] = useState(false),
     [conflictOrigin, setConflictOrigin] = useState(null),
@@ -221,6 +229,7 @@ export default function AdminProductEditorPage() {
       setConflict(false);
       setConflictOrigin(null);
       setError("");
+      setErrorDetails(null);
     }
   }
 
@@ -290,6 +299,7 @@ export default function AdminProductEditorPage() {
   function handleError(requestError, activation = false, origin = null) {
     const versionConflict = isVersionConflict(requestError);
     setError(requestError.message);
+    setErrorDetails(requestError.details);
     setConflict(versionConflict);
     setConflictOrigin(versionConflict ? origin : null);
     if (!versionConflict || origin !== "complete-look") {
@@ -302,6 +312,7 @@ export default function AdminProductEditorPage() {
     event.preventDefault();
     invalidateConflictReloadFocus();
     setError("");
+    setErrorDetails(null);
     setConflict(false);
     setConflictOrigin(null);
     try {
@@ -322,6 +333,7 @@ export default function AdminProductEditorPage() {
     let mutationCompleted = false;
     invalidateConflictReloadFocus();
     setError("");
+    setErrorDetails(null);
     setConflict(false);
     setConflictOrigin(null);
     try {
@@ -421,6 +433,11 @@ export default function AdminProductEditorPage() {
               values: type.values
                 .map((value, valueOrder) => ({
                   ...value,
+                  priceAdjustmentCents:
+                    value.priceAdjustmentCents === "" ||
+                    value.priceAdjustmentCents === null
+                      ? 0
+                      : value.priceAdjustmentCents,
                   displayOrder: valueOrder,
                 }))
                 .filter((value) => value.isActive !== false),
@@ -439,6 +456,7 @@ export default function AdminProductEditorPage() {
     setPendingAction(null);
     invalidateConflictReloadFocus();
     setError("");
+    setErrorDetails(null);
     setConflict(false);
     setConflictOrigin(null);
     setActivationErrors([]);
@@ -482,6 +500,17 @@ export default function AdminProductEditorPage() {
       }
     }
   }
+
+  const hasActiveVariants = variants.some(
+      (variant) => variant.isActive !== false
+    ),
+    configurationBasePriceMessage =
+      hasActiveVariants &&
+      (!Number.isInteger(form.basePriceCents) || form.basePriceCents <= 0)
+        ? "Enter and save a valid Base price in Product basics before saving sellable variants."
+        : hasActiveVariants && product?.basePriceCents !== form.basePriceCents
+          ? "Save the changed Base price in Product basics before saving options and variants."
+          : "";
 
   if (!isNew && !product)
     return (
@@ -547,6 +576,16 @@ export default function AdminProductEditorPage() {
       {error ? (
         <div className="form-error" role="alert">
           <p>{error}</p>
+          {Array.isArray(errorDetails?.variants) &&
+          errorDetails.variants.length ? (
+            <ul>
+              {errorDetails.variants.map((variant) => (
+                <li key={variant.id || variant.sku}>
+                  Pricing conflict for SKU {variant.sku || "unavailable"}
+                </li>
+              ))}
+            </ul>
+          ) : null}
           {conflict ? (
             <button
               ref={conflictReloadButtonRef}
@@ -569,6 +608,7 @@ export default function AdminProductEditorPage() {
         </section>
       ) : null}
       <ProductBasicsForm
+        key={`basics-${editorRevision}`}
         form={form}
         setForm={setForm}
         categories={categories}
@@ -610,8 +650,24 @@ export default function AdminProductEditorPage() {
                   variants={variants}
                   images={product.images}
                   setVariants={setVariants}
+                  basePriceCents={form.basePriceCents}
                 />
-                <button onClick={configure}>Save options and variants</button>
+                {configurationBasePriceMessage ? (
+                  <p id="configuration-base-price-help" role="status">
+                    {configurationBasePriceMessage}
+                  </p>
+                ) : null}
+                <button
+                  onClick={configure}
+                  aria-describedby={
+                    configurationBasePriceMessage
+                      ? "configuration-base-price-help"
+                      : undefined
+                  }
+                  disabled={Boolean(configurationBasePriceMessage)}
+                >
+                  Save options and variants
+                </button>
               </>
             )}
           </section>

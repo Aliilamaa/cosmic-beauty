@@ -566,6 +566,12 @@ td {
 .option-value-field {
   min-width: min(18rem, 100%);
 }
+.option-adjustment-field {
+  display: grid;
+  min-width: min(15rem, 100%);
+  gap: 0.3rem;
+  font-weight: 600;
+}
 .variant-option-selections {
   grid-column: 1 / -1;
   min-width: 0;
@@ -586,6 +592,42 @@ td {
 .variant-card {
   grid-template-columns: repeat(4, minmax(130px, 1fr));
   align-items: end;
+}
+.variant-selection-summary,
+.variant-calculated-price,
+.variant-pricing-mode {
+  min-width: 0;
+  display: grid;
+  align-self: stretch;
+  align-content: center;
+  gap: 0.3rem;
+  padding: 0.65rem;
+  border-radius: 8px;
+  background: #faf7fa;
+}
+.variant-selection-summary {
+  grid-column: 1 / -1;
+}
+.variant-selection-summary span {
+  overflow-wrap: anywhere;
+}
+.variant-calculated-price output {
+  font-weight: 700;
+}
+.variant-pricing-mode span {
+  width: fit-content;
+  padding: 0.2rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+.automatic-mode {
+  color: #24643a;
+  background: #e3f4e8;
+}
+.manual-mode {
+  color: #754f12;
+  background: #fff0c7;
 }
 .image-grid {
   display: grid;

@@ -96,7 +96,7 @@ test("Phase 2 migrations pass up, constraints, down, and up", async () => {
     assert.equal(identity.rows[0].database_name, REQUIRED_DATABASE);
     assert.equal(identity.rows[0].role_name, REQUIRED_ROLE);
     assert.equal(process.env.CONFIRM_DISPOSABLE_DATABASE, REQUIRED_DATABASE);
-    assert.equal(migrationCount, 7);
+    assert.equal(migrationCount, 8);
     await migrate("down", migrationCount);
     await migrate("up", 5);
     await pool.query(

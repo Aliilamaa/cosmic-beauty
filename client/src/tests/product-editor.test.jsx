@@ -1,5 +1,6 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
 import CompleteLookEditor from "../components/CompleteLookEditor.jsx";
@@ -8,7 +9,10 @@ import ProductOptionsEditor from "../components/ProductOptionsEditor.jsx";
 import ProductVariantEditor from "../components/ProductVariantEditor.jsx";
 import QuickFactsEditor from "../components/QuickFactsEditor.jsx";
 import AdminProductEditorPage from "../pages/AdminProductEditorPage.jsx";
-import { dollarsToCents } from "../utils/catalogForm.js";
+import {
+  calculateRegularPricePreview,
+  dollarsToCents,
+} from "../utils/catalogForm.js";
 import {
   archiveProductImage,
   getProduct,
@@ -77,6 +81,7 @@ function productFixture(overrides = {}) {
     brandId: null,
     categoryId: null,
     description: null,
+    basePriceCents: 1000,
     isFeatured: false,
     status: "draft",
     version: 1,
@@ -1775,6 +1780,7 @@ it("omits still-archived configuration rows without losing their identities", as
       isFeatured: false,
       status: "draft",
       version: 4,
+      basePriceCents: 1000,
       quickFacts: [],
       images: [],
       completeLook: [],
@@ -1889,6 +1895,7 @@ it("omits new configuration-row versions while retaining aggregate and persisted
     priceInputs = screen.getAllByLabelText(/Regular price for/),
     shadeInputs = screen.getAllByLabelText("Shade");
   await user.type(skuInputs[1], "BLUE-01");
+  await user.clear(priceInputs[1]);
   await user.type(priceInputs[1], "13.00");
   await user.selectOptions(shadeInputs[1], "blue-value");
   await user.click(
@@ -1910,6 +1917,7 @@ it("omits new configuration-row versions while retaining aggregate and persisted
     })
   );
   expect(newVariant).not.toHaveProperty("version");
+  expect(newVariant).not.toHaveProperty("calculatedRegularPriceCents");
   expect(payload.optionTypes[0]).not.toHaveProperty("version");
   expect(payload.optionTypes[0].values[0]).not.toHaveProperty("version");
   expect(getProduct).toHaveBeenCalledTimes(2);
@@ -1934,7 +1942,9 @@ it("omits versions from newly created option, value, and variant payload rows", 
   await user.click(screen.getByRole("button", { name: "Add variant" }));
   const activeSku = screen.getAllByLabelText("SKU").at(-1);
   await user.type(activeSku, "RED-NEW");
-  await user.type(screen.getByLabelText("Regular price for RED-NEW"), "12.00");
+  const newRegularPrice = screen.getByLabelText("Regular price for RED-NEW");
+  await user.clear(newRegularPrice);
+  await user.type(newRegularPrice, "12.00");
   const activeVariant = screen.getByRole("group", { name: "RED-NEW" });
   const shadeSelect = within(activeVariant).getByLabelText("Shade"),
     redOption = within(shadeSelect).getByRole("option", { name: "Red" });
@@ -1948,4 +1958,361 @@ it("omits versions from newly created option, value, and variant payload rows", 
   expect(payload.optionTypes[0]).not.toHaveProperty("version");
   expect(payload.optionTypes[0].values[0]).not.toHaveProperty("version");
   expect(payload.variants[0]).not.toHaveProperty("version");
+  expect(payload.optionTypes[0].values[0]).toEqual(
+    expect.objectContaining({ priceAdjustmentCents: 0 })
+  );
+  expect(payload.variants[0]).toEqual(
+    expect.objectContaining({ isRegularPriceOverridden: true })
+  );
+});
+
+it("parses generic nonnegative adjustments and previews multiple selections in integer cents", async () => {
+  const optionTypes = [
+    {
+      id: "type-a",
+      name: "Finish",
+      isActive: true,
+      values: [
+        {
+          id: "a-zero",
+          value: "Plain",
+          isActive: true,
+          priceAdjustmentCents: 0,
+        },
+        {
+          id: "a-plus",
+          value: "Polished",
+          isActive: true,
+          priceAdjustmentCents: 500,
+        },
+      ],
+    },
+    {
+      id: "type-b",
+      name: "Bundle",
+      isActive: true,
+      values: [
+        {
+          id: "b-zero",
+          value: "Single",
+          isActive: true,
+          priceAdjustmentCents: 0,
+        },
+        {
+          id: "b-plus",
+          value: "Duo",
+          isActive: true,
+          priceAdjustmentCents: 300,
+        },
+      ],
+    },
+  ];
+  expect(
+    calculateRegularPricePreview(3000, optionTypes, ["a-plus", "b-plus"])
+  ).toBe(3800);
+  expect(
+    calculateRegularPricePreview(null, optionTypes, ["a-plus", "b-plus"])
+  ).toBeNull();
+
+  function Harness() {
+    const [variants, setVariants] = useState([
+      {
+        id: "automatic-variant",
+        sku: "GENERIC-01",
+        regularPriceCents: 3800,
+        calculatedRegularPriceCents: 3800,
+        isRegularPriceOverridden: false,
+        salePriceCents: null,
+        isActive: true,
+        optionValueIds: ["a-plus", "b-plus"],
+      },
+    ]);
+    return (
+      <ProductVariantEditor
+        basePriceCents={3000}
+        optionTypes={optionTypes}
+        variants={variants}
+        setVariants={setVariants}
+      />
+    );
+  }
+
+  const user = userEvent.setup();
+  render(<Harness />);
+  const calculatedPrice = screen.getByText("$38.00");
+  expect(calculatedPrice).toBeInTheDocument();
+  expect(calculatedPrice.closest(".variant-calculated-price")).toHaveAttribute(
+    "aria-live",
+    "polite"
+  );
+  expect(
+    screen.getByText("Finish: Polished · Bundle: Duo")
+  ).toBeInTheDocument();
+  expect(screen.getByText("Automatic")).toBeInTheDocument();
+  expect(screen.getByLabelText("Regular price for GENERIC-01")).toHaveValue(
+    "38.00"
+  );
+  expect(
+    screen.getByLabelText("Regular price for GENERIC-01")
+  ).toHaveAccessibleDescription(/Automatic: this price follows/);
+
+  await user.selectOptions(screen.getByLabelText("Bundle"), "b-zero");
+  expect(screen.getByText("$35.00")).toBeInTheDocument();
+  expect(screen.getByLabelText("Regular price for GENERIC-01")).toHaveValue(
+    "35.00"
+  );
+
+  const regularPrice = screen.getByLabelText("Regular price for GENERIC-01");
+  await user.clear(regularPrice);
+  await user.type(regularPrice, "42.00");
+  expect(screen.getAllByText("Manual override").length).toBeGreaterThan(0);
+  await user.selectOptions(screen.getByLabelText("Finish"), "a-zero");
+  expect(screen.getByText("$30.00")).toBeInTheDocument();
+  expect(screen.getByLabelText("Regular price for GENERIC-01")).toHaveValue(
+    "42.00"
+  );
+
+  await user.click(
+    screen.getByRole("button", { name: "Reset to calculated price" })
+  );
+  expect(screen.getByText("Automatic")).toBeInTheDocument();
+  expect(screen.getByLabelText("Regular price for GENERIC-01")).toHaveValue(
+    "30.00"
+  );
+});
+
+it("renders and edits a generic option-value adjustment without changing lifecycle controls", async () => {
+  function Harness() {
+    const [optionTypes, setOptionTypes] = useState([
+      {
+        id: "custom-type",
+        name: "Custom attribute",
+        isActive: true,
+        values: [
+          {
+            id: "custom-value",
+            value: "Custom value",
+            isActive: true,
+            priceAdjustmentCents: 0,
+          },
+        ],
+      },
+    ]);
+    return (
+      <>
+        <ProductOptionsEditor
+          optionTypes={optionTypes}
+          setOptionTypes={setOptionTypes}
+        />
+        <output data-testid="adjustment-state">
+          {String(optionTypes[0].values[0].priceAdjustmentCents)}
+        </output>
+      </>
+    );
+  }
+
+  const user = userEvent.setup();
+  render(<Harness />);
+  const adjustment = screen.getByLabelText("Price adjustment for Custom value");
+  expect(adjustment).toHaveValue("0.00");
+  expect(adjustment).toHaveAttribute("min", "0");
+  expect(
+    screen.getByText(/Added to the product base price/)
+  ).toBeInTheDocument();
+  await user.clear(adjustment);
+  expect(screen.getByTestId("adjustment-state")).toHaveTextContent("0");
+  await user.type(adjustment, "5.25");
+  expect(screen.getByTestId("adjustment-state")).toHaveTextContent("525");
+  expect(screen.getByRole("button", { name: "Archive value" })).toBeEnabled();
+});
+
+it("updates an automatic preview immediately when a generic adjustment changes", async () => {
+  function Harness() {
+    const [optionTypes, setOptionTypes] = useState([
+      {
+        id: "dynamic-type",
+        name: "Packaging",
+        isActive: true,
+        values: [
+          {
+            id: "dynamic-value",
+            value: "Gift box",
+            isActive: true,
+            priceAdjustmentCents: 200,
+          },
+        ],
+      },
+    ]);
+    const [variants, setVariants] = useState([
+      {
+        id: "dynamic-variant",
+        sku: "DYNAMIC-01",
+        regularPriceCents: 1200,
+        calculatedRegularPriceCents: 1200,
+        isRegularPriceOverridden: false,
+        salePriceCents: null,
+        isActive: true,
+        optionValueIds: ["dynamic-value"],
+      },
+    ]);
+    return (
+      <>
+        <ProductOptionsEditor
+          optionTypes={optionTypes}
+          setOptionTypes={setOptionTypes}
+        />
+        <ProductVariantEditor
+          basePriceCents={1000}
+          optionTypes={optionTypes}
+          variants={variants}
+          setVariants={setVariants}
+        />
+      </>
+    );
+  }
+
+  const user = userEvent.setup();
+  render(<Harness />);
+  expect(screen.getByText("$12.00")).toBeInTheDocument();
+  const adjustment = screen.getByLabelText("Price adjustment for Gift box");
+  await user.clear(adjustment);
+  await user.type(adjustment, "4.50");
+  expect(screen.getByText("$14.50")).toBeInTheDocument();
+  expect(screen.getByLabelText("Regular price for DYNAMIC-01")).toHaveValue(
+    "14.50"
+  );
+});
+
+it("shows blank Draft base guidance and submits base price using the existing product payload", async () => {
+  const user = userEvent.setup(),
+    product = productFixture({ basePriceCents: null });
+  listCategories.mockResolvedValue({ categories: [] });
+  listBrands.mockResolvedValue({ brands: [] });
+  getSimilarProducts.mockResolvedValue({ products: [] });
+  getProduct.mockResolvedValue({ product });
+  updateProduct.mockResolvedValue({
+    product: { ...product, basePriceCents: 2500 },
+  });
+  renderProductPage();
+
+  const basePrice = await screen.findByLabelText("Base price (USD)"),
+    saveConfigurationButton = screen.getByRole("button", {
+      name: "Save options and variants",
+    });
+  expect(basePrice).not.toBeRequired();
+  expect(basePrice).toHaveValue("");
+  expect(saveConfigurationButton).toBeDisabled();
+  expect(
+    screen.getByText(
+      /required before variants can be saved or the product activated/
+    )
+  ).toBeInTheDocument();
+
+  await user.type(basePrice, "25.00");
+  expect(screen.getByText("$25.00")).toBeInTheDocument();
+  expect(saveConfigurationButton).toBeDisabled();
+  expect(screen.getByText(/Save the changed Base price/)).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Save basics" }));
+  expect(updateProduct).toHaveBeenCalledWith(
+    "product-id",
+    expect.objectContaining({ basePriceCents: 2500, version: 1 })
+  );
+});
+
+it("renders legacy overrides and preserves pricing input on a safe sale conflict", async () => {
+  const user = userEvent.setup(),
+    product = productFixture({
+      basePriceCents: 3000,
+      optionTypes: [],
+      variants: [
+        {
+          id: "legacy-variant",
+          sku: "LEGACY-01",
+          regularPriceCents: 4000,
+          calculatedRegularPriceCents: 3000,
+          isRegularPriceOverridden: true,
+          salePriceCents: 3500,
+          isDefault: true,
+          isActive: true,
+          version: 2,
+          optionValueIds: [],
+        },
+      ],
+    });
+  listCategories.mockResolvedValue({ categories: [] });
+  listBrands.mockResolvedValue({ brands: [] });
+  getSimilarProducts.mockResolvedValue({ products: [] });
+  getProduct.mockResolvedValue({ product });
+  saveConfiguration.mockRejectedValue({
+    message: "Sale price must remain below the regular price",
+    details: { variants: [{ id: "legacy-variant", sku: "LEGACY-01" }] },
+  });
+  renderProductPage();
+
+  expect(
+    (await screen.findAllByText("Manual override")).length
+  ).toBeGreaterThan(0);
+  const regularPrice = screen.getByLabelText("Regular price for LEGACY-01");
+  expect(regularPrice).toHaveValue("40.00");
+  await user.click(
+    screen.getByRole("button", { name: "Reset to calculated price" })
+  );
+  await user.click(
+    screen.getByRole("button", { name: "Save options and variants" })
+  );
+
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Pricing conflict for SKU LEGACY-01"
+  );
+  expect(screen.getByLabelText("Regular price for LEGACY-01")).toHaveValue(
+    "30.00"
+  );
+  expect(saveConfiguration.mock.calls[0][1].variants[0]).toEqual(
+    expect.objectContaining({ isRegularPriceOverridden: false })
+  );
+});
+
+it("preserves an Active base-price edit and identifies a backend sale conflict", async () => {
+  const user = userEvent.setup(),
+    product = productFixture({
+      status: "active",
+      basePriceCents: 4000,
+      variants: [
+        {
+          id: "active-variant",
+          sku: "ACTIVE-01",
+          regularPriceCents: 4000,
+          calculatedRegularPriceCents: 4000,
+          isRegularPriceOverridden: false,
+          salePriceCents: 3500,
+          isDefault: true,
+          isActive: true,
+          version: 1,
+          optionValueIds: [],
+        },
+      ],
+    });
+  listCategories.mockResolvedValue({ categories: [] });
+  listBrands.mockResolvedValue({ brands: [] });
+  getSimilarProducts.mockResolvedValue({ products: [] });
+  getProduct.mockResolvedValue({ product });
+  updateProduct.mockRejectedValue({
+    message: "Sale price must remain below the regular price",
+    details: { variants: [{ id: "active-variant", sku: "ACTIVE-01" }] },
+  });
+  renderProductPage();
+
+  const basePrice = await screen.findByLabelText("Base price (USD)");
+  await user.clear(basePrice);
+  await user.type(basePrice, "30.00");
+  await user.click(screen.getByRole("button", { name: "Save basics" }));
+
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Pricing conflict for SKU ACTIVE-01"
+  );
+  expect(basePrice).toHaveValue("30.00");
+  expect(updateProduct).toHaveBeenCalledWith(
+    "product-id",
+    expect.objectContaining({ basePriceCents: 3000, version: 1 })
+  );
 });

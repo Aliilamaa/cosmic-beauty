@@ -8,6 +8,7 @@ import {
   validateVariant,
   validateVersion,
 } from "../utils/catalogValidation.js";
+import { calculateVariantRegularPriceCents } from "../utils/pricing.js";
 import { recordAudit } from "./auditService.js";
 
 const PRODUCT_STATUSES = new Set(["draft", "active", "archived"]);
@@ -32,6 +33,7 @@ function publicProduct(row) {
     ingredients: row.ingredients,
     howToUse: row.how_to_use,
     warnings: row.warnings,
+    basePriceCents: row.base_price_cents,
     status: row.status,
     isFeatured: row.is_featured,
     firstPublishedAt: row.first_published_at,
@@ -74,11 +76,22 @@ function publicProduct(row) {
   };
 }
 
-function publicVariant(row, assignments = null) {
+function publicVariant(row, assignments = null, basePriceCents = null) {
+  const calculatedRegularPriceCents =
+    assignments === null || basePriceCents === null
+      ? null
+      : calculateVariantRegularPriceCents(
+          basePriceCents,
+          assignments
+            .filter((assignment) => assignment.variant_id === row.id)
+            .map((assignment) => assignment.price_adjustment_cents)
+        );
   return {
     id: row.id,
     sku: row.sku,
     regularPriceCents: row.regular_price_cents,
+    calculatedRegularPriceCents,
+    isRegularPriceOverridden: row.regular_price_is_overridden,
     salePriceCents: row.sale_price_cents,
     lowStockThreshold: row.low_stock_threshold,
     isDefault: row.is_default,
@@ -145,6 +158,27 @@ function validationError(message) {
   return new AppError(422, message, "CATALOG_VALIDATION_ERROR");
 }
 
+function missingBasePriceError() {
+  return validationError(
+    "A positive product base price is required before saving variants"
+  );
+}
+
+function assertSalePrice(variant, effectiveRegularPriceCents) {
+  if (
+    variant.sale_price_cents !== null &&
+    variant.sale_price_cents >= effectiveRegularPriceCents
+  ) {
+    const error = new AppError(
+      422,
+      `Sale price for SKU ${variant.sku} must be lower than its effective regular price`,
+      "VARIANT_SALE_PRICE_CONFLICT"
+    );
+    error.details = { variants: [{ id: variant.id, sku: variant.sku }] };
+    throw error;
+  }
+}
+
 function productVersionConflict() {
   return new AppError(
     409,
@@ -187,6 +221,7 @@ async function loadVariantAssignments(client, productId, optionValueIds) {
   if (!optionValueIds.length) return [];
   const result = await client.query(
     `SELECT value.id option_value_id,value.option_type_id,
+            value.price_adjustment_cents,
             value.is_active value_is_active,type.is_active type_is_active
        FROM product_option_values value
        JOIN product_option_types type ON type.id=value.option_type_id
@@ -205,6 +240,88 @@ async function loadVariantAssignments(client, productId, optionValueIds) {
   return result.rows;
 }
 
+function priceVariant(variant, basePriceCents, assignments) {
+  if (basePriceCents === null) throw missingBasePriceError();
+  const calculatedRegularPriceCents = calculateVariantRegularPriceCents(
+    basePriceCents,
+    assignments.map((assignment) => assignment.price_adjustment_cents)
+  );
+  const regularPriceCents = variant.isRegularPriceOverridden
+    ? variant.regularPriceCents
+    : calculatedRegularPriceCents;
+  assertSalePrice(
+    {
+      id: variant.id,
+      sku: variant.sku,
+      sale_price_cents: variant.salePriceCents,
+    },
+    regularPriceCents
+  );
+  return { calculatedRegularPriceCents, regularPriceCents };
+}
+
+async function recalculateStoredVariants(
+  client,
+  productId,
+  basePriceCents,
+  actorUserId
+) {
+  const variants = await client.query(
+    `SELECT id,sku,regular_price_cents,sale_price_cents,
+            regular_price_is_overridden
+       FROM product_variants
+      WHERE product_id=$1
+      ORDER BY id
+      FOR UPDATE`,
+    [productId]
+  );
+  if (!variants.rowCount) return;
+  if (basePriceCents === null) throw missingBasePriceError();
+  const adjustments = await client.query(
+    `SELECT assignment.variant_id,value.price_adjustment_cents
+       FROM variant_option_values assignment
+       JOIN product_option_values value ON value.id=assignment.option_value_id
+       JOIN product_variants variant ON variant.id=assignment.variant_id
+      WHERE variant.product_id=$1`,
+    [productId]
+  );
+  for (const variant of variants.rows) {
+    const calculatedRegularPriceCents = calculateVariantRegularPriceCents(
+      basePriceCents,
+      adjustments.rows
+        .filter((adjustment) => adjustment.variant_id === variant.id)
+        .map((adjustment) => adjustment.price_adjustment_cents)
+    );
+    const effectiveRegularPriceCents = variant.regular_price_is_overridden
+      ? variant.regular_price_cents
+      : calculatedRegularPriceCents;
+    assertSalePrice(variant, effectiveRegularPriceCents);
+    if (
+      !variant.regular_price_is_overridden &&
+      variant.regular_price_cents !== calculatedRegularPriceCents
+    )
+      await client.query(
+        `UPDATE product_variants
+            SET regular_price_cents=$2,version=version+1,
+                updated_at=now(),updated_by_user_id=$3
+          WHERE id=$1`,
+        [variant.id, calculatedRegularPriceCents, actorUserId]
+      );
+  }
+}
+
+async function loadVariantPublicAssignments(client, variantId) {
+  const result = await client.query(
+    `SELECT assignment.variant_id,assignment.option_value_id,
+            value.price_adjustment_cents
+       FROM variant_option_values assignment
+       JOIN product_option_values value ON value.id=assignment.option_value_id
+      WHERE assignment.variant_id=$1`,
+    [variantId]
+  );
+  return result.rows;
+}
+
 async function insertVariantAssignments(client, variantId, assignments) {
   for (const assignment of assignments)
     await client.query(
@@ -218,6 +335,11 @@ async function insertVariantAssignments(client, variantId, assignments) {
 export function createCatalogProductService({ pool }) {
   async function collectActivationErrors(queryable, product) {
     const errors = [];
+    if (!product.base_price_cents)
+      errors.push({
+        field: "basePriceCents",
+        message: "Add a positive base price.",
+      });
     if (!product.brand_id)
       errors.push({ field: "brandId", message: "Select a brand." });
     if (!product.category_id)
@@ -480,6 +602,7 @@ export function createCatalogProductService({ pool }) {
         ),
         pool.query(
           `SELECT value.id,value.option_type_id,value.value,value.display_order,
+                  value.price_adjustment_cents,
                   value.is_active,value.archived_at,value.created_at,value.updated_at
              FROM product_option_values value
              JOIN product_option_types type ON type.id=value.option_type_id
@@ -501,9 +624,11 @@ export function createCatalogProductService({ pool }) {
           [id]
         ),
         pool.query(
-          `SELECT assignment.variant_id,assignment.option_type_id,assignment.option_value_id
+          `SELECT assignment.variant_id,assignment.option_type_id,assignment.option_value_id,
+                  value.price_adjustment_cents
              FROM variant_option_values assignment
              JOIN product_variants variant ON variant.id=assignment.variant_id
+             JOIN product_option_values value ON value.id=assignment.option_value_id
             WHERE variant.product_id=$1`,
           [id]
         ),
@@ -542,6 +667,7 @@ export function createCatalogProductService({ pool }) {
           .map((value) => ({
             id: value.id,
             value: value.value,
+            priceAdjustmentCents: value.price_adjustment_cents,
             displayOrder: value.display_order,
             isActive: value.is_active,
             archivedAt: value.archived_at,
@@ -550,7 +676,11 @@ export function createCatalogProductService({ pool }) {
           })),
       })),
       variants: variants.rows.map((variant) =>
-        publicVariant(variant, assignments.rows)
+        publicVariant(
+          variant,
+          assignments.rows,
+          result.rows[0].base_price_cents
+        )
       ),
       images: images.rows.map((image) => ({
         id: image.id,
@@ -584,8 +714,8 @@ export function createCatalogProductService({ pool }) {
       const result = await client.query(
         `INSERT INTO catalog_products
           (id,name,slug,brand_id,category_id,description,ingredients,how_to_use,warnings,
-           is_featured,created_by_user_id,updated_by_user_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11)
+           is_featured,base_price_cents,created_by_user_id,updated_by_user_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12)
          RETURNING *`,
         [
           id,
@@ -598,6 +728,7 @@ export function createCatalogProductService({ pool }) {
           value.howToUse,
           value.warnings,
           value.isFeatured,
+          value.basePriceCents ?? null,
           actorUserId,
         ]
       );
@@ -633,12 +764,17 @@ export function createCatalogProductService({ pool }) {
       if (current.rows[0].version !== value.version)
         throw productVersionConflict();
       const slugChanged = current.rows[0].slug !== value.slug;
+      const basePriceCents =
+        value.basePriceCents === undefined
+          ? current.rows[0].base_price_cents
+          : value.basePriceCents;
       const result = await client.query(
         `UPDATE catalog_products
             SET name=$2,slug=$3,brand_id=$4,category_id=$5,description=$6,
                 ingredients=$7,how_to_use=$8,warnings=$9,is_featured=$10,
-                version=version+1,updated_at=now(),updated_by_user_id=$11
-          WHERE id=$1 AND version=$12
+                base_price_cents=$11,
+                version=version+1,updated_at=now(),updated_by_user_id=$12
+          WHERE id=$1 AND version=$13
           RETURNING *`,
         [
           id,
@@ -651,11 +787,13 @@ export function createCatalogProductService({ pool }) {
           value.howToUse,
           value.warnings,
           value.isFeatured,
+          basePriceCents,
           actorUserId,
           value.version,
         ]
       );
       if (!result.rowCount) throw productVersionConflict();
+      await recalculateStoredVariants(client, id, basePriceCents, actorUserId);
       if (slugChanged && current.rows[0].first_published_at)
         await client.query(
           `INSERT INTO product_slug_history
@@ -781,7 +919,7 @@ export function createCatalogProductService({ pool }) {
     try {
       await client.query("BEGIN");
       const product = await client.query(
-        "SELECT status,version FROM catalog_products WHERE id=$1 FOR UPDATE",
+        "SELECT status,version,base_price_cents FROM catalog_products WHERE id=$1 FOR UPDATE",
         [id]
       );
       if (!product.rowCount)
@@ -890,16 +1028,17 @@ export function createCatalogProductService({ pool }) {
           if (existingValues.has(value.id))
             await client.query(
               `UPDATE product_option_values
-                  SET value=$3,display_order=$4,is_active=$5,
-                      archived_at=CASE WHEN $5 THEN NULL ELSE COALESCE(archived_at,now()) END,
-                      archived_by_user_id=CASE WHEN $5 THEN NULL::uuid ELSE COALESCE(archived_by_user_id,$6) END,
-                      updated_at=now(),updated_by_user_id=$6
+                  SET value=$3,display_order=$4,price_adjustment_cents=$5,is_active=$6,
+                      archived_at=CASE WHEN $6 THEN NULL ELSE COALESCE(archived_at,now()) END,
+                      archived_by_user_id=CASE WHEN $6 THEN NULL::uuid ELSE COALESCE(archived_by_user_id,$7) END,
+                      updated_at=now(),updated_by_user_id=$7
                 WHERE id=$1 AND option_type_id=$2`,
               [
                 value.id,
                 type.id,
                 value.value,
                 valueOrder,
+                value.priceAdjustmentCents,
                 type.isActive && value.isActive,
                 actorUserId,
               ]
@@ -907,15 +1046,16 @@ export function createCatalogProductService({ pool }) {
           else
             await client.query(
               `INSERT INTO product_option_values
-                (id,option_type_id,value,display_order,is_active,archived_at,
+                (id,option_type_id,value,display_order,price_adjustment_cents,is_active,archived_at,
                  archived_by_user_id,created_by_user_id,updated_by_user_id)
-               VALUES ($1,$2,$3,$4,$5,CASE WHEN $5 THEN NULL ELSE now() END,
-                       CASE WHEN $5 THEN NULL::uuid ELSE $6 END,$6,$6)`,
+               VALUES ($1,$2,$3,$4,$5,$6,CASE WHEN $6 THEN NULL ELSE now() END,
+                       CASE WHEN $6 THEN NULL::uuid ELSE $7 END,$7,$7)`,
               [
                 value.id,
                 type.id,
                 value.value,
                 valueOrder,
+                value.priceAdjustmentCents,
                 type.isActive && value.isActive,
                 actorUserId,
               ]
@@ -938,6 +1078,11 @@ export function createCatalogProductService({ pool }) {
           id,
           variant.optionValueIds
         );
+        const { regularPriceCents } = priceVariant(
+          variant,
+          product.rows[0].base_price_cents,
+          assignments
+        );
         const prior = existingVariants.get(variant.id);
         if (prior) {
           await client.query(
@@ -945,21 +1090,23 @@ export function createCatalogProductService({ pool }) {
                 SET sku=$3,regular_price_cents=$4,sale_price_cents=$5,
                     low_stock_threshold=$6,is_default=$7,is_active=$8,
                     combination_key=$9,gallery_image_id=$10,
+                    regular_price_is_overridden=$11,
                     archived_at=CASE WHEN $8 THEN NULL ELSE COALESCE(archived_at,now()) END,
-                    archived_by_user_id=CASE WHEN $8 THEN NULL::uuid ELSE COALESCE(archived_by_user_id,$11) END,
-                    version=version+1,updated_at=now(),updated_by_user_id=$11
+                    archived_by_user_id=CASE WHEN $8 THEN NULL::uuid ELSE COALESCE(archived_by_user_id,$12) END,
+                    version=version+1,updated_at=now(),updated_by_user_id=$12
               WHERE id=$1 AND product_id=$2`,
             [
               variant.id,
               id,
               variant.sku,
-              variant.regularPriceCents,
+              regularPriceCents,
               variant.salePriceCents,
               variant.lowStockThreshold,
               variant.isDefault,
               variant.isActive,
               variant.combinationKey,
               variant.galleryImageId,
+              variant.isRegularPriceOverridden,
               actorUserId,
             ]
           );
@@ -972,27 +1119,36 @@ export function createCatalogProductService({ pool }) {
             `INSERT INTO product_variants
               (id,product_id,sku,regular_price_cents,sale_price_cents,
                low_stock_threshold,is_default,is_active,combination_key,gallery_image_id,
-               archived_at,archived_by_user_id,created_by_user_id,updated_by_user_id)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,
+               regular_price_is_overridden,archived_at,archived_by_user_id,
+               created_by_user_id,updated_by_user_id)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,
                      CASE WHEN $8 THEN NULL ELSE now() END,
-                     CASE WHEN $8 THEN NULL::uuid ELSE $11 END,$11,$11)`,
+                     CASE WHEN $8 THEN NULL::uuid ELSE $12 END,$12,$12)`,
             [
               variant.id,
               id,
               variant.sku,
-              variant.regularPriceCents,
+              regularPriceCents,
               variant.salePriceCents,
               variant.lowStockThreshold,
               variant.isDefault,
               variant.isActive,
               variant.combinationKey,
               variant.galleryImageId,
+              variant.isRegularPriceOverridden,
               actorUserId,
             ]
           );
         }
         await insertVariantAssignments(client, variant.id, assignments);
       }
+
+      await recalculateStoredVariants(
+        client,
+        id,
+        product.rows[0].base_price_cents,
+        actorUserId
+      );
 
       const updated = await client.query(
         `UPDATE catalog_products
@@ -1027,7 +1183,7 @@ export function createCatalogProductService({ pool }) {
     try {
       await client.query("BEGIN");
       const product = await client.query(
-        "SELECT status,version FROM catalog_products WHERE id=$1 FOR UPDATE",
+        "SELECT status,version,base_price_cents FROM catalog_products WHERE id=$1 FOR UPDATE",
         [productId]
       );
       if (!product.rowCount)
@@ -1058,26 +1214,33 @@ export function createCatalogProductService({ pool }) {
         productId,
         variant.optionValueIds
       );
+      const { regularPriceCents } = priceVariant(
+        { ...variant, id: variantId },
+        product.rows[0].base_price_cents,
+        assignments
+      );
       const inserted = await client.query(
         `INSERT INTO product_variants
           (id,product_id,sku,regular_price_cents,sale_price_cents,low_stock_threshold,
-           is_default,is_active,combination_key,gallery_image_id,archived_at,
-           archived_by_user_id,created_by_user_id,updated_by_user_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,
+           is_default,is_active,combination_key,gallery_image_id,
+           regular_price_is_overridden,archived_at,archived_by_user_id,
+           created_by_user_id,updated_by_user_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,
                  CASE WHEN $8 THEN NULL ELSE now() END,
-                 CASE WHEN $8 THEN NULL::uuid ELSE $11 END,$11,$11)
+                 CASE WHEN $8 THEN NULL::uuid ELSE $12 END,$12,$12)
          RETURNING *`,
         [
           variantId,
           productId,
           variant.sku,
-          variant.regularPriceCents,
+          regularPriceCents,
           variant.salePriceCents,
           variant.lowStockThreshold,
           variant.isDefault,
           variant.isActive,
           variant.combinationKey,
           variant.galleryImageId,
+          variant.isRegularPriceOverridden,
           actorUserId,
         ]
       );
@@ -1102,7 +1265,9 @@ export function createCatalogProductService({ pool }) {
           assignments.map((assignment) => ({
             variant_id: variantId,
             option_value_id: assignment.option_value_id,
-          }))
+            price_adjustment_cents: assignment.price_adjustment_cents,
+          })),
+          product.rows[0].base_price_cents
         ),
         productVersion: updatedProduct.rows[0].version,
       };
@@ -1124,7 +1289,7 @@ export function createCatalogProductService({ pool }) {
     try {
       await client.query("BEGIN");
       const product = await client.query(
-        "SELECT status,version FROM catalog_products WHERE id=$1 FOR UPDATE",
+        "SELECT status,version,base_price_cents FROM catalog_products WHERE id=$1 FOR UPDATE",
         [productId]
       );
       if (!product.rowCount)
@@ -1151,23 +1316,30 @@ export function createCatalogProductService({ pool }) {
         productId,
         variant.optionValueIds
       );
+      const { regularPriceCents } = priceVariant(
+        variant,
+        product.rows[0].base_price_cents,
+        assignments
+      );
       const updatedVariant = await client.query(
         `UPDATE product_variants
             SET sku=$3,regular_price_cents=$4,sale_price_cents=$5,
                 low_stock_threshold=$6,is_default=$7,combination_key=$8,
-                gallery_image_id=$9,version=version+1,updated_at=now(),updated_by_user_id=$10
-          WHERE id=$1 AND product_id=$2 AND version=$11
+                gallery_image_id=$9,regular_price_is_overridden=$10,
+                version=version+1,updated_at=now(),updated_by_user_id=$11
+          WHERE id=$1 AND product_id=$2 AND version=$12
           RETURNING *`,
         [
           variantId,
           productId,
           variant.sku,
-          variant.regularPriceCents,
+          regularPriceCents,
           variant.salePriceCents,
           variant.lowStockThreshold,
           variant.isDefault,
           variant.combinationKey,
           variant.galleryImageId,
+          variant.isRegularPriceOverridden,
           actorUserId,
           variant.version,
         ]
@@ -1198,7 +1370,9 @@ export function createCatalogProductService({ pool }) {
           assignments.map((assignment) => ({
             variant_id: variantId,
             option_value_id: assignment.option_value_id,
-          }))
+            price_adjustment_cents: assignment.price_adjustment_cents,
+          })),
+          product.rows[0].base_price_cents
         ),
         productVersion: updatedProduct.rows[0].version,
       };
@@ -1225,7 +1399,7 @@ export function createCatalogProductService({ pool }) {
     try {
       await client.query("BEGIN");
       const product = await client.query(
-        "SELECT status,version FROM catalog_products WHERE id=$1 FOR UPDATE",
+        "SELECT status,version,base_price_cents FROM catalog_products WHERE id=$1 FOR UPDATE",
         [productId]
       );
       if (!product.rowCount)
@@ -1238,6 +1412,8 @@ export function createCatalogProductService({ pool }) {
         );
       if (product.rows[0].version !== productVersion)
         throw productVersionConflict();
+      if (active && product.rows[0].base_price_cents === null)
+        throw missingBasePriceError();
       const currentVariant = await client.query(
         `SELECT is_active FROM product_variants
           WHERE id=$1 AND product_id=$2 FOR UPDATE`,
@@ -1292,9 +1468,17 @@ export function createCatalogProductService({ pool }) {
         targetType: "product_variant",
         targetId: variantId,
       });
+      const publicAssignments = await loadVariantPublicAssignments(
+        client,
+        variantId
+      );
       await client.query("COMMIT");
       return {
-        variant: publicVariant(updatedVariant.rows[0]),
+        variant: publicVariant(
+          updatedVariant.rows[0],
+          publicAssignments,
+          product.rows[0].base_price_cents
+        ),
         productVersion: updatedProduct.rows[0].version,
       };
     } catch (error) {

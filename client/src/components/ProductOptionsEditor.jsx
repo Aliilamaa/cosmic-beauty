@@ -1,3 +1,5 @@
+import CurrencyInput from "./CurrencyInput.jsx";
+
 function createOptionType() {
   return {
     id: crypto.randomUUID(),
@@ -14,6 +16,7 @@ function createOptionValue() {
     value: "",
     displayOrder: 0,
     isActive: true,
+    priceAdjustmentCents: 0,
   };
 }
 
@@ -180,7 +183,8 @@ export default function ProductOptionsEditor({ optionTypes, setOptionTypes }) {
                 </button>
               </div>
               {type.values.map((value, valueIndex) => {
-                const valueLabel = value.value || `value ${valueIndex + 1}`;
+                const valueLabel = value.value || `value ${valueIndex + 1}`,
+                  adjustmentHelpId = `adjustment-help-${value.id}`;
                 return (
                   <div className="repeat-row option-value-row" key={value.id}>
                     <label className="option-value-field">
@@ -197,6 +201,30 @@ export default function ProductOptionsEditor({ optionTypes, setOptionTypes }) {
                           })
                         }
                       />
+                    </label>
+                    <label className="option-adjustment-field">
+                      Price adjustment (optional)
+                      <CurrencyInput
+                        key={`${value.id}-adjustment-${value.version ?? "new"}`}
+                        label={`Price adjustment for ${valueLabel}`}
+                        describedBy={adjustmentHelpId}
+                        optional
+                        allowZero
+                        value={value.priceAdjustmentCents ?? 0}
+                        disabled={type.isActive === false}
+                        onChange={(priceAdjustmentCents) =>
+                          updateValue(typeIndex, valueIndex, {
+                            priceAdjustmentCents:
+                              priceAdjustmentCents === null
+                                ? 0
+                                : priceAdjustmentCents,
+                          })
+                        }
+                      />
+                      <small id={adjustmentHelpId} className="block-muted">
+                        Added to the product base price. Blank or zero adds
+                        nothing; negative amounts are not allowed.
+                      </small>
                     </label>
                     <span>
                       {value.isActive !== false ? "Active" : "Archived"}

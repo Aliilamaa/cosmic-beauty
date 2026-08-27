@@ -420,7 +420,14 @@ test("activation returns one safe field-oriented error containing every missing 
       assert.equal(error.code, "PRODUCT_ACTIVATION_INCOMPLETE");
       assert.deepEqual(
         error.details.fields.map(({ field }) => field),
-        ["brandId", "categoryId", "description", "images", "variants"]
+        [
+          "basePriceCents",
+          "brandId",
+          "categoryId",
+          "description",
+          "images",
+          "variants",
+        ]
       );
       return true;
     }
@@ -531,8 +538,15 @@ test("configuration fixture reads query a transaction client sequentially", asyn
   const optionTypeId = "00000000-0000-4000-8000-000000000002";
   const client = guardedTransactionClient((sql) => {
     if (["BEGIN", "ROLLBACK"].includes(sql)) return { rows: [] };
-    if (sql.includes("SELECT status,version FROM catalog_products"))
-      return { rows: [{ status: "draft", version: 1 }], rowCount: 1 };
+    if (
+      sql.includes(
+        "SELECT status,version,base_price_cents FROM catalog_products"
+      )
+    )
+      return {
+        rows: [{ status: "draft", version: 1, base_price_cents: 100 }],
+        rowCount: 1,
+      };
     if (sql.includes("SELECT * FROM product_option_types"))
       return {
         rows: [{ id: optionTypeId, product_id: PRODUCT_ID.replace(/1$/, "9") }],
@@ -593,9 +607,13 @@ test("variant creation and reactivation fail cleanly at 500 active variants", as
     return {
       async query(sql) {
         if (["BEGIN", "ROLLBACK"].includes(sql)) return { rows: [] };
-        if (sql.includes("SELECT status,version FROM catalog_products"))
+        if (
+          sql.includes(
+            "SELECT status,version,base_price_cents FROM catalog_products"
+          )
+        )
           return {
-            rows: [{ status: "draft", version: 1 }],
+            rows: [{ status: "draft", version: 1, base_price_cents: 100 }],
             rowCount: 1,
           };
         if (sql.includes("SELECT is_active FROM product_variants"))

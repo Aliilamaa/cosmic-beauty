@@ -47,6 +47,20 @@ test("Draft products may be incomplete while approved text boundaries remain exa
   assert.equal(draft.categoryId, null);
   assert.equal(draft.description, null);
   assert.equal(draft.slug, "draft-product");
+  assert.equal(draft.basePriceCents, undefined);
+  assert.equal(
+    validateProduct({ name: "Blank Base", basePriceCents: "" }).basePriceCents,
+    null
+  );
+  assert.equal(
+    validateProduct({ name: "Priced Draft", basePriceCents: 2500 })
+      .basePriceCents,
+    2500
+  );
+  assert.throws(
+    () => validateProduct({ name: "Invalid Base", basePriceCents: 0 }),
+    /Base price/
+  );
   assert.equal(validateProduct(completeProduct).slug, "moon-cream");
   assert.equal(validateProduct({ name: "x".repeat(160) }).name.length, 160);
   assert.throws(() => validateProduct({ name: "x".repeat(161) }), /160/);
@@ -119,6 +133,7 @@ test("SKUs and USD-cent prices use approved strict rules", () => {
   assert.equal(variant.sku, "CB-01");
   assert.equal(variant.combinationKey, "default");
   assert.equal(variant.galleryImageId, UUIDS.image);
+  assert.equal(variant.isRegularPriceOverridden, true);
   assert.throws(
     () => validateVariant({ sku: "C", regularPriceCents: 100 }),
     /2 to 64/
@@ -140,6 +155,46 @@ test("SKUs and USD-cent prices use approved strict rules", () => {
     () =>
       validateVariant({ sku: "CB", regularPriceCents: 20, salePriceCents: 20 }),
     /lower/
+  );
+});
+
+test("generic option adjustments and automatic pricing mode validate independently", () => {
+  assert.equal(
+    validateOptionType({
+      name: "Any generic type",
+      values: [{ value: "Blank adjustment", priceAdjustmentCents: "" }],
+    }).values[0].priceAdjustmentCents,
+    0
+  );
+  assert.equal(
+    validateOptionType({
+      name: "Any generic type",
+      values: [{ value: "Adjusted", priceAdjustmentCents: 500 }],
+    }).values[0].priceAdjustmentCents,
+    500
+  );
+  assert.throws(
+    () =>
+      validateOptionType({
+        name: "Any generic type",
+        values: [{ value: "Invalid", priceAdjustmentCents: -1 }],
+      }),
+    /non-negative/
+  );
+  const automatic = validateVariant({
+    sku: "AUTO-01",
+    isRegularPriceOverridden: false,
+    salePriceCents: 100,
+  });
+  assert.equal(automatic.regularPriceCents, null);
+  assert.equal(automatic.isRegularPriceOverridden, false);
+  assert.throws(
+    () =>
+      validateVariant({
+        sku: "AUTO-02",
+        isRegularPriceOverridden: "false",
+      }),
+    /override state/
   );
 });
 

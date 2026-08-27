@@ -1,4 +1,5 @@
 import FormField from "./FormField.jsx";
+import CurrencyInput from "./CurrencyInput.jsx";
 import { slugify } from "../utils/catalogForm.js";
 export default function ProductBasicsForm({
   form,
@@ -61,6 +62,19 @@ export default function ProductBasicsForm({
           </select>
         </FormField>
       </div>
+      <FormField label="Base price (USD)">
+        <CurrencyInput
+          label="Base price (USD)"
+          describedBy="base-price-help"
+          optional
+          value={form.basePriceCents}
+          onChange={(basePriceCents) => setForm({ ...form, basePriceCents })}
+        />
+        <small id="base-price-help" className="block-muted">
+          A skeletal Draft may leave this blank. A positive base price is
+          required before variants can be saved or the product activated.
+        </small>
+      </FormField>
       <FormField label="Description">
         <textarea maxLength="10000" rows="5" {...field("description")} />
       </FormField>

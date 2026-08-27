@@ -63,6 +63,17 @@ test("loadConfig accepts explicit server and client settings", () => {
   assert.equal(config.clientUrl, "https://admin.example.com");
 });
 
+test("production configuration requires secure session cookies", () => {
+  const config = loadConfig({
+    ...VALID_ENVIRONMENT,
+    NODE_ENV: "production",
+    CLIENT_URL: "https://admin.example.com",
+  });
+
+  assert.equal(config.auth.cookieSecure, true);
+  assert.equal(config.auth.cookieSameSite, "lax");
+});
+
 test("loadConfig rejects a missing required database value", () => {
   const environment = { ...VALID_ENVIRONMENT };
   delete environment.DB_PASSWORD;

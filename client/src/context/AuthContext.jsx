@@ -38,6 +38,10 @@ export function AuthProvider({ children }) {
           setUser(null);
         }
       },
+      requireReauthentication() {
+        authApi.clearLocalSession();
+        setUser(null);
+      },
     }),
     [loading, user]
   );

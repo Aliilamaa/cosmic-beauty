@@ -3,6 +3,11 @@ import { apiRequest } from "./api.js";
 export const getUsers = () => apiRequest("/api/admin/users");
 export const createUser = (body) =>
   apiRequest("/api/admin/users", { method: "POST", body });
+export const changeUsername = (id, username, currentUsername) =>
+  apiRequest(`/api/admin/users/${id}/username`, {
+    method: "PATCH",
+    body: { username, currentUsername },
+  });
 export const changeUserRole = (id, role) =>
   apiRequest(`/api/admin/users/${id}/role`, {
     method: "PATCH",

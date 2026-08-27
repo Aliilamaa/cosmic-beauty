@@ -74,8 +74,32 @@ textarea {
   box-shadow: 0 16px 45px rgb(40 20 36 / 8%);
 }
 .auth-card h1 {
-  margin: 0 0 1.5rem;
+  margin: 0;
   font-size: 2rem;
+}
+.auth-context {
+  margin: 0.35rem 0 1.25rem;
+  color: var(--muted);
+}
+.auth-feedback {
+  min-height: 3.75rem;
+  margin-bottom: 0.75rem;
+}
+.auth-feedback .form-error,
+.auth-feedback .success-message {
+  margin: 0;
+}
+.auth-actions {
+  display: grid;
+  justify-items: start;
+  gap: 0.85rem;
+}
+.auth-primary-action {
+  width: 100%;
+}
+.auth-secondary-link {
+  color: var(--accent-dark);
+  font-weight: 600;
 }
 .eyebrow {
   color: var(--accent);
@@ -265,6 +289,7 @@ textarea {
 }
 .admin-users-table-wrap {
   overscroll-behavior-inline: contain;
+  scroll-padding-inline: 0.5rem;
 }
 .admin-user-identity,
 .email-delivery-status {
@@ -275,6 +300,38 @@ textarea {
 .email-delivery-status {
   display: grid;
   gap: 0.2rem;
+}
+.username-display,
+.username-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+.username-display button,
+.username-editor button {
+  padding: 0.35rem 0.5rem;
+}
+.username-editor {
+  min-width: min(16rem, 100%);
+  display: grid;
+  gap: 0.4rem;
+}
+.username-editor label {
+  display: grid;
+  gap: 0.35rem;
+}
+.username-editor-label {
+  font-weight: 700;
+}
+.username-policy-help {
+  max-width: 32rem;
+  color: var(--muted);
+  line-height: 1.35;
+}
+.username-editor input {
+  box-sizing: border-box;
+  width: 100%;
 }
 .email-delivery-status small {
   color: var(--muted);
@@ -719,6 +776,20 @@ td {
 }
 
 @media (max-width: 600px) {
+  .auth-page {
+    align-items: start;
+    padding: 0.75rem;
+  }
+  .auth-card {
+    margin-top: 0.75rem;
+    padding: 1.25rem;
+  }
+  .auth-card input,
+  .auth-card button,
+  .username-display button,
+  .username-editor button {
+    min-height: 44px;
+  }
   .admin-topbar {
     padding: 0.75rem;
   }
@@ -750,6 +821,12 @@ td {
   .admin-users-page .action-list {
     align-items: stretch;
     flex-direction: column;
+  }
+  .username-editor-actions {
+    align-items: stretch;
+  }
+  .username-editor-actions button {
+    flex: 1 1 8rem;
   }
   .category-tree ul {
     padding-left: 0.75rem;

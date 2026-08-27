@@ -15,10 +15,12 @@ loadEnvironment({
 });
 
 const REQUIRED_DATABASE = "cosmic_beauty_test";
+const REQUIRED_ROLE = "cosmic_beauty_app";
 if (
   process.env.NODE_ENV !== "test" ||
   process.env.TEST_DB_NAME !== REQUIRED_DATABASE ||
-  process.env.CONFIRM_DISPOSABLE_DATABASE !== REQUIRED_DATABASE
+  process.env.CONFIRM_DISPOSABLE_DATABASE !== REQUIRED_DATABASE ||
+  process.env.TEST_DB_USER !== REQUIRED_ROLE
 ) {
   throw new Error("Disposable database safety marker is missing or invalid");
 }
@@ -67,6 +69,17 @@ function sessionCookie(response) {
   return response.headers.get("set-cookie")?.split(";", 1)[0];
 }
 
+async function expectUsernameConstraintFailure(callback, constraintName) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await assert.rejects(callback(client), constraintName);
+  } finally {
+    await client.query("ROLLBACK");
+    client.release();
+  }
+}
+
 const imageStorage = Object.freeze({
   initialize: async () => {},
   put: async () => {},
@@ -81,9 +94,21 @@ test("Phase 2 migrations pass up, constraints, down, and up", async () => {
       "SELECT current_database() database_name, current_user role_name"
     );
     assert.equal(identity.rows[0].database_name, REQUIRED_DATABASE);
-    assert.equal(identity.rows[0].role_name, process.env.TEST_DB_USER);
+    assert.equal(identity.rows[0].role_name, REQUIRED_ROLE);
     assert.equal(process.env.CONFIRM_DISPOSABLE_DATABASE, REQUIRED_DATABASE);
+    assert.equal(migrationCount, 7);
     await migrate("down", migrationCount);
+    await migrate("up", 5);
+    await pool.query(
+      `INSERT INTO admin_users (id, name, email, role)
+       VALUES ($1, 'Migration 006 Guard', 'migration-006-guard@example.test', 'admin')`,
+      [createId()]
+    );
+    await assert.rejects(
+      migrate("up", 1),
+      /Migration 006 requires admin_users to be empty/
+    );
+    await migrate("down", 5);
     await migrate("up");
     const tables = await pool.query(
       `SELECT tablename FROM pg_tables
@@ -101,6 +126,62 @@ test("Phase 2 migrations pass up, constraints, down, and up", async () => {
       ]
     );
     assert.equal(tables.rowCount, 7);
+    const usernameConstraints = await pool.query(
+      `SELECT conname FROM pg_constraint
+       WHERE conrelid = 'admin_users'::regclass
+         AND conname LIKE 'admin_users_username_%'
+       ORDER BY conname`
+    );
+    assert.deepEqual(
+      usernameConstraints.rows.map(({ conname }) => conname),
+      [
+        "admin_users_username_format_check",
+        "admin_users_username_key",
+        "admin_users_username_normalized_check",
+        "admin_users_username_not_null",
+        "admin_users_username_reserved_check",
+      ]
+    );
+
+    await expectUsernameConstraintFailure(
+      (client) =>
+        client.query(
+          `INSERT INTO admin_users (id, name, username, email, role)
+           VALUES ($1, 'Uppercase Username', 'Upper.Name', 'uppercase@example.test', 'staff')`,
+          [createId()]
+        ),
+      /admin_users_username_(format|normalized)_check/
+    );
+    await expectUsernameConstraintFailure(
+      (client) =>
+        client.query(
+          `INSERT INTO admin_users (id, name, username, email, role)
+           VALUES ($1, 'Malformed Username', 'bad..name', 'malformed@example.test', 'staff')`,
+          [createId()]
+        ),
+      /admin_users_username_format_check/
+    );
+    await expectUsernameConstraintFailure(
+      (client) =>
+        client.query(
+          `INSERT INTO admin_users (id, name, username, email, role)
+           VALUES ($1, 'Reserved Username', 'admin', 'reserved@example.test', 'staff')`,
+          [createId()]
+        ),
+      /admin_users_username_reserved_check/
+    );
+    await expectUsernameConstraintFailure(async (client) => {
+      await client.query(
+        `INSERT INTO admin_users (id, name, username, email, role)
+         VALUES ($1, 'Unique Username One', 'unique.name', 'unique-one@example.test', 'staff')`,
+        [createId()]
+      );
+      await client.query(
+        `INSERT INTO admin_users (id, name, username, email, role)
+         VALUES ($1, 'Unique Username Two', 'unique.name', 'unique-two@example.test', 'staff')`,
+        [createId()]
+      );
+    }, /admin_users_username_key/);
 
     const firstAdmin = createId();
     const secondAdmin = createId();
@@ -213,9 +294,18 @@ test("Phase 2 migrations pass up, constraints, down, and up", async () => {
       assert.ok(adminCookie?.startsWith("cb_admin_session="));
       assert.match(setCookie, /HttpOnly/i);
       assert.match(setCookie, /SameSite=Lax/i);
+      assert.match(setCookie, /Path=\//i);
+      assert.match(setCookie, /Expires=/i);
       assert.doesNotMatch(setCookie, /Domain=/i);
       assert.doesNotMatch(setCookie, /;\s*Secure/i);
       assert.equal(typeof adminBody.csrfToken, "string");
+
+      const repeatedAdminLogin = await login(adminUser.username);
+      assert.equal(repeatedAdminLogin.status, 200);
+      const repeatedAdminBody = await repeatedAdminLogin.json();
+      const repeatedAdminCookie = sessionCookie(repeatedAdminLogin);
+      assert.notEqual(repeatedAdminCookie, adminCookie);
+      assert.notEqual(repeatedAdminBody.csrfToken, adminBody.csrfToken);
 
       const session = await fetch(`${apiUrl}/api/admin/auth/session`, {
         headers: { Cookie: adminCookie },
@@ -231,11 +321,147 @@ test("Phase 2 migrations pass up, constraints, down, and up", async () => {
 
       const staffLogin = await login(staffUser.username);
       assert.equal(staffLogin.status, 200);
+      const staffBody = await staffLogin.json();
       const staffCookie = sessionCookie(staffLogin);
       const staffUsers = await fetch(`${apiUrl}/api/admin/users`, {
         headers: { Cookie: staffCookie },
       });
       assert.equal(staffUsers.status, 403);
+
+      const usernamePath = `${apiUrl}/api/admin/users/${staffUser.id}/username`;
+      const renameBody = JSON.stringify({
+        username: "phase2_renamed_staff",
+        currentUsername: staffUser.username,
+      });
+      const unauthenticatedRename = await fetch(usernamePath, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Origin: clientUrl },
+        body: renameBody,
+      });
+      assert.equal(unauthenticatedRename.status, 401);
+      const staffRename = await fetch(usernamePath, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: staffCookie,
+          Origin: clientUrl,
+          "X-CSRF-Token": staffBody.csrfToken,
+        },
+        body: renameBody,
+      });
+      assert.equal(staffRename.status, 403);
+      const missingRenameOrigin = await fetch(usernamePath, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: adminCookie,
+          "X-CSRF-Token": sessionBody.csrfToken,
+        },
+        body: renameBody,
+      });
+      assert.equal(missingRenameOrigin.status, 403);
+      const foreignRenameOrigin = await fetch(usernamePath, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: adminCookie,
+          Origin: "https://untrusted.example",
+          "X-CSRF-Token": sessionBody.csrfToken,
+        },
+        body: renameBody,
+      });
+      assert.equal(foreignRenameOrigin.status, 403);
+      const missingRenameCsrf = await fetch(usernamePath, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: adminCookie,
+          Origin: clientUrl,
+        },
+        body: renameBody,
+      });
+      assert.equal(missingRenameCsrf.status, 403);
+
+      const repeatedStaffLogin = await login(staffUser.username);
+      assert.equal(repeatedStaffLogin.status, 200);
+      const repeatedStaffCookie = sessionCookie(repeatedStaffLogin);
+      const renameCandidates = ["phase2_staff_alpha", "phase2_staff_beta"];
+      const concurrentRenames = await Promise.all(
+        renameCandidates.map(async (username) => {
+          const response = await fetch(usernamePath, {
+            method: "PATCH",
+            headers: {
+              "Content-Type": "application/json",
+              Cookie: adminCookie,
+              Origin: clientUrl,
+              "X-CSRF-Token": sessionBody.csrfToken,
+            },
+            body: JSON.stringify({
+              username,
+              currentUsername: staffUser.username,
+            }),
+          });
+          return { response, body: await response.json() };
+        })
+      );
+      assert.deepEqual(
+        concurrentRenames.map(({ response }) => response.status).sort(),
+        [200, 409]
+      );
+      const successfulRename = concurrentRenames.find(
+        ({ response }) => response.status === 200
+      );
+      const staleRename = concurrentRenames.find(
+        ({ response }) => response.status === 409
+      );
+      const persistedUsername = successfulRename.body.user.username;
+      assert.equal(successfulRename.body.requiresReauthentication, false);
+      assert.equal(successfulRename.body.user.role, "staff");
+      assert.equal(staleRename.body.code, "USER_CONFLICT");
+      assert.equal(renameCandidates.includes(persistedUsername), true);
+      const persistedStaff = await pool.query(
+        "SELECT username, role FROM admin_users WHERE id = $1",
+        [staffUser.id]
+      );
+      assert.deepEqual(persistedStaff.rows[0], {
+        username: persistedUsername,
+        role: "staff",
+      });
+      const revokedStaffSessions = await pool.query(
+        `SELECT count(*)::integer count
+         FROM admin_sessions
+         WHERE user_id = $1 AND revoked_reason = 'username_changed'`,
+        [staffUser.id]
+      );
+      assert.equal(revokedStaffSessions.rows[0].count, 2);
+      for (const cookie of [staffCookie, repeatedStaffCookie]) {
+        const revokedSession = await fetch(`${apiUrl}/api/admin/auth/session`, {
+          headers: { Cookie: cookie },
+        });
+        assert.equal(revokedSession.status, 401);
+      }
+      const laterStaleRename = await fetch(usernamePath, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: adminCookie,
+          Origin: clientUrl,
+          "X-CSRF-Token": sessionBody.csrfToken,
+        },
+        body: JSON.stringify({
+          username: "phase2_stale_attempt",
+          currentUsername: staffUser.username,
+        }),
+      });
+      assert.equal(laterStaleRename.status, 409);
+      assert.equal((await laterStaleRename.json()).code, "USER_CONFLICT");
+      const renamedStaffLogin = await login(persistedUsername);
+      assert.equal(renamedStaffLogin.status, 200);
+      const renamedStaffCookie = sessionCookie(renamedStaffLogin);
+      const renamedStaffUsers = await fetch(`${apiUrl}/api/admin/users`, {
+        headers: { Cookie: renamedStaffCookie },
+      });
+      assert.equal(renamedStaffUsers.status, 403);
 
       const missingOrigin = await fetch(`${apiUrl}/api/admin/auth/logout`, {
         method: "POST",

@@ -1,6 +1,12 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { forgotPassword } from "../services/authApi.js";
-import { sendResetEmail, sendSetupEmail } from "../services/adminUsersApi.js";
+import {
+  changeUsername,
+  sendResetEmail,
+  sendSetupEmail,
+} from "../services/adminUsersApi.js";
+import { clearLocalSession } from "../services/authApi.js";
+import { setCsrfToken } from "../services/api.js";
 
 beforeEach(() => {
   globalThis.fetch = vi.fn().mockImplementation(
@@ -27,4 +33,23 @@ it("uses URL-free Admin setup and reset email endpoints", async () => {
     expect.stringMatching(/\/api\/admin\/users\/user-id\/setup-email$/),
     expect.stringMatching(/\/api\/admin\/users\/user-id\/reset-email$/),
   ]);
+});
+
+it("uses the optimistic username update contract", async () => {
+  await changeUsername("user-id", "new.name", "old.name");
+  const [url, options] = globalThis.fetch.mock.calls[0];
+  expect(url).toMatch(/\/api\/admin\/users\/user-id\/username$/);
+  expect(options.method).toBe("PATCH");
+  expect(JSON.parse(options.body)).toEqual({
+    username: "new.name",
+    currentUsername: "old.name",
+  });
+});
+
+it("clears the in-memory CSRF token without a logout request", async () => {
+  setCsrfToken("synthetic-csrf-token");
+  clearLocalSession();
+  await sendResetEmail("user-id");
+  const [, options] = globalThis.fetch.mock.calls[0];
+  expect(options.headers.get("X-CSRF-Token")).toBeNull();
 });

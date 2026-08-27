@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { useNavigate } from "react-router-dom";
 import FormField from "../components/FormField.jsx";
+import { useAuth } from "../hooks/useAuth.js";
 import * as usersApi from "../services/adminUsersApi.js";
 import { formatLebanonDate } from "../utils/dateTime.js";
+import {
+  normalizeUsername,
+  usernameValidationError,
+} from "../utils/username.js";
 
 const EMAIL_STATUS_LABELS = Object.freeze({
   queued: "Queued",
@@ -11,6 +18,9 @@ const EMAIL_STATUS_LABELS = Object.freeze({
   delivered: "Delivered",
   failed: "Delivery failed",
 });
+
+const USERNAME_POLICY_HELP =
+  "3–32 lowercase letters or numbers, with single ., _, or - separators.";
 
 function EmailDeliveryStatus({ delivery }) {
   if (!delivery) return <span>No password email queued</span>;
@@ -26,6 +36,8 @@ function EmailDeliveryStatus({ delivery }) {
 }
 
 export default function AdminUsersPage() {
+  const navigate = useNavigate();
+  const { requireReauthentication } = useAuth();
   const [users, setUsers] = useState([]);
   const [form, setForm] = useState({
     name: "",
@@ -36,6 +48,12 @@ export default function AdminUsersPage() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [createUsernameError, setCreateUsernameError] = useState("");
+  const [createUsernameFocusRevision, setCreateUsernameFocusRevision] =
+    useState(0);
+  const [usernameEditor, setUsernameEditor] = useState(null);
+  const [renamingUserId, setRenamingUserId] = useState(null);
+  const [usernameFocusRevision, setUsernameFocusRevision] = useState(0);
   const [busyEmailActions, setBusyEmailActions] = useState(() => new Set());
   const [loadError, setLoadError] = useState("");
   const [refreshError, setRefreshError] = useState("");
@@ -45,7 +63,12 @@ export default function AdminUsersPage() {
   const requestSequence = useRef(0);
   const emailActionRefs = useRef(new Map());
   const createButtonRef = useRef(null);
+  const createUsernameRef = useRef(null);
+  const usernameInputRef = useRef(null);
+  const usernameEditRefs = useRef(new Map());
+  const pendingUsernameFocusId = useRef(null);
   const pendingFocusKey = useRef(null);
+  const editingUsernameUserId = usernameEditor?.userId;
 
   const load = useCallback(
     async ({ initial = false, announce = false } = {}) => {
@@ -102,25 +125,151 @@ export default function AdminUsersPage() {
     pendingFocusKey.current = null;
   }, [busyEmailActions, focusRevision, refreshing, users]);
 
+  useEffect(() => {
+    if (editingUsernameUserId) {
+      usernameInputRef.current?.focus();
+      usernameInputRef.current?.select();
+      return;
+    }
+    const userId = pendingUsernameFocusId.current;
+    if (!userId) return;
+    usernameEditRefs.current.get(userId)?.focus();
+    pendingUsernameFocusId.current = null;
+  }, [editingUsernameUserId, usernameFocusRevision, users]);
+
+  useEffect(() => {
+    if (createUsernameFocusRevision > 0) createUsernameRef.current?.focus();
+  }, [createUsernameFocusRevision]);
+
   async function create(event) {
     event.preventDefault();
     if (creating) return;
+    const usernameError = usernameValidationError(form.username);
+    if (usernameError) {
+      setCreateUsernameError(usernameError);
+      createUsernameRef.current?.focus();
+      return;
+    }
     setMutationError("");
     setRefreshError("");
     setStatus("");
     setCreating(true);
     try {
-      const result = await usersApi.createUser(form);
+      const result = await usersApi.createUser({
+        ...form,
+        username: normalizeUsername(form.username),
+      });
       setStatus(result.message);
       setForm({ name: "", username: "", email: "", role: "staff" });
+      setCreateUsernameError("");
       pendingFocusKey.current = `${result.user.id}:setup`;
       await load();
     } catch (requestError) {
-      setMutationError(requestError.message);
+      if (
+        requestError.code === "USERNAME_CONFLICT" ||
+        requestError.code === "VALIDATION_ERROR"
+      ) {
+        setCreateUsernameError(requestError.message);
+        setCreateUsernameFocusRevision((revision) => revision + 1);
+      } else {
+        setMutationError(requestError.message);
+      }
     } finally {
       setCreating(false);
       setFocusRevision((revision) => revision + 1);
     }
+  }
+
+  function beginUsernameEdit(user) {
+    setMutationError("");
+    setStatus("");
+    setUsernameEditor({
+      userId: user.id,
+      currentUsername: user.username,
+      value: user.username,
+      error: "",
+    });
+  }
+
+  function cancelUsernameEdit(userId) {
+    if (renamingUserId) return;
+    pendingUsernameFocusId.current = userId;
+    setUsernameEditor(null);
+  }
+
+  async function saveUsername(event, user) {
+    event.preventDefault();
+    if (renamingUserId || usernameEditor?.userId !== user.id) return;
+    const username = normalizeUsername(usernameEditor.value);
+    const validationError = usernameValidationError(username);
+    if (validationError) {
+      setUsernameEditor((editor) => ({ ...editor, error: validationError }));
+      usernameInputRef.current?.focus();
+      return;
+    }
+    if (username === usernameEditor.currentUsername) {
+      setUsernameEditor((editor) => ({
+        ...editor,
+        error: "New username must be different from the current username",
+      }));
+      usernameInputRef.current?.focus();
+      return;
+    }
+
+    setMutationError("");
+    setRefreshError("");
+    setStatus("");
+    setRenamingUserId(user.id);
+    try {
+      const result = await usersApi.changeUsername(
+        user.id,
+        username,
+        usernameEditor.currentUsername
+      );
+      if (result.requiresReauthentication) {
+        flushSync(() => requireReauthentication());
+        navigate("/admin/login", {
+          replace: true,
+          state: { message: "Username changed. Sign in again." },
+        });
+        return;
+      }
+      setUsers((current) =>
+        current.map((currentUser) =>
+          currentUser.id === user.id
+            ? { ...currentUser, username: result.user.username }
+            : currentUser
+        )
+      );
+      setStatus(`Username changed to @${result.user.username}.`);
+      pendingUsernameFocusId.current = user.id;
+      setUsernameEditor(null);
+    } catch (requestError) {
+      if (requestError.code === "USER_CONFLICT") {
+        setMutationError(requestError.message);
+        pendingUsernameFocusId.current = user.id;
+        setUsernameEditor(null);
+        await load();
+      } else if (
+        requestError.code === "USERNAME_CONFLICT" ||
+        requestError.code === "VALIDATION_ERROR"
+      ) {
+        setUsernameEditor((editor) => ({
+          ...editor,
+          error: requestError.message,
+        }));
+        setUsernameFocusRevision((revision) => revision + 1);
+      } else {
+        setMutationError(requestError.message);
+      }
+    } finally {
+      setRenamingUserId(null);
+    }
+  }
+
+  function setUsernameEditRef(userId, element) {
+    if (element) usernameEditRefs.current.set(userId, element);
+    else usernameEditRefs.current.delete(userId);
   }
 
   async function action(callback) {
@@ -174,7 +323,7 @@ export default function AdminUsersPage() {
     <div className="content-grid admin-users-page">
       <section className="panel" aria-busy={creating}>
         <h2>Create user</h2>
-        <form onSubmit={create} className="stack-form">
+        <form onSubmit={create} className="stack-form" noValidate>
           <FormField label="Name">
             <input
               required
@@ -196,15 +345,28 @@ export default function AdminUsersPage() {
               }
             />
           </FormField>
-          <FormField label="Username">
+          <FormField
+            label="Username"
+            error={createUsernameError}
+            errorId="create-username-error"
+          >
             <input
+              ref={createUsernameRef}
               required
               autoComplete="off"
+              minLength={3}
+              maxLength={32}
+              aria-label="Username"
+              aria-invalid={createUsernameError ? "true" : undefined}
+              aria-describedby={
+                createUsernameError ? "create-username-error" : undefined
+              }
               disabled={creating}
               value={form.username}
-              onChange={(event) =>
-                setForm({ ...form, username: event.target.value })
-              }
+              onChange={(event) => {
+                setCreateUsernameError("");
+                setForm({ ...form, username: event.target.value });
+              }}
             />
           </FormField>
           <FormField label="Role">
@@ -265,7 +427,12 @@ export default function AdminUsersPage() {
           <p>No Admin or Staff users are available.</p>
         ) : null}
         {!loading && users.length > 0 ? (
-          <div className="table-wrap admin-users-table-wrap">
+          <div
+            className="table-wrap admin-users-table-wrap"
+            role="region"
+            aria-label="Admin and Staff users"
+            tabIndex="0"
+          >
             <table>
               <caption className="visually-hidden">
                 Admin and Staff accounts with latest password-email delivery
@@ -286,17 +453,102 @@ export default function AdminUsersPage() {
                   const emailPurpose = user.passwordSetAt ? "reset" : "setup";
                   const emailKey = `${user.id}:${emailPurpose}`;
                   const emailBusy = busyEmailActions.has(emailKey);
+                  const usernameBusy = renamingUserId === user.id;
                   return (
-                    <tr key={user.id}>
+                    <tr key={user.id} aria-busy={usernameBusy || undefined}>
                       <td className="admin-user-identity">
                         <strong>{user.name}</strong>
-                        <small>@{user.username}</small>
+                        {usernameEditor?.userId === user.id ? (
+                          <form
+                            className="username-editor"
+                            aria-label={`Edit username for ${user.name}`}
+                            aria-busy={usernameBusy}
+                            noValidate
+                            onSubmit={(event) => void saveUsername(event, user)}
+                          >
+                            <label>
+                              <span className="username-editor-label">
+                                Username
+                              </span>
+                              <input
+                                ref={usernameInputRef}
+                                required
+                                minLength={3}
+                                maxLength={32}
+                                autoComplete="off"
+                                aria-invalid={
+                                  usernameEditor.error ? "true" : undefined
+                                }
+                                aria-describedby={
+                                  usernameEditor.error
+                                    ? `username-help-${user.id} username-error-${user.id}`
+                                    : `username-help-${user.id}`
+                                }
+                                aria-label={`Username for ${user.name}`}
+                                value={usernameEditor.value}
+                                disabled={usernameBusy}
+                                onChange={(event) =>
+                                  setUsernameEditor((editor) => ({
+                                    ...editor,
+                                    value: event.target.value,
+                                    error: "",
+                                  }))
+                                }
+                              />
+                            </label>
+                            <small
+                              id={`username-help-${user.id}`}
+                              className="username-policy-help"
+                            >
+                              {USERNAME_POLICY_HELP}
+                            </small>
+                            {usernameEditor.error ? (
+                              <small
+                                id={`username-error-${user.id}`}
+                                className="field-error"
+                                role="alert"
+                              >
+                                {usernameEditor.error}
+                              </small>
+                            ) : null}
+                            <span className="username-editor-actions">
+                              <button type="submit" disabled={usernameBusy}>
+                                {usernameBusy ? "Saving…" : "Save username"}
+                              </button>
+                              <button
+                                type="button"
+                                className="secondary"
+                                disabled={usernameBusy}
+                                onClick={() => cancelUsernameEdit(user.id)}
+                              >
+                                Cancel
+                              </button>
+                            </span>
+                          </form>
+                        ) : (
+                          <span className="username-display">
+                            <small>@{user.username}</small>
+                            <button
+                              ref={(element) =>
+                                setUsernameEditRef(user.id, element)
+                              }
+                              type="button"
+                              className="secondary"
+                              disabled={Boolean(usernameEditor)}
+                              aria-label={`Edit username for ${user.name}`}
+                              onClick={() => beginUsernameEdit(user)}
+                            >
+                              Edit username
+                            </button>
+                          </span>
+                        )}
                         <small>{user.email}</small>
                       </td>
                       <td>
                         <select
                           aria-label={`Role for ${user.name}`}
                           value={user.role}
+                          disabled={usernameBusy}
                           onChange={(event) =>
                             action(() =>
                               usersApi.changeUserRole(
@@ -331,7 +583,7 @@ export default function AdminUsersPage() {
                                 setEmailActionRef(emailKey, element)
                               }
                               type="button"
-                              disabled={emailBusy}
+                              disabled={emailBusy || usernameBusy}
                               aria-label={`Send setup email to ${user.name}`}
                               onClick={() => void emailAction(user, "setup")}
                             >
@@ -346,7 +598,7 @@ export default function AdminUsersPage() {
                                 setEmailActionRef(emailKey, element)
                               }
                               type="button"
-                              disabled={emailBusy}
+                              disabled={emailBusy || usernameBusy}
                               aria-label={`Send reset email to ${user.name}`}
                               onClick={() => void emailAction(user, "reset")}
                             >
@@ -359,6 +611,7 @@ export default function AdminUsersPage() {
                             <button
                               type="button"
                               className="danger"
+                              disabled={usernameBusy}
                               onClick={() =>
                                 action(() => usersApi.deactivateUser(user.id))
                               }
@@ -368,6 +621,7 @@ export default function AdminUsersPage() {
                           ) : (
                             <button
                               type="button"
+                              disabled={usernameBusy}
                               onClick={() =>
                                 action(() => usersApi.reactivateUser(user.id))
                               }

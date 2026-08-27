@@ -26,6 +26,10 @@ export async function logout() {
   }
 }
 
+export function clearLocalSession() {
+  setCsrfToken(null);
+}
+
 export function setupPassword(token, password) {
   return apiRequest("/api/admin/auth/setup-password", {
     method: "POST",

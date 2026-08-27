@@ -16,6 +16,7 @@ vi.mock("../services/authApi.js", () => ({
 vi.mock("../services/adminUsersApi.js", () => ({
   getUsers: vi.fn(),
   createUser: vi.fn(),
+  changeUsername: vi.fn(),
   changeUserRole: vi.fn(),
   deactivateUser: vi.fn(),
   reactivateUser: vi.fn(),
@@ -50,6 +51,18 @@ const activeStaff = (overrides = {}) => ({
   latestPasswordEmail: null,
   ...overrides,
 });
+
+function renderAdminUsers() {
+  return render(
+    <AuthContext.Provider
+      value={{ requireReauthentication: vi.fn(), user: { role: "admin" } }}
+    >
+      <MemoryRouter>
+        <AdminUsersPage />
+      </MemoryRouter>
+    </AuthContext.Provider>
+  );
+}
 
 it("submits the shared Admin login with username and password", async () => {
   const user = userEvent.setup();
@@ -128,7 +141,7 @@ it("creates users with usernames and reports queued setup email without a URL", 
     user: { id: "created-user" },
     message: "Account created and setup email queued.",
   });
-  render(<AdminUsersPage />);
+  renderAdminUsers();
   await user.type(screen.getByLabelText("Name"), "Synthetic Staff");
   await user.type(screen.getByLabelText("Email"), "staff@example.test");
   await user.type(screen.getByLabelText("Username"), "synthetic.staff");
@@ -157,7 +170,7 @@ it("sends an Admin-triggered reset email and renders its queue result", async ()
   usersApi.sendResetEmail.mockResolvedValue({
     message: "Password reset email queued.",
   });
-  render(<AdminUsersPage />);
+  renderAdminUsers();
   const reset = await screen.findByRole("button", {
     name: "Send reset email to Synthetic Staff",
   });
@@ -175,7 +188,7 @@ it("shows loading, empty, initial error and Retry without false empty content", 
   usersApi.getUsers.mockReturnValueOnce(initial.promise).mockResolvedValue({
     users: [],
   });
-  render(<AdminUsersPage />);
+  renderAdminUsers();
   expect(screen.getByText("Loading users…")).toBeInTheDocument();
   expect(
     screen.queryByText("No Admin or Staff users are available.")
@@ -208,7 +221,7 @@ it("renders sanitized human-readable email states and preserves rows on refresh 
       ],
     })
     .mockRejectedValueOnce(new Error("Email status could not be refreshed."));
-  render(<AdminUsersPage />);
+  renderAdminUsers();
   expect(await screen.findByText("Reset email: Sent")).toBeInTheDocument();
   expect(screen.queryByText(/provider/i)).not.toBeInTheDocument();
   await user.click(
@@ -240,7 +253,7 @@ it("keeps email actions independently busy and prevents duplicate queueing", asy
       ? firstRequest.promise
       : Promise.resolve({ message: "Password reset email queued." })
   );
-  render(<AdminUsersPage />);
+  renderAdminUsers();
   const first = await screen.findByRole("button", {
     name: "Send reset email to Synthetic Staff",
   });
@@ -265,7 +278,7 @@ it("uses one status region, separate alerts, and restores failed email-action fo
   usersApi.sendResetEmail.mockRejectedValue(
     new Error("Password reset email could not be queued.")
   );
-  render(<AdminUsersPage />);
+  renderAdminUsers();
   const reset = await screen.findByRole("button", {
     name: "Send reset email to Synthetic Staff",
   });

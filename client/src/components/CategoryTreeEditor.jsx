@@ -276,34 +276,42 @@ function Category({
   canMoveLater,
 }) {
   return (
-    <div className="tree-row">
-      <span>
-        {item.name} {!item.isActive ? <small>(Archived)</small> : null}
-      </span>
-      <span>
-        {item.draftProductCount ?? 0} draft / {item.activeProductCount ?? 0}{" "}
-        active / {item.archivedProductCount ?? 0} archived
-      </span>
-      <div className="action-list">
+    <div className="tree-row" role="group" aria-label={`${item.name} category`}>
+      <div className="category-row-content">
+        <span className="category-name">
+          {item.name} {!item.isActive ? <small>(Archived)</small> : null}
+        </span>
+        <span className="category-counts">
+          {item.draftProductCount ?? 0} draft / {item.activeProductCount ?? 0}{" "}
+          active / {item.archivedProductCount ?? 0} archived
+        </span>
+      </div>
+      <div
+        className="action-list category-row-actions"
+        role="group"
+        aria-label={`${item.name} category actions`}
+      >
         <button
           ref={(node) => setMappedRef(moveButtonRefs, `${item.id}:-1`, node)}
           type="button"
-          className="secondary"
-          aria-label={`Move ${item.name} earlier`}
+          className="secondary move-button"
+          aria-label={`Move ${item.name} up`}
+          title="Move up"
           disabled={busy || !canMoveEarlier}
           onClick={() => onMove(item, -1)}
         >
-          Earlier
+          <span aria-hidden="true">↑</span>
         </button>
         <button
           ref={(node) => setMappedRef(moveButtonRefs, `${item.id}:1`, node)}
           type="button"
-          className="secondary"
-          aria-label={`Move ${item.name} later`}
+          className="secondary move-button"
+          aria-label={`Move ${item.name} down`}
+          title="Move down"
           disabled={busy || !canMoveLater}
           onClick={() => onMove(item, 1)}
         >
-          Later
+          <span aria-hidden="true">↓</span>
         </button>
         <button
           ref={(node) => setMappedRef(editButtonRefs, item.id, node)}

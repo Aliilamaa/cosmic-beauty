@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -471,10 +471,8 @@ it("restores focus to the updated lifecycle control", async () => {
 it("preserves logical category focus after reorder", async () => {
   const user = userEvent.setup();
   render(<CategoryReorderHarness />);
-  await user.click(screen.getByRole("button", { name: "Move Gamma earlier" }));
-  expect(
-    screen.getByRole("button", { name: "Move Gamma earlier" })
-  ).toHaveFocus();
+  await user.click(screen.getByRole("button", { name: "Move Gamma up" }));
+  expect(screen.getByRole("button", { name: "Move Gamma up" })).toHaveFocus();
 });
 
 it("keeps a failed save open with focus inside the editor", async () => {
@@ -539,6 +537,19 @@ it("edits categories without hiding Admin product counts", async () => {
   expect(
     screen.getByText("4 draft / 2 active / 1 archived")
   ).toBeInTheDocument();
+  const category = screen.getByRole("group", { name: "Makeup category" }),
+    actions = within(category).getByRole("group", {
+      name: "Makeup category actions",
+    });
+  expect(category).toHaveClass("tree-row");
+  expect(category.querySelector(".category-row-content")).not.toBeNull();
+  expect(actions).toHaveClass("category-row-actions");
+  expect(
+    within(actions).getByRole("button", { name: "Move Makeup up" })
+  ).toBeDisabled();
+  expect(
+    within(actions).getByRole("button", { name: "Move Makeup down" })
+  ).toBeDisabled();
   await user.click(screen.getByRole("button", { name: "Edit Makeup" }));
   await user.click(screen.getByRole("button", { name: "Save" }));
   expect(save).toHaveBeenCalled();
@@ -547,9 +558,7 @@ it("edits categories without hiding Admin product counts", async () => {
 it("reorders a complete sibling set with one atomic request", async () => {
   const user = userEvent.setup();
   render(<AdminCategoriesPage />);
-  await user.click(
-    await screen.findByRole("button", { name: "Move Beta earlier" })
-  );
+  await user.click(await screen.findByRole("button", { name: "Move Beta up" }));
   await waitFor(() =>
     expect(reorderCategories).toHaveBeenCalledWith(null, [
       { id: "beta", version: 4 },

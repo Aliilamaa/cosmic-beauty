@@ -763,24 +763,28 @@ const ProductImageManager = forwardRef(function ProductImageManager(
                             setMappedRef(moveButtonRefs, `${image.id}:-1`, node)
                           }
                           type="button"
-                          aria-label={`Move ${image.altText} earlier`}
+                          className="move-button"
+                          aria-label={`Move ${image.altText} up`}
+                          title="Move up"
                           disabled={index === 0 || mutationBlocked}
                           onClick={() => moveImage(index, -1)}
                         >
-                          Earlier
+                          <span aria-hidden="true">↑</span>
                         </button>
                         <button
                           ref={(node) =>
                             setMappedRef(moveButtonRefs, `${image.id}:1`, node)
                           }
                           type="button"
-                          aria-label={`Move ${image.altText} later`}
+                          className="move-button"
+                          aria-label={`Move ${image.altText} down`}
+                          title="Move down"
                           disabled={
                             index === activeImages.length - 1 || mutationBlocked
                           }
                           onClick={() => moveImage(index, 1)}
                         >
-                          Later
+                          <span aria-hidden="true">↓</span>
                         </button>
                         <button
                           ref={(node) =>

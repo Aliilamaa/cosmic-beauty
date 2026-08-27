@@ -72,45 +72,56 @@ export default function ProductOptionsEditor({ optionTypes, setOptionTypes }) {
       ) : null}
       {optionTypes.map((type, typeIndex) => {
         const activeValueCount = type.values.filter(
-          (value) => value.isActive !== false
-        ).length;
+            (value) => value.isActive !== false
+          ).length,
+          typeLabel = type.name || `Option ${typeIndex + 1}`,
+          typeInputId = `option-type-${type.id}`,
+          typeHelpId = `option-type-help-${type.id}`,
+          valuesHeadingId = `option-values-heading-${type.id}`,
+          valuesHelpId = `option-values-help-${type.id}`;
         return (
           <fieldset className="option-card" key={type.id}>
             <legend>
-              {type.name || `Option ${typeIndex + 1}`}{" "}
-              {type.isActive !== false ? "" : "(Archived)"}
+              {typeLabel} {type.isActive !== false ? "" : "(Archived)"}
             </legend>
-            <label>
-              Option name
+            <div className="option-type-field">
+              <label htmlFor={typeInputId}>Option type</label>
+              <small id={typeHelpId} className="block-muted">
+                Examples: Size, Shade, Weight, Flavor.
+              </small>
               <input
+                id={typeInputId}
+                aria-describedby={typeHelpId}
                 maxLength="160"
                 value={type.name}
-                placeholder="Shade, Size, Scent…"
+                placeholder="Weight…"
                 onChange={(event) =>
                   updateType(typeIndex, { name: event.target.value })
                 }
               />
-            </label>
+            </div>
             <div className="action-list">
               <button
-                className="secondary"
-                aria-label={`Move ${type.name || `option ${typeIndex + 1}`} earlier`}
+                className="secondary move-button"
+                aria-label={`Move ${typeLabel} up`}
+                title="Move up"
                 disabled={typeIndex === 0}
                 onClick={() =>
                   setOptionTypes(moveItem(optionTypes, typeIndex, -1))
                 }
               >
-                Earlier
+                <span aria-hidden="true">↑</span>
               </button>
               <button
-                className="secondary"
-                aria-label={`Move ${type.name || `option ${typeIndex + 1}`} later`}
+                className="secondary move-button"
+                aria-label={`Move ${typeLabel} down`}
+                title="Move down"
                 disabled={typeIndex === optionTypes.length - 1}
                 onClick={() =>
                   setOptionTypes(moveItem(optionTypes, typeIndex, 1))
                 }
               >
-                Later
+                <span aria-hidden="true">↓</span>
               </button>
               <button
                 className="secondary"
@@ -135,86 +146,109 @@ export default function ProductOptionsEditor({ optionTypes, setOptionTypes }) {
                   : "Reactivate option"}
               </button>
             </div>
-            <div className="section-heading nested-heading">
-              <strong>
-                Values <small>({activeValueCount}/100 active)</small>
-              </strong>
-              <button
-                className="secondary"
-                disabled={type.isActive === false || activeValueCount >= 100}
-                onClick={() =>
-                  updateType(typeIndex, {
-                    values: [
-                      ...type.values,
-                      {
-                        ...createOptionValue(),
-                        displayOrder: type.values.length,
-                      },
-                    ],
-                  })
-                }
-              >
-                Add value
-              </button>
-            </div>
-            {type.values.map((value, valueIndex) => (
-              <div className="repeat-row" key={value.id}>
-                <input
-                  aria-label={`${type.name || `Option ${typeIndex + 1}`} value ${valueIndex + 1}`}
-                  maxLength="160"
-                  value={value.value}
-                  disabled={type.isActive === false}
-                  onChange={(event) =>
-                    updateValue(typeIndex, valueIndex, {
-                      value: event.target.value,
+            <section
+              className="option-values-group"
+              aria-labelledby={valuesHeadingId}
+              aria-describedby={valuesHelpId}
+            >
+              <div className="section-heading nested-heading">
+                <div>
+                  <h4 id={valuesHeadingId}>
+                    Values for {typeLabel}{" "}
+                    <small>({activeValueCount}/100 active)</small>
+                  </h4>
+                  <p id={valuesHelpId} className="option-values-help">
+                    Examples: Small / Medium / Large, 300g / 500g, Red / Pink
+                  </p>
+                </div>
+                <button
+                  className="secondary"
+                  disabled={type.isActive === false || activeValueCount >= 100}
+                  onClick={() =>
+                    updateType(typeIndex, {
+                      values: [
+                        ...type.values,
+                        {
+                          ...createOptionValue(),
+                          displayOrder: type.values.length,
+                        },
+                      ],
                     })
                   }
-                />
-                <span>{value.isActive !== false ? "Active" : "Archived"}</span>
-                <div className="action-list">
-                  <button
-                    className="secondary"
-                    aria-label={`Move ${value.value || `value ${valueIndex + 1}`} earlier`}
-                    disabled={valueIndex === 0}
-                    onClick={() =>
-                      updateType(typeIndex, {
-                        values: moveItem(type.values, valueIndex, -1),
-                      })
-                    }
-                  >
-                    Earlier
-                  </button>
-                  <button
-                    className="secondary"
-                    aria-label={`Move ${value.value || `value ${valueIndex + 1}`} later`}
-                    disabled={valueIndex === type.values.length - 1}
-                    onClick={() =>
-                      updateType(typeIndex, {
-                        values: moveItem(type.values, valueIndex, 1),
-                      })
-                    }
-                  >
-                    Later
-                  </button>
-                  <button
-                    className="secondary"
-                    disabled={
-                      type.isActive === false ||
-                      (value.isActive === false && activeValueCount >= 100)
-                    }
-                    onClick={() =>
-                      updateValue(typeIndex, valueIndex, {
-                        isActive: value.isActive === false,
-                      })
-                    }
-                  >
-                    {value.isActive !== false
-                      ? "Archive value"
-                      : "Reactivate value"}
-                  </button>
-                </div>
+                >
+                  Add value
+                </button>
               </div>
-            ))}
+              {type.values.map((value, valueIndex) => {
+                const valueLabel = value.value || `value ${valueIndex + 1}`;
+                return (
+                  <div className="repeat-row option-value-row" key={value.id}>
+                    <label className="option-value-field">
+                      Value {valueIndex + 1}
+                      <input
+                        aria-label={`${typeLabel} value ${valueIndex + 1}`}
+                        aria-describedby={valuesHelpId}
+                        maxLength="160"
+                        value={value.value}
+                        disabled={type.isActive === false}
+                        onChange={(event) =>
+                          updateValue(typeIndex, valueIndex, {
+                            value: event.target.value,
+                          })
+                        }
+                      />
+                    </label>
+                    <span>
+                      {value.isActive !== false ? "Active" : "Archived"}
+                    </span>
+                    <div className="action-list">
+                      <button
+                        className="secondary move-button"
+                        aria-label={`Move ${valueLabel} up within ${typeLabel}`}
+                        title="Move up"
+                        disabled={valueIndex === 0}
+                        onClick={() =>
+                          updateType(typeIndex, {
+                            values: moveItem(type.values, valueIndex, -1),
+                          })
+                        }
+                      >
+                        <span aria-hidden="true">↑</span>
+                      </button>
+                      <button
+                        className="secondary move-button"
+                        aria-label={`Move ${valueLabel} down within ${typeLabel}`}
+                        title="Move down"
+                        disabled={valueIndex === type.values.length - 1}
+                        onClick={() =>
+                          updateType(typeIndex, {
+                            values: moveItem(type.values, valueIndex, 1),
+                          })
+                        }
+                      >
+                        <span aria-hidden="true">↓</span>
+                      </button>
+                      <button
+                        className="secondary"
+                        disabled={
+                          type.isActive === false ||
+                          (value.isActive === false && activeValueCount >= 100)
+                        }
+                        onClick={() =>
+                          updateValue(typeIndex, valueIndex, {
+                            isActive: value.isActive === false,
+                          })
+                        }
+                      >
+                        {value.isActive !== false
+                          ? "Archive value"
+                          : "Reactivate value"}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </section>
           </fieldset>
         );
       })}

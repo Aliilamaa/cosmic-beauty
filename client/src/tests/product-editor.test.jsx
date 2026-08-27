@@ -426,6 +426,97 @@ it("prevents adding or reactivating beyond 500 active variants", () => {
   expect(reactivateButton).toBeDisabled();
 });
 
+it("clarifies option types and visibly nests their values", async () => {
+  const user = userEvent.setup(),
+    setOptionTypes = vi.fn();
+  render(
+    <ProductOptionsEditor
+      optionTypes={[
+        {
+          id: "weight",
+          name: "Weight",
+          isActive: true,
+          values: [
+            { id: "300g", value: "300g", isActive: true },
+            { id: "500g", value: "500g", isActive: true },
+          ],
+        },
+      ]}
+      setOptionTypes={setOptionTypes}
+    />
+  );
+
+  expect(screen.getByLabelText("Option type")).toHaveAccessibleDescription(
+    "Examples: Size, Shade, Weight, Flavor."
+  );
+  const values = screen.getByRole("region", {
+    name: /values for weight/i,
+  });
+  expect(values).toHaveAccessibleDescription(
+    "Examples: Small / Medium / Large, 300g / 500g, Red / Pink"
+  );
+  expect(within(values).getByText("Value 1")).toBeInTheDocument();
+  expect(within(values).getByLabelText("Weight value 1")).toHaveValue("300g");
+  expect(
+    within(values).getByRole("button", { name: "Add value" })
+  ).toBeEnabled();
+  expect(
+    within(values).getByRole("button", {
+      name: "Move 300g up within Weight",
+    })
+  ).toBeDisabled();
+
+  await user.click(
+    within(values).getByRole("button", {
+      name: "Move 300g down within Weight",
+    })
+  );
+  expect(setOptionTypes).toHaveBeenCalledWith([
+    expect.objectContaining({
+      id: "weight",
+      values: [
+        expect.objectContaining({ id: "500g", displayOrder: 0 }),
+        expect.objectContaining({ id: "300g", displayOrder: 1 }),
+      ],
+    }),
+  ]);
+});
+
+it("groups variant option selectors with type-specific placeholders", () => {
+  render(
+    <ProductVariantEditor
+      optionTypes={[
+        {
+          id: "weight",
+          name: "Weight",
+          isActive: true,
+          values: [{ id: "300g", value: "300g", isActive: true }],
+        },
+      ]}
+      variants={[
+        {
+          id: "variant",
+          sku: "WEIGHT-300",
+          regularPriceCents: 1000,
+          salePriceCents: null,
+          lowStockThreshold: null,
+          isDefault: false,
+          isActive: true,
+          optionValueIds: [],
+        },
+      ]}
+      setVariants={vi.fn()}
+    />
+  );
+
+  const selections = screen.getByRole("group", { name: "Option selections" }),
+    weight = within(selections).getByLabelText("Weight");
+  expect(weight).toContainElement(
+    within(weight).getByRole("option", { name: "Select Weight" })
+  );
+  expect(within(weight).getByRole("option", { name: "300g" })).toBeEnabled();
+});
+
 it("rejects non-plain, zero, unsafe, and over-precise USD prices", () => {
   expect(dollarsToCents("12.34")).toBe(1234);
   expect(dollarsToCents("0")).toBeNull();
@@ -924,7 +1015,7 @@ it("preserves Complete the Look order, search, and saving through candidate fail
   const search = screen.getByLabelText("Search products to add");
   await user.type(search, "preserved search");
   expect(screen.getByText("Loading eligible products…")).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Move Beta earlier" }));
+  await user.click(screen.getByRole("button", { name: "Move Beta up" }));
   await user.click(
     screen.getByRole("button", { name: "Save Complete the Look" })
   );
@@ -941,9 +1032,7 @@ it("preserves Complete the Look order, search, and saving through candidate fail
     await screen.findByText("Eligible products could not be loaded.")
   ).toBeInTheDocument();
   expect(search).toHaveValue("preserved search");
-  expect(
-    screen.getByRole("button", { name: "Move Beta earlier" })
-  ).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Move Beta up" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Remove Alpha" })).toBeEnabled();
 });
 
@@ -1041,14 +1130,14 @@ it("restores logical focus after Remove and reorder actions", async () => {
   );
 
   await screen.findByRole("button", { name: "Alpha is selected" });
-  await user.click(screen.getByRole("button", { name: "Move Beta earlier" }));
+  await user.click(screen.getByRole("button", { name: "Move Beta up" }));
   const survivingReorder = screen.getByRole("button", {
-    name: "Move Beta later",
+    name: "Move Beta down",
   });
   await waitFor(() => expect(survivingReorder).toHaveFocus());
   expect(
     screen.getByRole("status", { name: "Complete the Look updates" })
-  ).toHaveTextContent("Moved Beta earlier.");
+  ).toHaveTextContent("Moved Beta up.");
 
   await user.click(screen.getByRole("button", { name: "Remove Beta" }));
   const reenabledAdd = screen.getByRole("button", { name: "Add Beta" });
@@ -1210,7 +1299,7 @@ it("limits Quick Facts to twenty and saves their reordered display order", async
   render(<QuickFactsEditor facts={facts} onSave={onSave} />);
 
   expect(screen.getByRole("button", { name: "Add fact" })).toBeDisabled();
-  await user.click(screen.getByRole("button", { name: "Move fact 2 earlier" }));
+  await user.click(screen.getByRole("button", { name: "Move fact 2 up" }));
   await user.click(screen.getByRole("button", { name: "Save Quick Facts" }));
 
   expect(onSave).toHaveBeenCalledWith(
@@ -1839,7 +1928,7 @@ it("omits versions from newly created option, value, and variant payload rows", 
   await user.click(
     await screen.findByRole("button", { name: "Add option type" })
   );
-  await user.type(screen.getByLabelText("Option name"), "Shade");
+  await user.type(screen.getByLabelText("Option type"), "Shade");
   await user.click(screen.getByRole("button", { name: "Add value" }));
   await user.type(screen.getByLabelText("Shade value 1"), "Red");
   await user.click(screen.getByRole("button", { name: "Add variant" }));

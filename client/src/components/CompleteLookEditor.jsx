@@ -205,9 +205,7 @@ const CompleteLookEditor = forwardRef(function CompleteLookEditor(
       [next[index], next[target]] = [next[target], next[index]];
       return next;
     });
-    setAnnouncement(
-      `Moved ${item.name} ${direction < 0 ? "earlier" : "later"}.`
-    );
+    setAnnouncement(`Moved ${item.name} ${direction < 0 ? "up" : "down"}.`);
     requestFocus({ kind: "move", id: item.id, direction });
   }
 
@@ -274,24 +272,26 @@ const CompleteLookEditor = forwardRef(function CompleteLookEditor(
                   setMappedRef(moveButtonRefs, `${item.id}:-1`, node)
                 }
                 type="button"
-                className="secondary"
-                aria-label={`Move ${item.name} earlier`}
+                className="secondary move-button"
+                aria-label={`Move ${item.name} up`}
+                title="Move up"
                 disabled={index === 0}
                 onClick={() => move(index, -1)}
               >
-                Earlier
+                <span aria-hidden="true">↑</span>
               </button>
               <button
                 ref={(node) =>
                   setMappedRef(moveButtonRefs, `${item.id}:1`, node)
                 }
                 type="button"
-                className="secondary"
-                aria-label={`Move ${item.name} later`}
+                className="secondary move-button"
+                aria-label={`Move ${item.name} down`}
+                title="Move down"
                 disabled={index === selected.length - 1}
                 onClick={() => move(index, 1)}
               >
-                Later
+                <span aria-hidden="true">↓</span>
               </button>
               <button
                 ref={(node) => setMappedRef(removeButtonRefs, item.id, node)}

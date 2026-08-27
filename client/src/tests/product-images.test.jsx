@@ -98,10 +98,10 @@ it("shows strict limits, primary state, and honest active and Archived empty sta
   );
   expect(screen.getByText("Primary image")).toBeInTheDocument();
   expect(
-    screen.getByRole("button", { name: /move synthetic product earlier/i })
+    screen.getByRole("button", { name: /move synthetic product up/i })
   ).toBeDisabled();
   expect(
-    screen.getByRole("button", { name: /move synthetic product later/i })
+    screen.getByRole("button", { name: /move synthetic product down/i })
   ).toBeDisabled();
 });
 
@@ -437,10 +437,10 @@ it("changes Primary with ordered local reconciliation and prevents duplicate reo
   });
   const secondCard = screen.getByAltText("Second").closest("article");
   await user.click(
-    within(secondCard).getByRole("button", { name: "Move Second earlier" })
+    within(secondCard).getByRole("button", { name: "Move Second up" })
   );
   await user.click(
-    within(secondCard).getByRole("button", { name: "Move Second earlier" })
+    within(secondCard).getByRole("button", { name: "Move Second up" })
   );
   expect(reorderProductImages).toHaveBeenCalledOnce();
   request.resolve({ productVersion: 2 });
@@ -727,10 +727,10 @@ it("keeps logical focus through reorder boundaries and archive and restore", asy
   });
 
   await user.click(
-    screen.getByRole("button", { name: "Move Second image earlier" })
+    screen.getByRole("button", { name: "Move Second image up" })
   );
   const later = await screen.findByRole("button", {
-    name: "Move Second image later",
+    name: "Move Second image down",
   });
   await waitFor(() => expect(later).toHaveFocus());
 

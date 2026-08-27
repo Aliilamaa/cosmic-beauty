@@ -88,20 +88,22 @@ export default function QuickFactsEditor({ facts, onSave }) {
           />
           <div className="action-list">
             <button
-              className="secondary"
-              aria-label={`Move fact ${index + 1} earlier`}
+              className="secondary move-button"
+              aria-label={`Move fact ${index + 1} up`}
+              title="Move up"
               disabled={index === 0}
               onClick={() => move(index, -1)}
             >
-              Earlier
+              <span aria-hidden="true">↑</span>
             </button>
             <button
-              className="secondary"
-              aria-label={`Move fact ${index + 1} later`}
+              className="secondary move-button"
+              aria-label={`Move fact ${index + 1} down`}
+              title="Move down"
               disabled={index === items.length - 1}
               onClick={() => move(index, 1)}
             >
-              Later
+              <span aria-hidden="true">↓</span>
             </button>
             <button
               className="danger"

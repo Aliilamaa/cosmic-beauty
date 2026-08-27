@@ -163,39 +163,48 @@ export default function ProductVariantEditor({
                 ))}
               </select>
             </label>
-            {activeTypes.map((type) => (
-              <label key={type.id}>
-                {type.name || "Option"}
-                <select
-                  disabled={disabled}
-                  value={
-                    variant.optionValueIds.find((id) =>
-                      type.values.some((value) => value.id === id)
-                    ) || ""
-                  }
-                  onChange={(event) =>
-                    update(index, {
-                      isDefault: false,
-                      optionValueIds: [
-                        ...variant.optionValueIds.filter(
-                          (id) => !type.values.some((value) => value.id === id)
-                        ),
-                        event.target.value,
-                      ].filter(Boolean),
-                    })
-                  }
-                >
-                  <option value="">Select</option>
-                  {type.values
-                    .filter((value) => value.isActive)
-                    .map((value) => (
-                      <option key={value.id} value={value.id}>
-                        {value.value}
-                      </option>
-                    ))}
-                </select>
-              </label>
-            ))}
+            {activeTypes.length > 0 ? (
+              <fieldset className="variant-option-selections">
+                <legend>Option selections</legend>
+                {activeTypes.map((type) => {
+                  const typeLabel = type.name || "Option";
+                  return (
+                    <label key={type.id}>
+                      {typeLabel}
+                      <select
+                        disabled={disabled}
+                        value={
+                          variant.optionValueIds.find((id) =>
+                            type.values.some((value) => value.id === id)
+                          ) || ""
+                        }
+                        onChange={(event) =>
+                          update(index, {
+                            isDefault: false,
+                            optionValueIds: [
+                              ...variant.optionValueIds.filter(
+                                (id) =>
+                                  !type.values.some((value) => value.id === id)
+                              ),
+                              event.target.value,
+                            ].filter(Boolean),
+                          })
+                        }
+                      >
+                        <option value="">Select {typeLabel}</option>
+                        {type.values
+                          .filter((value) => value.isActive)
+                          .map((value) => (
+                            <option key={value.id} value={value.id}>
+                              {value.value}
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+                  );
+                })}
+              </fieldset>
+            ) : null}
             <button
               className="secondary"
               disabled={

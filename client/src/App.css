@@ -356,8 +356,7 @@ textarea {
 .brand-table {
   min-width: 640px;
 }
-.brand-table td:first-child,
-.tree-row > span {
+.brand-table td:first-child {
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -381,6 +380,12 @@ td {
 .action-list button {
   padding: 0.45rem 0.6rem;
   font-size: 0.82rem;
+}
+.move-button {
+  min-width: 2.5rem;
+  padding-inline: 0.55rem;
+  font-size: 1.05rem;
+  line-height: 1;
 }
 .dialog-backdrop {
   position: fixed;
@@ -471,10 +476,31 @@ td {
   padding-left: 1.5rem;
 }
 .tree-row {
+  display: grid;
+  grid-template-columns: minmax(12rem, 1fr) auto;
   min-width: 0;
   align-items: center;
   padding: 0.6rem;
   border-bottom: 1px solid var(--line);
+}
+.category-row-content {
+  min-width: 0;
+  display: grid;
+  gap: 0.2rem;
+}
+.category-name {
+  min-width: 0;
+  font-weight: 700;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+.category-counts {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.category-row-actions {
+  max-width: 22rem;
+  justify-content: flex-end;
 }
 .editor-stack {
   display: grid;
@@ -509,6 +535,48 @@ td {
 }
 .option-card legend,
 .variant-card legend {
+  padding-inline: 0.35rem;
+  font-weight: 700;
+}
+.option-type-field,
+.option-value-field,
+.variant-option-selections label {
+  display: grid;
+  gap: 0.3rem;
+  font-weight: 600;
+}
+.option-values-group {
+  min-width: 0;
+  display: grid;
+  gap: 0.7rem;
+  padding: 0.9rem;
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  background: #faf7fa;
+}
+.option-values-group h4,
+.option-values-help {
+  margin: 0;
+}
+.option-values-help {
+  margin-top: 0.25rem;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.option-value-field {
+  min-width: min(18rem, 100%);
+}
+.variant-option-selections {
+  grid-column: 1 / -1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.7rem;
+  padding: 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.variant-option-selections legend {
   padding-inline: 0.35rem;
   font-weight: 700;
 }
@@ -833,6 +901,20 @@ td {
   }
   .tree-row .action-list {
     width: 100%;
+  }
+  .tree-row {
+    grid-template-columns: 1fr;
+  }
+  .category-row-actions {
+    max-width: none;
+    justify-content: flex-start;
+  }
+  .move-button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .variant-option-selections {
+    grid-template-columns: 1fr;
   }
   .variant-card {
     grid-template-columns: 1fr;

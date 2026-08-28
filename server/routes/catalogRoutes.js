@@ -34,6 +34,16 @@ export function createCatalogRoutes({
   );
   const protectedJson = [requireTrustedOrigin, csrfProtection, requireJson];
   const jsonMutation = [...protectedJson, json({ limit: STANDARD_JSON_LIMIT })];
+  const adminDeleteMutation = [
+    ...protectedJson,
+    authorizeRoles(ADMIN_ROLES.ADMIN),
+    json({ limit: STANDARD_JSON_LIMIT }),
+  ];
+  const adminJsonMutation = [
+    ...protectedJson,
+    authorizeRoles(ADMIN_ROLES.ADMIN),
+    json({ limit: STANDARD_JSON_LIMIT }),
+  ];
   const largeJsonMutation = [
     ...protectedJson,
     json({ limit: LARGE_CATALOG_JSON_LIMIT }),
@@ -63,6 +73,26 @@ export function createCatalogRoutes({
     ...largeJsonMutation,
     products.configuration
   );
+  router.patch(
+    "/products/:id/variants/:variantId/sku",
+    ...adminJsonMutation,
+    products.updateVariantSku
+  );
+  router.post(
+    "/products/:id/sellable-mode",
+    ...adminJsonMutation,
+    products.convertSellableMode
+  );
+  router.delete(
+    "/products/:id/option-types/:optionTypeId/values/:optionValueId",
+    ...adminDeleteMutation,
+    products.deleteOptionValue
+  );
+  router.delete(
+    "/products/:id/option-types/:optionTypeId",
+    ...adminDeleteMutation,
+    products.deleteOptionType
+  );
   router.post(
     "/products/:id/variants",
     ...jsonMutation,
@@ -72,6 +102,16 @@ export function createCatalogRoutes({
     "/products/:id/variants/:variantId",
     ...jsonMutation,
     products.updateVariant
+  );
+  router.delete(
+    "/products/:id/variants/:variantId",
+    ...adminDeleteMutation,
+    products.deleteVariant
+  );
+  router.post(
+    "/products/:id/variants/remove-all",
+    ...adminJsonMutation,
+    products.removeAllVariants
   );
   for (const action of ["archive", "reactivate"]) {
     router.post(
@@ -89,6 +129,11 @@ export function createCatalogRoutes({
     products.completeLook
   );
   router.get("/products/:id/similar", products.similar);
+  router.delete(
+    "/products/:id",
+    ...adminDeleteMutation,
+    products.deleteProduct
+  );
   router.post(
     "/products/:id/images",
     requireTrustedOrigin,
@@ -119,7 +164,7 @@ export function createCatalogRoutes({
     products.restoreImage
   );
   router.get("/images/:imageId/:rendition", products.readImage);
-  for (const action of ["activate", "archive", "restore"]) {
+  for (const action of ["activate", "archive", "restore", "draft"]) {
     router.post(
       `/products/:id/${action}`,
       ...jsonMutation,

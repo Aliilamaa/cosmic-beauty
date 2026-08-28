@@ -27,7 +27,15 @@ function moveItem(items, index, direction) {
   return next.map((item, displayOrder) => ({ ...item, displayOrder }));
 }
 
-export default function ProductOptionsEditor({ optionTypes, setOptionTypes }) {
+export default function ProductOptionsEditor({
+  optionTypes,
+  setOptionTypes,
+  canDelete = false,
+  onRequestDeleteType,
+  onRequestDeleteValue,
+  readOnly = false,
+  issues = [],
+}) {
   const activeTypeCount = optionTypes.filter(
     (type) => type.isActive !== false
   ).length;
@@ -53,11 +61,11 @@ export default function ProductOptionsEditor({ optionTypes, setOptionTypes }) {
     <section>
       <div className="section-heading">
         <h3>
-          Customer-visible options <small>({activeTypeCount}/5 active)</small>
+          Options <small>({activeTypeCount}/5 active)</small>
         </h3>
         <button
           className="secondary"
-          disabled={activeTypeCount >= 5}
+          disabled={readOnly || activeTypeCount >= 5}
           onClick={() =>
             setOptionTypes([
               ...optionTypes,
@@ -65,13 +73,11 @@ export default function ProductOptionsEditor({ optionTypes, setOptionTypes }) {
             ])
           }
         >
-          Add option type
+          Add Option
         </button>
       </div>
       {activeTypeCount === 0 ? (
-        <p>
-          No visible options. Exactly one active Default variant is required.
-        </p>
+        <p>No active customer-visible options.</p>
       ) : null}
       {optionTypes.map((type, typeIndex) => {
         const activeValueCount = type.values.filter(
@@ -82,8 +88,17 @@ export default function ProductOptionsEditor({ optionTypes, setOptionTypes }) {
           typeHelpId = `option-type-help-${type.id}`,
           valuesHeadingId = `option-values-heading-${type.id}`,
           valuesHelpId = `option-values-help-${type.id}`;
+        const typeIssue = issues.find(
+          (issue) =>
+            issue.entity === "option" &&
+            issue.entityId === type.id &&
+            issue.field === "name"
+        );
         return (
-          <fieldset className="option-card" key={type.id}>
+          <fieldset
+            className={`option-card${typeIssue ? " invalid-card" : ""}`}
+            key={type.id}
+          >
             <legend>
               {typeLabel} {type.isActive !== false ? "" : "(Archived)"}
             </legend>
@@ -94,32 +109,50 @@ export default function ProductOptionsEditor({ optionTypes, setOptionTypes }) {
               </small>
               <input
                 id={typeInputId}
-                aria-describedby={typeHelpId}
+                aria-describedby={`${typeHelpId}${typeIssue ? ` option-${type.id}-error` : ""}`}
                 maxLength="160"
                 value={type.name}
                 placeholder="Weight…"
+                disabled={readOnly}
+                aria-invalid={Boolean(typeIssue)}
+                data-error-key={`option:${type.id}:name`}
                 onChange={(event) =>
                   updateType(typeIndex, { name: event.target.value })
                 }
               />
+              {typeIssue ? (
+                <small id={`option-${type.id}-error`} className="field-error">
+                  {typeIssue.message}
+                </small>
+              ) : null}
             </div>
             <div className="action-list">
               <button
                 className="secondary move-button"
                 aria-label={`Move ${typeLabel} up`}
                 title="Move up"
-                disabled={typeIndex === 0}
+                disabled={readOnly || typeIndex === 0}
                 onClick={() =>
                   setOptionTypes(moveItem(optionTypes, typeIndex, -1))
                 }
               >
                 <span aria-hidden="true">↑</span>
               </button>
+              {canDelete &&
+              ((!type.createdAt && !readOnly) || Boolean(type.archivedAt)) ? (
+                <button
+                  type="button"
+                  className="danger"
+                  onClick={() => onRequestDeleteType(type, typeIndex)}
+                >
+                  {type.createdAt ? "Delete option" : "Remove option"}
+                </button>
+              ) : null}
               <button
                 className="secondary move-button"
                 aria-label={`Move ${typeLabel} down`}
                 title="Move down"
-                disabled={typeIndex === optionTypes.length - 1}
+                disabled={readOnly || typeIndex === optionTypes.length - 1}
                 onClick={() =>
                   setOptionTypes(moveItem(optionTypes, typeIndex, 1))
                 }
@@ -128,7 +161,9 @@ export default function ProductOptionsEditor({ optionTypes, setOptionTypes }) {
               </button>
               <button
                 className="secondary"
-                disabled={type.isActive === false && activeTypeCount >= 5}
+                disabled={
+                  readOnly || (type.isActive === false && activeTypeCount >= 5)
+                }
                 onClick={() =>
                   updateType(
                     typeIndex,
@@ -166,7 +201,11 @@ export default function ProductOptionsEditor({ optionTypes, setOptionTypes }) {
                 </div>
                 <button
                   className="secondary"
-                  disabled={type.isActive === false || activeValueCount >= 100}
+                  disabled={
+                    readOnly ||
+                    type.isActive === false ||
+                    activeValueCount >= 100
+                  }
                   onClick={() =>
                     updateType(typeIndex, {
                       values: [
@@ -184,23 +223,41 @@ export default function ProductOptionsEditor({ optionTypes, setOptionTypes }) {
               </div>
               {type.values.map((value, valueIndex) => {
                 const valueLabel = value.value || `value ${valueIndex + 1}`,
-                  adjustmentHelpId = `adjustment-help-${value.id}`;
+                  adjustmentHelpId = `adjustment-help-${value.id}`,
+                  valueIssue = issues.find(
+                    (issue) =>
+                      issue.entity === "optionValue" &&
+                      issue.entityId === value.id &&
+                      issue.field === "value"
+                  );
                 return (
                   <div className="repeat-row option-value-row" key={value.id}>
                     <label className="option-value-field">
-                      Value {valueIndex + 1}
+                      {(type.name || "").trim()
+                        ? `${type.name.trim()} value`
+                        : "Option value"}
                       <input
                         aria-label={`${typeLabel} value ${valueIndex + 1}`}
-                        aria-describedby={valuesHelpId}
+                        aria-describedby={`${valuesHelpId}${valueIssue ? ` option-value-${value.id}-error` : ""}`}
                         maxLength="160"
                         value={value.value}
-                        disabled={type.isActive === false}
+                        disabled={readOnly || type.isActive === false}
+                        aria-invalid={Boolean(valueIssue)}
+                        data-error-key={`optionValue:${value.id}:value`}
                         onChange={(event) =>
                           updateValue(typeIndex, valueIndex, {
                             value: event.target.value,
                           })
                         }
                       />
+                      {valueIssue ? (
+                        <small
+                          id={`option-value-${value.id}-error`}
+                          className="field-error"
+                        >
+                          {valueIssue.message}
+                        </small>
+                      ) : null}
                     </label>
                     <label className="option-adjustment-field">
                       Price adjustment (optional)
@@ -211,7 +268,7 @@ export default function ProductOptionsEditor({ optionTypes, setOptionTypes }) {
                         optional
                         allowZero
                         value={value.priceAdjustmentCents ?? 0}
-                        disabled={type.isActive === false}
+                        disabled={readOnly || type.isActive === false}
                         onChange={(priceAdjustmentCents) =>
                           updateValue(typeIndex, valueIndex, {
                             priceAdjustmentCents:
@@ -234,7 +291,7 @@ export default function ProductOptionsEditor({ optionTypes, setOptionTypes }) {
                         className="secondary move-button"
                         aria-label={`Move ${valueLabel} up within ${typeLabel}`}
                         title="Move up"
-                        disabled={valueIndex === 0}
+                        disabled={readOnly || valueIndex === 0}
                         onClick={() =>
                           updateType(typeIndex, {
                             values: moveItem(type.values, valueIndex, -1),
@@ -243,11 +300,31 @@ export default function ProductOptionsEditor({ optionTypes, setOptionTypes }) {
                       >
                         <span aria-hidden="true">↑</span>
                       </button>
+                      {canDelete &&
+                      ((!value.createdAt && !readOnly) ||
+                        Boolean(value.archivedAt)) ? (
+                        <button
+                          type="button"
+                          className="danger"
+                          onClick={() =>
+                            onRequestDeleteValue(
+                              type,
+                              value,
+                              typeIndex,
+                              valueIndex
+                            )
+                          }
+                        >
+                          {value.createdAt ? "Delete value" : "Remove value"}
+                        </button>
+                      ) : null}
                       <button
                         className="secondary move-button"
                         aria-label={`Move ${valueLabel} down within ${typeLabel}`}
                         title="Move down"
-                        disabled={valueIndex === type.values.length - 1}
+                        disabled={
+                          readOnly || valueIndex === type.values.length - 1
+                        }
                         onClick={() =>
                           updateType(typeIndex, {
                             values: moveItem(type.values, valueIndex, 1),
@@ -259,6 +336,7 @@ export default function ProductOptionsEditor({ optionTypes, setOptionTypes }) {
                       <button
                         className="secondary"
                         disabled={
+                          readOnly ||
                           type.isActive === false ||
                           (value.isActive === false && activeValueCount >= 100)
                         }

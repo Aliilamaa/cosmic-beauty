@@ -112,7 +112,7 @@ describe("Inventory list", () => {
     await renderLoadedInventory([]);
     expect(screen.getByLabelText("Search")).toHaveAttribute(
       "placeholder",
-      "Product name, SKU, or variant description"
+      "Product name, SKU, or variation description"
     );
 
     await user.type(screen.getByLabelText("Search"), "missing");
@@ -718,7 +718,7 @@ describe("Inventory experience and accessibility", () => {
     await act(async () => request.resolve(pageResponse([item()])));
     await waitFor(() =>
       expect(status).toHaveTextContent(
-        "Inventory results loaded. 1 variant on page 1."
+        "Inventory results loaded. 1 sellable item on page 1."
       )
     );
     expect(results).toHaveAttribute("aria-busy", "false");

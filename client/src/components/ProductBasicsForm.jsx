@@ -1,6 +1,5 @@
 import FormField from "./FormField.jsx";
 import CurrencyInput from "./CurrencyInput.jsx";
-import { slugify } from "../utils/catalogForm.js";
 export default function ProductBasicsForm({
   form,
   setForm,
@@ -8,6 +7,9 @@ export default function ProductBasicsForm({
   brands,
   onSubmit,
   submitLabel = "Save basics",
+  showProductInventory = true,
+  submitting = false,
+  issues = [],
 }) {
   const categoryNames = new Map(
     categories.map((category) => [category.id, category.name])
@@ -18,21 +20,35 @@ export default function ProductBasicsForm({
       onChange: (e) => setForm({ ...form, [key]: e.target.value }),
     };
   }
+  const issue = (key) =>
+    issues.find((item) => item.entity === "product" && item.field === key) ??
+    null;
+  const inputErrorProps = (key) => {
+    const current = issue(key);
+    return {
+      "aria-invalid": Boolean(current),
+      "aria-describedby": current ? `product-${key}-error` : undefined,
+      "data-error-key": `product::${key}`,
+    };
+  };
   return (
-    <form className="panel stack-form" onSubmit={onSubmit}>
+    <form
+      id="product-basics-form"
+      className="panel stack-form"
+      onSubmit={onSubmit}
+    >
       <h2>Product basics</h2>
-      <FormField label="Name">
+      <FormField
+        label="Name"
+        error={issue("name")?.message}
+        errorId="product-name-error"
+      >
         <input
           required
           maxLength="160"
           {...field("name")}
-          onBlur={() =>
-            !form.slug && setForm({ ...form, slug: slugify(form.name) })
-          }
+          {...inputErrorProps("name")}
         />
-      </FormField>
-      <FormField label="Public slug">
-        <input required maxLength="200" {...field("slug")} />
       </FormField>
       <div className="form-columns">
         <FormField label="Brand">
@@ -72,9 +88,62 @@ export default function ProductBasicsForm({
         />
         <small id="base-price-help" className="block-muted">
           A skeletal Draft may leave this blank. A positive base price is
-          required before variants can be saved or the product activated.
+          required before a sellable item can be saved or the product activated.
         </small>
       </FormField>
+      {showProductInventory ? (
+        <div className="form-columns">
+          <FormField
+            label="Product SKU"
+            error={issue("simpleSku")?.message}
+            errorId="product-simpleSku-error"
+          >
+            <input
+              maxLength="64"
+              {...field("simpleSku")}
+              {...inputErrorProps("simpleSku")}
+            />
+          </FormField>
+          <FormField
+            label="Sale price (USD, optional)"
+            error={issue("simpleSalePriceCents")?.message}
+            errorId="product-simpleSalePriceCents-error"
+          >
+            <CurrencyInput
+              label="Sale price (USD, optional)"
+              optional
+              value={form.simpleSalePriceCents}
+              invalid={Boolean(issue("simpleSalePriceCents"))}
+              describedBy={
+                issue("simpleSalePriceCents")
+                  ? "product-simpleSalePriceCents-error"
+                  : undefined
+              }
+              errorKey="product::simpleSalePriceCents"
+              onChange={(simpleSalePriceCents) =>
+                setForm({ ...form, simpleSalePriceCents })
+              }
+            />
+          </FormField>
+          <FormField label="Low-stock threshold (optional)">
+            <input
+              type="number"
+              min="0"
+              step="1"
+              value={form.simpleLowStockThreshold ?? ""}
+              onChange={(event) =>
+                setForm({
+                  ...form,
+                  simpleLowStockThreshold:
+                    event.target.value === ""
+                      ? null
+                      : Number(event.target.value),
+                })
+              }
+            />
+          </FormField>
+        </div>
+      ) : null}
       <FormField label="Description">
         <textarea maxLength="10000" rows="5" {...field("description")} />
       </FormField>
@@ -95,7 +164,9 @@ export default function ProductBasicsForm({
         />{" "}
         Featured product
       </label>
-      <button>{submitLabel}</button>
+      <button disabled={submitting}>
+        {submitting ? "Saving…" : submitLabel}
+      </button>
     </form>
   );
 }

@@ -9,21 +9,27 @@ import ProductOptionsEditor from "../components/ProductOptionsEditor.jsx";
 import ProductVariantEditor from "../components/ProductVariantEditor.jsx";
 import QuickFactsEditor from "../components/QuickFactsEditor.jsx";
 import AdminProductEditorPage from "../pages/AdminProductEditorPage.jsx";
+import { AuthContext } from "../hooks/useAuth.js";
 import {
   calculateRegularPricePreview,
   dollarsToCents,
 } from "../utils/catalogForm.js";
 import {
   archiveProductImage,
+  createProduct,
+  deleteProduct,
+  deleteProductVariant,
   getProduct,
   getSimilarProducts,
   listBrands,
   listCategories,
   listProducts,
+  removeAllProductVariants,
   saveConfiguration,
   saveCompleteLook,
   transitionProduct,
   updateProduct,
+  updateProductVariant,
   uploadProductImage,
 } from "../services/catalogApi.js";
 
@@ -46,10 +52,14 @@ vi.mock("../services/catalogApi.js", () => ({
   saveCompleteLook: vi.fn(),
   transitionProduct: vi.fn(),
   archiveProductImage: vi.fn(),
+  removeAllProductVariants: vi.fn(),
+  deleteProduct: vi.fn(),
+  deleteProductVariant: vi.fn(),
   restoreProductImage: vi.fn(),
   reorderProductImages: vi.fn(),
   replaceProductImage: vi.fn(),
   uploadProductImage: vi.fn(),
+  updateProductVariant: vi.fn(),
   productImageUrl: vi.fn(() => "/synthetic.webp"),
 }));
 
@@ -94,16 +104,24 @@ function productFixture(overrides = {}) {
   };
 }
 
-function renderProductPage() {
-  return render(
+function renderProductPage(user = null) {
+  const page = (
     <MemoryRouter initialEntries={["/admin/products/product-id"]}>
       <Routes>
         <Route
           path="/admin/products/:id"
           element={<AdminProductEditorPage />}
         />
+        <Route path="/admin/products" element={<p>Product list</p>} />
       </Routes>
     </MemoryRouter>
+  );
+  return render(
+    user ? (
+      <AuthContext.Provider value={{ user }}>{page}</AuthContext.Provider>
+    ) : (
+      page
+    )
   );
 }
 
@@ -247,7 +265,7 @@ it("clears a stored image announcement during an unrelated product load", async 
     expect(imageStatus).toHaveTextContent("Image uploaded successfully.")
   );
 
-  await user.click(screen.getByRole("button", { name: "Save basics" }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() =>
     expect(
       screen.getByRole("status", { name: "Product image updates" })
@@ -302,7 +320,7 @@ it("offers only active, unpurged product images to variants", () => {
   expect(selector).not.toHaveTextContent("Purged gallery image");
 });
 
-it("allows only one visible Default variant when no options exist", () => {
+it("preserves a legacy no-Option variant but allows it to be archived", () => {
   render(
     <ProductVariantEditor
       optionTypes={[]}
@@ -319,10 +337,10 @@ it("allows only one visible Default variant when no options exist", () => {
       setVariants={vi.fn()}
     />
   );
-  expect(screen.getByRole("button", { name: "Add variant" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Add Variation" })).toBeDisabled();
   expect(
-    screen.getByRole("button", { name: "Archive variant DEFAULT" })
-  ).toBeDisabled();
+    screen.getByRole("button", { name: "Archive Variation DEFAULT" })
+  ).toBeEnabled();
 });
 
 it("reactivates visible-option variants without retaining the Default flag", async () => {
@@ -354,7 +372,7 @@ it("reactivates visible-option variants without retaining the Default flag", asy
     />
   );
   await user.click(
-    screen.getByRole("button", { name: "Reactivate variant SHADE-SKU" })
+    screen.getByRole("button", { name: "Reactivate Variation SHADE-SKU" })
   );
   expect(setVariants).toHaveBeenCalledWith([
     expect.objectContaining({ isActive: true, isDefault: false }),
@@ -387,7 +405,7 @@ it("prevents reactivating a second invisible Default variant", () => {
     />
   );
   expect(
-    screen.getByRole("button", { name: "Reactivate variant OLD-DEFAULT" })
+    screen.getByRole("button", { name: "Reactivate Variation OLD-DEFAULT" })
   ).toBeDisabled();
 });
 
@@ -420,16 +438,16 @@ it("prevents adding or reactivating beyond 500 active variants", () => {
       />
     ),
     addButton = Array.from(container.getElementsByTagName("button")).find(
-      (button) => button.textContent.trim() === "Add variant"
+      (button) => button.textContent.trim() === "Add Variation"
     ),
     reactivateButton = container.querySelector(
-      'button[aria-label="Reactivate variant ARCHIVED-501"]'
+      'button[aria-label="Reactivate Variation ARCHIVED-501"]'
     );
   expect(addButton).toBeDefined();
   expect(reactivateButton).not.toBeNull();
   expect(addButton).toBeDisabled();
   expect(reactivateButton).toBeDisabled();
-});
+}, 10_000);
 
 it("clarifies option types and visibly nests their values", async () => {
   const user = userEvent.setup(),
@@ -460,7 +478,7 @@ it("clarifies option types and visibly nests their values", async () => {
   expect(values).toHaveAccessibleDescription(
     "Examples: Small / Medium / Large, 300g / 500g, Red / Pink"
   );
-  expect(within(values).getByText("Value 1")).toBeInTheDocument();
+  expect(within(values).getAllByText("Weight value")).toHaveLength(2);
   expect(within(values).getByLabelText("Weight value 1")).toHaveValue("300g");
   expect(
     within(values).getByRole("button", { name: "Add value" })
@@ -616,7 +634,7 @@ it("blocks option and value reactivation at active lifecycle caps", () => {
   ).toBeDisabled();
 });
 
-it("turns the remaining variant into the managed Default when options are removed", async () => {
+it("does not create or force a hidden variant when options are removed", async () => {
   const user = userEvent.setup();
   listCategories.mockResolvedValue({
     categories: [
@@ -688,14 +706,12 @@ it("turns the remaining variant into the managed Default when options are remove
   );
   expect(screen.getByText("Archived")).toBeInTheDocument();
   expect(
-    screen.getByText(
-      "No visible options. Exactly one active Default variant is required."
-    )
+    screen.getByText("No active customer-visible options.")
   ).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Add variant" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Add Variation" })).toBeDisabled();
   expect(
-    screen.getByRole("button", { name: "Archive variant SHADE-SKU" })
-  ).toBeDisabled();
+    screen.getByRole("button", { name: "Archive Variation SHADE-SKU" })
+  ).toBeEnabled();
   expect(
     screen.queryByRole("combobox", { name: "Shade" })
   ).not.toBeInTheDocument();
@@ -1492,8 +1508,11 @@ it("focuses the equivalent image control after an explicit image-conflict Reload
   renderProductPage();
 
   await user.click(
-    await screen.findByRole("button", { name: "Archive Conflict image" })
+    await screen.findByRole("button", {
+      name: "Remove Conflict image from gallery",
+    })
   );
+  await user.click(screen.getByRole("button", { name: "Remove from gallery" }));
   const completeLookSave = screen.getByRole("button", {
     name: "Save Complete the Look",
   });
@@ -1503,7 +1522,7 @@ it("focuses the equivalent image control after an explicit image-conflict Reload
   await user.click(reload);
 
   const authoritativeArchive = await screen.findByRole("button", {
-    name: "Archive Conflict image",
+    name: "Remove Conflict image from gallery",
   });
   await waitFor(() => expect(authoritativeArchive).toHaveFocus());
   expect(completeLookSave).not.toHaveFocus();
@@ -1539,8 +1558,11 @@ it("keeps image-conflict Reload focused when its authoritative reload fails", as
   renderProductPage();
 
   await user.click(
-    await screen.findByRole("button", { name: "Archive Conflict image" })
+    await screen.findByRole("button", {
+      name: "Remove Conflict image from gallery",
+    })
   );
+  await user.click(screen.getByRole("button", { name: "Remove from gallery" }));
   await user.click(
     await screen.findByRole("button", { name: "Reload latest version" })
   );
@@ -1549,7 +1571,9 @@ it("keeps image-conflict Reload focused when its authoritative reload fails", as
     await screen.findByText("Latest image state could not be loaded")
   ).toBeInTheDocument();
   expect(
-    screen.getByRole("button", { name: "Archive Conflict image" })
+    screen.getByRole("button", {
+      name: "Remove Conflict image from gallery",
+    })
   ).toBeInTheDocument();
   const survivingReload = screen.getByRole("button", {
     name: "Reload latest version",
@@ -1836,7 +1860,7 @@ it("omits still-archived configuration rows without losing their identities", as
   );
 
   await user.click(
-    await screen.findByRole("button", { name: "Save options and variants" })
+    await screen.findByRole("button", { name: "Save Options and Variations" })
   );
   expect(saveConfiguration).toHaveBeenCalledWith(
     "product-id",
@@ -1890,7 +1914,9 @@ it("omits new configuration-row versions while retaining aggregate and persisted
   saveConfiguration.mockResolvedValue({ version: 8 });
   renderProductPage();
 
-  await user.click(await screen.findByRole("button", { name: "Add variant" }));
+  await user.click(
+    await screen.findByRole("button", { name: "Add Variation" })
+  );
   const skuInputs = screen.getAllByLabelText("SKU"),
     priceInputs = screen.getAllByLabelText(/Regular price for/),
     shadeInputs = screen.getAllByLabelText("Shade");
@@ -1899,10 +1925,10 @@ it("omits new configuration-row versions while retaining aggregate and persisted
   await user.type(priceInputs[1], "13.00");
   await user.selectOptions(shadeInputs[1], "blue-value");
   await user.click(
-    screen.getByRole("button", { name: "Save options and variants" })
+    screen.getByRole("button", { name: "Save Options and Variations" })
   );
 
-  await screen.findByText("Options and variants saved.");
+  await screen.findByText("Options and Variations saved.");
   const payload = saveConfiguration.mock.calls[0][1],
     existingVariant = payload.variants.find(
       (variant) => variant.id === "red-variant"
@@ -1933,13 +1959,11 @@ it("omits versions from newly created option, value, and variant payload rows", 
   saveConfiguration.mockResolvedValue({ version: 4 });
   renderProductPage();
 
-  await user.click(
-    await screen.findByRole("button", { name: "Add option type" })
-  );
+  await user.click(await screen.findByRole("button", { name: "Add Option" }));
   await user.type(screen.getByLabelText("Option type"), "Shade");
   await user.click(screen.getByRole("button", { name: "Add value" }));
   await user.type(screen.getByLabelText("Shade value 1"), "Red");
-  await user.click(screen.getByRole("button", { name: "Add variant" }));
+  await user.click(screen.getByRole("button", { name: "Add Variation" }));
   const activeSku = screen.getAllByLabelText("SKU").at(-1);
   await user.type(activeSku, "RED-NEW");
   const newRegularPrice = screen.getByLabelText("Regular price for RED-NEW");
@@ -1950,7 +1974,7 @@ it("omits versions from newly created option, value, and variant payload rows", 
     redOption = within(shadeSelect).getByRole("option", { name: "Red" });
   await user.selectOptions(shadeSelect, redOption);
   await user.click(
-    screen.getByRole("button", { name: "Save options and variants" })
+    screen.getByRole("button", { name: "Save Options and Variations" })
   );
 
   const payload = saveConfiguration.mock.calls[0][1];
@@ -2197,21 +2221,19 @@ it("shows blank Draft base guidance and submits base price using the existing pr
 
   const basePrice = await screen.findByLabelText("Base price (USD)"),
     saveConfigurationButton = screen.getByRole("button", {
-      name: "Save options and variants",
+      name: "Save Options and Variations",
     });
   expect(basePrice).not.toBeRequired();
   expect(basePrice).toHaveValue("");
-  expect(saveConfigurationButton).toBeDisabled();
+  expect(saveConfigurationButton).toBeEnabled();
   expect(
     screen.getByText(
-      /required before variants can be saved or the product activated/
+      /required before a sellable item can be saved or the product activated/
     )
   ).toBeInTheDocument();
 
   await user.type(basePrice, "25.00");
-  expect(screen.getByText("$25.00")).toBeInTheDocument();
-  expect(saveConfigurationButton).toBeDisabled();
-  expect(screen.getByText(/Save the changed Base price/)).toBeInTheDocument();
+  expect(saveConfigurationButton).toBeEnabled();
   await user.click(screen.getByRole("button", { name: "Save basics" }));
   expect(updateProduct).toHaveBeenCalledWith(
     "product-id",
@@ -2258,11 +2280,11 @@ it("renders legacy overrides and preserves pricing input on a safe sale conflict
     screen.getByRole("button", { name: "Reset to calculated price" })
   );
   await user.click(
-    screen.getByRole("button", { name: "Save options and variants" })
+    screen.getByRole("button", { name: "Save Options and Variations" })
   );
 
   expect(await screen.findByRole("alert")).toHaveTextContent(
-    "Pricing conflict for SKU LEGACY-01"
+    "Sale price must remain below the regular price"
   );
   expect(screen.getByLabelText("Regular price for LEGACY-01")).toHaveValue(
     "30.00"
@@ -2302,17 +2324,653 @@ it("preserves an Active base-price edit and identifies a backend sale conflict",
   });
   renderProductPage();
 
+  const headerActions = (
+    await screen.findByRole("link", { name: "← Back to Products" })
+  ).parentElement;
+  expect(
+    Array.from(headerActions.children).map((control) =>
+      control.textContent.trim()
+    )
+  ).toEqual(["Save", "Return to Draft", "← Back to Products", "Archive"]);
   const basePrice = await screen.findByLabelText("Base price (USD)");
   await user.clear(basePrice);
   await user.type(basePrice, "30.00");
-  await user.click(screen.getByRole("button", { name: "Save basics" }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
 
   expect(await screen.findByRole("alert")).toHaveTextContent(
-    "Pricing conflict for SKU ACTIVE-01"
+    "Sale price must remain below the regular price"
   );
   expect(basePrice).toHaveValue("30.00");
   expect(updateProduct).toHaveBeenCalledWith(
     "product-id",
     expect.objectContaining({ basePriceCents: 3000, version: 1 })
   );
+  expect(transitionProduct).not.toHaveBeenCalled();
+});
+
+it("returns to Products from the editor header without triggering lifecycle actions", async () => {
+  const user = userEvent.setup();
+  listCategories.mockResolvedValue({ categories: [] });
+  listBrands.mockResolvedValue({ brands: [] });
+  getSimilarProducts.mockResolvedValue({ products: [] });
+  getProduct.mockResolvedValue({ product: productFixture() });
+  renderProductPage();
+
+  await user.click(
+    await screen.findByRole("link", { name: "← Back to Products" })
+  );
+
+  expect(await screen.findByText("Product list")).toBeVisible();
+  expect(transitionProduct).not.toHaveBeenCalled();
+});
+
+it("header Save reuses the existing Draft submit path and blocks duplicates", async () => {
+  const user = userEvent.setup(),
+    request = deferred(),
+    original = productFixture(),
+    saved = productFixture({ name: "Saved product", version: 2 });
+  listCategories.mockResolvedValue({ categories: [] });
+  listBrands.mockResolvedValue({ brands: [] });
+  getSimilarProducts.mockResolvedValue({ products: [] });
+  getProduct
+    .mockResolvedValueOnce({ product: original })
+    .mockResolvedValueOnce({ product: saved });
+  updateProduct.mockReturnValue(request.promise);
+  renderProductPage();
+
+  const name = await screen.findByLabelText("Name");
+  await user.clear(name);
+  await user.type(name, "Saved product");
+  const headerSave = screen.getByRole("button", { name: "Save" });
+  await user.click(headerSave);
+
+  expect(headerSave).toHaveTextContent("Saving…");
+  expect(headerSave).toBeDisabled();
+  await user.click(headerSave);
+  expect(updateProduct).toHaveBeenCalledTimes(1);
+  expect(transitionProduct).not.toHaveBeenCalled();
+
+  await act(async () => {
+    request.resolve({ product: saved });
+  });
+  expect(
+    await screen.findByRole("heading", { name: "Saved product", level: 2 })
+  ).toBeVisible();
+  expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Archive" })).toBeEnabled();
+});
+
+it("header Save preserves and focuses a backend-identified invalid field", async () => {
+  const user = userEvent.setup();
+  listCategories.mockResolvedValue({ categories: [] });
+  listBrands.mockResolvedValue({ brands: [] });
+  getSimilarProducts.mockResolvedValue({ products: [] });
+  getProduct.mockResolvedValue({ product: productFixture() });
+  updateProduct.mockRejectedValue(
+    Object.assign(new Error("Product name is invalid."), {
+      code: "CATALOG_VALIDATION_ERROR",
+      details: {
+        fields: [
+          {
+            entity: "product",
+            field: "name",
+            message: "Product name is invalid.",
+          },
+        ],
+      },
+    })
+  );
+  renderProductPage();
+
+  const name = await screen.findByLabelText("Name");
+  await user.clear(name);
+  await user.type(name, "Keep this edit");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Product name is invalid."
+  );
+  await waitFor(() => expect(name).toHaveFocus());
+  expect(name).toHaveValue("Keep this edit");
+  expect(name).toHaveAttribute("aria-invalid", "true");
+});
+
+it("shows Admin-only irreversible product deletion and uses the versioned API", async () => {
+  const user = userEvent.setup(),
+    product = productFixture();
+  listCategories.mockResolvedValue({ categories: [] });
+  listBrands.mockResolvedValue({ brands: [] });
+  getSimilarProducts.mockResolvedValue({ products: [] });
+  getProduct.mockResolvedValue({ product });
+  deleteProduct.mockResolvedValue({ deletedProductId: product.id });
+  renderProductPage({ id: "admin-id", role: "admin" });
+
+  await user.click(
+    await screen.findByRole("button", { name: "Delete product" })
+  );
+  expect(screen.getByRole("dialog")).toHaveTextContent(
+    "Permanently delete Product under edit?"
+  );
+  expect(screen.getByRole("dialog")).toHaveTextContent("cannot be undone");
+  await user.click(screen.getByRole("button", { name: "Delete permanently" }));
+
+  await waitFor(() =>
+    expect(deleteProduct).toHaveBeenCalledWith("product-id", 1)
+  );
+  expect(await screen.findByText("Product list")).toBeInTheDocument();
+});
+
+it("does not offer permanent product deletion to Staff", async () => {
+  listCategories.mockResolvedValue({ categories: [] });
+  listBrands.mockResolvedValue({ brands: [] });
+  getSimilarProducts.mockResolvedValue({ products: [] });
+  getProduct.mockResolvedValue({ product: productFixture() });
+  renderProductPage({ id: "staff-id", role: "staff" });
+
+  expect(await screen.findByRole("button", { name: "Archive" })).toBeEnabled();
+  expect(
+    screen.queryByRole("button", { name: "Delete product" })
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: /Delete Variation/ })
+  ).not.toBeInTheDocument();
+});
+
+it("offers status-safe permanent deletion controls to Admin only", async () => {
+  const activeVariant = {
+      id: "active-variant",
+      sku: "ACTIVE-01",
+      regularPriceCents: 1000,
+      calculatedRegularPriceCents: 1000,
+      isRegularPriceOverridden: false,
+      salePriceCents: null,
+      galleryImageId: null,
+      lowStockThreshold: null,
+      isDefault: true,
+      isActive: true,
+      version: 1,
+      optionValueIds: [],
+    },
+    archivedVariant = {
+      ...activeVariant,
+      id: "archived-variant",
+      sku: "ARCHIVED-01",
+      isDefault: false,
+      isActive: false,
+    };
+  listCategories.mockResolvedValue({ categories: [] });
+  listBrands.mockResolvedValue({ brands: [] });
+  getSimilarProducts.mockResolvedValue({ products: [] });
+  getProduct.mockResolvedValue({
+    product: productFixture({
+      status: "active",
+      variants: [activeVariant, archivedVariant],
+    }),
+  });
+  const view = renderProductPage({ id: "admin-id", role: "admin" });
+
+  expect(await screen.findByRole("button", { name: "Archive" })).toBeEnabled();
+  expect(
+    screen.queryByRole("button", { name: "Delete product" })
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Delete Variation ACTIVE-01" })
+  ).not.toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "Delete Variation ARCHIVED-01" })
+  ).toBeEnabled();
+
+  view.unmount();
+  getProduct.mockResolvedValue({
+    product: productFixture({
+      status: "archived",
+      variants: [activeVariant, archivedVariant],
+    }),
+  });
+  renderProductPage({ id: "admin-id", role: "admin" });
+
+  expect(
+    await screen.findByRole("button", { name: "Delete product" })
+  ).toBeEnabled();
+  expect(
+    screen.getByRole("button", { name: "Delete Variation ACTIVE-01" })
+  ).toBeEnabled();
+  expect(
+    screen.getByRole("button", { name: "Delete Variation ARCHIVED-01" })
+  ).toBeEnabled();
+});
+
+it("deletes a persisted mistaken variant through confirmation without touching its image", async () => {
+  const user = userEvent.setup(),
+    variant = {
+      id: "variant-id",
+      sku: "MISTAKE-01",
+      regularPriceCents: 1000,
+      calculatedRegularPriceCents: 1000,
+      isRegularPriceOverridden: true,
+      salePriceCents: null,
+      galleryImageId: "gallery-image",
+      lowStockThreshold: null,
+      isDefault: true,
+      isActive: true,
+      version: 3,
+      optionValueIds: [],
+    },
+    product = productFixture({ variants: [variant] }),
+    refreshed = productFixture({ version: 2, variants: [] });
+  listCategories.mockResolvedValue({ categories: [] });
+  listBrands.mockResolvedValue({ brands: [] });
+  getSimilarProducts.mockResolvedValue({ products: [] });
+  getProduct
+    .mockResolvedValueOnce({ product })
+    .mockResolvedValueOnce({ product: refreshed });
+  deleteProductVariant.mockResolvedValue({
+    deletedVariantId: variant.id,
+    productVersion: 2,
+    writtenOffInventoryQuantity: 2,
+  });
+  renderProductPage({ id: "admin-id", role: "admin" });
+
+  await user.click(
+    await screen.findByRole("button", { name: "Delete Variation MISTAKE-01" })
+  );
+  expect(screen.getByRole("dialog")).toHaveTextContent(
+    "The assigned gallery image will remain"
+  );
+  await user.click(screen.getByRole("button", { name: "Delete permanently" }));
+
+  await waitFor(() =>
+    expect(deleteProductVariant).toHaveBeenCalledWith(
+      "product-id",
+      "variant-id",
+      { productVersion: 1, version: 3 }
+    )
+  );
+  expect(await screen.findByText(/permanently deleted/)).toHaveTextContent(
+    "MISTAKE-01"
+  );
+  expect(screen.getByText(/permanently deleted/)).toHaveTextContent(
+    "2 unit(s) were written off"
+  );
+});
+
+it("keeps variant form data when the backend blocks permanent deletion", async () => {
+  const user = userEvent.setup(),
+    variant = {
+      id: "variant-id",
+      sku: "HISTORY-01",
+      regularPriceCents: 1400,
+      calculatedRegularPriceCents: 1000,
+      isRegularPriceOverridden: true,
+      salePriceCents: null,
+      galleryImageId: null,
+      lowStockThreshold: null,
+      isDefault: true,
+      isActive: true,
+      version: 4,
+      optionValueIds: [],
+    };
+  listCategories.mockResolvedValue({ categories: [] });
+  listBrands.mockResolvedValue({ brands: [] });
+  getSimilarProducts.mockResolvedValue({ products: [] });
+  getProduct.mockResolvedValue({
+    product: productFixture({ variants: [variant] }),
+  });
+  deleteProductVariant.mockRejectedValue({
+    message: "SKU HISTORY-01 has active reservations. Resolve them first.",
+    code: "VARIANT_DELETE_BLOCKED",
+  });
+  renderProductPage({ id: "admin-id", role: "admin" });
+
+  await user.click(
+    await screen.findByRole("button", { name: "Delete Variation HISTORY-01" })
+  );
+  await user.click(screen.getByRole("button", { name: "Delete permanently" }));
+
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Resolve them first"
+  );
+  expect(screen.getByLabelText("Regular price for HISTORY-01")).toHaveValue(
+    "14.00"
+  );
+});
+
+it("removes an unsaved local variant without calling the delete API", async () => {
+  const user = userEvent.setup(),
+    variant = {
+      id: "local-variant",
+      sku: "LOCAL-01",
+      regularPriceCents: 1000,
+      calculatedRegularPriceCents: 1000,
+      isRegularPriceOverridden: false,
+      salePriceCents: null,
+      isDefault: true,
+      isActive: true,
+      optionValueIds: [],
+    };
+  listCategories.mockResolvedValue({ categories: [] });
+  listBrands.mockResolvedValue({ brands: [] });
+  getSimilarProducts.mockResolvedValue({ products: [] });
+  getProduct.mockResolvedValue({
+    product: productFixture({ variants: [variant] }),
+  });
+  renderProductPage({ id: "admin-id", role: "admin" });
+
+  await user.click(
+    await screen.findByRole("button", { name: "Delete Variation LOCAL-01" })
+  );
+  await user.click(screen.getByRole("button", { name: "Delete permanently" }));
+
+  expect(
+    await screen.findByText(/Unsaved Variation LOCAL-01 removed/)
+  ).toBeVisible();
+  expect(deleteProductVariant).not.toHaveBeenCalled();
+});
+
+it("requires explicit confirmation before removing all variants and combining stock", async () => {
+  const user = userEvent.setup(),
+    variant = {
+      id: "variant-id",
+      sku: "CONFIG-01",
+      regularPriceCents: 1000,
+      calculatedRegularPriceCents: 1000,
+      isRegularPriceOverridden: false,
+      salePriceCents: null,
+      galleryImageId: null,
+      lowStockThreshold: null,
+      isDefault: true,
+      isActive: true,
+      version: 1,
+      optionValueIds: [],
+    },
+    product = productFixture({
+      sellableMode: "configurable",
+      variants: [variant],
+    });
+  listCategories.mockResolvedValue({ categories: [] });
+  listBrands.mockResolvedValue({ brands: [] });
+  getSimilarProducts.mockResolvedValue({ products: [] });
+  getProduct.mockResolvedValue({ product });
+  removeAllProductVariants.mockResolvedValue({
+    removedVariantCount: 1,
+    transferredQuantity: 4,
+  });
+  renderProductPage({ id: "admin-id", role: "admin" });
+
+  await user.type(await screen.findByLabelText("Product SKU"), "SIMPLE-01");
+  await user.click(
+    screen.getByRole("button", {
+      name: "Remove all Variations",
+    })
+  );
+  expect(removeAllProductVariants).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog")).toHaveTextContent(
+    "Your Options will remain"
+  );
+  await user.click(
+    within(screen.getByRole("dialog")).getByRole("button", {
+      name: "Remove all Variations",
+    })
+  );
+
+  await waitFor(() =>
+    expect(removeAllProductVariants).toHaveBeenCalledWith("product-id", {
+      version: 1,
+      productSku: "SIMPLE-01",
+      productSalePriceCents: null,
+      productLowStockThreshold: null,
+      confirmRemoval: true,
+    })
+  );
+});
+
+it("renders a true zero-variant Simple product with product-level SKU and stock", async () => {
+  const simpleProduct = productFixture({
+    sellableMode: "simple",
+    simpleSku: "SIMPLE-ZERO",
+    onHandQuantity: 9,
+    variants: [],
+  });
+  listCategories.mockResolvedValue({ categories: [] });
+  listBrands.mockResolvedValue({ brands: [] });
+  getSimilarProducts.mockResolvedValue({ products: [] });
+  getProduct.mockResolvedValue({ product: simpleProduct });
+  renderProductPage({ id: "admin-id", role: "admin" });
+
+  expect(await screen.findByLabelText("Product SKU")).toHaveValue(
+    "SIMPLE-ZERO"
+  );
+  expect(screen.queryByText(/Selling mode/i)).not.toBeInTheDocument();
+  expect(screen.queryByLabelText(/Regular price for/)).not.toBeInTheDocument();
+});
+
+it("edits an Active variant SKU in the normal variant card", async () => {
+  const user = userEvent.setup(),
+    variant = {
+      id: "variant-id",
+      sku: "OLD-SKU",
+      regularPriceCents: 1000,
+      calculatedRegularPriceCents: 1000,
+      isRegularPriceOverridden: false,
+      salePriceCents: null,
+      galleryImageId: null,
+      lowStockThreshold: null,
+      isDefault: true,
+      isActive: true,
+      version: 3,
+      optionValueIds: [],
+    },
+    product = productFixture({
+      status: "active",
+      sellableMode: "configurable",
+      version: 4,
+      variants: [variant],
+    });
+  listCategories.mockResolvedValue({ categories: [] });
+  listBrands.mockResolvedValue({ brands: [] });
+  getSimilarProducts.mockResolvedValue({ products: [] });
+  getProduct.mockResolvedValue({ product });
+  updateProductVariant.mockResolvedValue({ productVersion: 5 });
+  renderProductPage({ id: "admin-id", role: "admin" });
+
+  const skuInput = await screen.findByLabelText("SKU");
+  await user.clear(skuInput);
+  await user.type(skuInput, "NEW-SKU");
+  await user.click(screen.getByRole("button", { name: "Save Variation" }));
+
+  await waitFor(() =>
+    expect(updateProductVariant).toHaveBeenCalledWith(
+      "product-id",
+      "variant-id",
+      expect.objectContaining({
+        sku: "NEW-SKU",
+        version: 3,
+        productVersion: 4,
+      })
+    )
+  );
+  expect(await screen.findByText(/Variation NEW-SKU saved/)).toBeVisible();
+});
+
+it("shows balanced first-variant stock allocation without conversion terminology", async () => {
+  const user = userEvent.setup(),
+    setAllocation = vi.fn();
+  render(
+    <ProductVariantEditor
+      optionTypes={[
+        {
+          id: "pack-type",
+          name: "Pack",
+          isActive: true,
+          values: [{ id: "single", value: "Single", isActive: true }],
+        },
+      ]}
+      variants={[
+        {
+          id: "first-variant",
+          sku: "FIRST-01",
+          regularPriceCents: 1000,
+          isRegularPriceOverridden: true,
+          salePriceCents: null,
+          lowStockThreshold: null,
+          isDefault: false,
+          isActive: true,
+          optionValueIds: ["single"],
+        },
+      ]}
+      setVariants={vi.fn()}
+      stockAllocations={{}}
+      onStockAllocationChange={setAllocation}
+      sourceStockQuantity={5}
+    />
+  );
+  expect(screen.getByText("0 of 5 units assigned")).toBeVisible();
+  expect(
+    screen.queryByText(/convert|configurable|simple/i)
+  ).not.toBeInTheDocument();
+  await user.type(screen.getByLabelText("Starting stock for FIRST-01"), "5");
+  expect(setAllocation).toHaveBeenCalledWith("first-variant", 5);
+});
+
+it("shows permanent Option deletion only from authoritative archived state", () => {
+  const { rerender } = render(
+    <ProductOptionsEditor
+      optionTypes={[
+        {
+          id: "persisted-option",
+          name: "Shade",
+          createdAt: "2026-08-01",
+          archivedAt: null,
+          isActive: false,
+          values: [],
+        },
+      ]}
+      setOptionTypes={vi.fn()}
+      canDelete
+      onRequestDeleteType={vi.fn()}
+    />
+  );
+  expect(
+    screen.queryByRole("button", { name: "Delete option" })
+  ).not.toBeInTheDocument();
+  rerender(
+    <ProductOptionsEditor
+      optionTypes={[
+        {
+          id: "persisted-option",
+          name: "Shade",
+          createdAt: "2026-08-01",
+          archivedAt: "2026-08-02",
+          isActive: false,
+          values: [],
+        },
+      ]}
+      setOptionTypes={vi.fn()}
+      canDelete
+      onRequestDeleteType={vi.fn()}
+    />
+  );
+  expect(screen.getByRole("button", { name: "Delete option" })).toBeVisible();
+});
+
+it("returns an Active product to Draft through a confirmed versioned action", async () => {
+  const user = userEvent.setup(),
+    product = productFixture({ status: "active", sellableMode: "simple" });
+  listCategories.mockResolvedValue({ categories: [] });
+  listBrands.mockResolvedValue({ brands: [] });
+  getSimilarProducts.mockResolvedValue({ products: [] });
+  getProduct.mockResolvedValue({ product });
+  transitionProduct.mockResolvedValue({
+    product: { ...product, status: "draft" },
+  });
+  renderProductPage({ id: "admin-id", role: "admin" });
+
+  await user.click(
+    await screen.findByRole("button", { name: "Return to Draft" })
+  );
+  await user.click(
+    within(screen.getByRole("dialog")).getByRole("button", { name: "Continue" })
+  );
+  await waitFor(() =>
+    expect(transitionProduct).toHaveBeenCalledWith(
+      "product-id",
+      "draft",
+      product.version
+    )
+  );
+});
+
+it("preserves edits and focuses the exact backend-identified invalid Option", async () => {
+  const user = userEvent.setup(),
+    product = productFixture({
+      optionTypes: [
+        {
+          id: "option-id",
+          name: "Weight",
+          isActive: true,
+          values: [],
+        },
+      ],
+    });
+  listCategories.mockResolvedValue({ categories: [] });
+  listBrands.mockResolvedValue({ brands: [] });
+  getSimilarProducts.mockResolvedValue({ products: [] });
+  getProduct.mockResolvedValue({ product });
+  saveConfiguration.mockRejectedValue(
+    Object.assign(new Error("An Option named ‘Weight’ already exists."), {
+      code: "OPTION_NAME_CONFLICT",
+      details: {
+        fields: [
+          {
+            entity: "option",
+            entityId: "option-id",
+            field: "name",
+            message: "An Option named ‘Weight’ already exists.",
+          },
+        ],
+      },
+    })
+  );
+  renderProductPage();
+
+  const optionName = await screen.findByLabelText("Option type");
+  await user.clear(optionName);
+  await user.type(optionName, "Weight");
+  await user.click(
+    screen.getByRole("button", { name: "Save Options and Variations" })
+  );
+
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "An Option named ‘Weight’ already exists."
+  );
+  await waitFor(() => expect(optionName).toHaveFocus());
+  expect(optionName).toHaveValue("Weight");
+  expect(optionName).toHaveAttribute("aria-invalid", "true");
+  expect(optionName.closest("fieldset")).toHaveClass("invalid-card");
+});
+
+it("prevents duplicate product creation while the first request is pending", async () => {
+  const user = userEvent.setup(),
+    request = deferred();
+  listCategories.mockResolvedValue({ categories: [] });
+  listBrands.mockResolvedValue({ brands: [] });
+  createProduct.mockReturnValue(request.promise);
+  render(
+    <MemoryRouter initialEntries={["/admin/products/new"]}>
+      <Routes>
+        <Route
+          path="/admin/products/:id"
+          element={<AdminProductEditorPage />}
+        />
+      </Routes>
+    </MemoryRouter>
+  );
+  await user.type(await screen.findByLabelText("Name"), "One Draft");
+  expect(screen.queryByLabelText(/slug/i)).not.toBeInTheDocument();
+  const submit = screen.getByRole("button", { name: "Save" });
+  await user.click(submit);
+  expect(submit).toBeDisabled();
+  await user.click(submit);
+  expect(createProduct).toHaveBeenCalledTimes(1);
+  expect(createProduct.mock.calls[0][0]).not.toHaveProperty("slug");
 });

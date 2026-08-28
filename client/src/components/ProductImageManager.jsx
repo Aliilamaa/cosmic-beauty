@@ -9,6 +9,7 @@ import {
 } from "react";
 
 import { isVersionConflict } from "../services/api.js";
+import ConfirmActionDialog from "./ConfirmActionDialog.jsx";
 import {
   archiveProductImage,
   productImageUrl,
@@ -56,6 +57,7 @@ const ProductImageManager = forwardRef(function ProductImageManager(
   const [productVersion, setProductVersion] = useState(product.version);
   const [pendingFiles, setPendingFiles] = useState([]);
   const [replacement, setReplacement] = useState(null);
+  const [pendingRemoval, setPendingRemoval] = useState(null);
   const [operation, setOperation] = useState(null);
   const [successMessage, setSuccessMessage] = useState(
     () => successAnnouncement?.message ?? ""
@@ -619,6 +621,10 @@ const ProductImageManager = forwardRef(function ProductImageManager(
           {MAX_IMAGES}.
         </p>
       </div>
+      <p className="block-muted">
+        Image uploads, edits, replacements, removals, and restores are saved
+        immediately; the Product basics button is not required.
+      </p>
 
       <p
         className="product-images-status"
@@ -740,14 +746,18 @@ const ProductImageManager = forwardRef(function ProductImageManager(
                   <div className="image-renditions">
                     <figure>
                       <img
-                        src={productImageUrl(image.id, "main")}
+                        src={productImageUrl(image.id, "main", image.version)}
                         alt={image.altText}
                       />
                       <figcaption>Main preview</figcaption>
                     </figure>
                     <figure aria-hidden="true">
                       <img
-                        src={productImageUrl(image.id, "thumbnail")}
+                        src={productImageUrl(
+                          image.id,
+                          "thumbnail",
+                          image.version
+                        )}
                         alt=""
                       />
                       <figcaption>Thumbnail</figcaption>
@@ -813,11 +823,11 @@ const ProductImageManager = forwardRef(function ProductImageManager(
                             setMappedRef(archiveButtonRefs, image.id, node)
                           }
                           type="button"
-                          aria-label={`Archive ${image.altText}`}
+                          aria-label={`Remove ${image.altText} from gallery`}
                           disabled={mutationBlocked}
-                          onClick={() => archiveImage(image, index)}
+                          onClick={() => setPendingRemoval({ image, index })}
                         >
-                          Archive
+                          Remove from gallery
                         </button>
                       </div>
                     ) : null}
@@ -949,6 +959,20 @@ const ProductImageManager = forwardRef(function ProductImageManager(
           </ul>
         ) : null}
       </section>
+      {pendingRemoval ? (
+        <ConfirmActionDialog
+          title={`Remove ${pendingRemoval.image.altText} from the gallery?`}
+          message="The image will disappear from the active gallery immediately. Its metadata and file are retained during the recovery window and can be restored where allowed."
+          confirmLabel="Remove from gallery"
+          danger
+          onConfirm={() => {
+            const pending = pendingRemoval;
+            setPendingRemoval(null);
+            void archiveImage(pending.image, pending.index);
+          }}
+          onCancel={() => setPendingRemoval(null)}
+        />
+      ) : null}
     </section>
   );
 });

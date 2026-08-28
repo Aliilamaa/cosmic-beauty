@@ -4,7 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App.jsx";
 import AdminProductsPage from "../pages/AdminProductsPage.jsx";
-import { listProducts } from "../services/catalogApi.js";
+import { listProducts, productImageUrl } from "../services/catalogApi.js";
 vi.mock("../services/authApi.js", () => ({
   restoreSession: vi.fn(async () => ({
     id: "u",
@@ -18,6 +18,7 @@ vi.mock("../services/catalogApi.js", () => ({
   listProducts: vi.fn(async () => ({ products: [] })),
   listCategories: vi.fn(async () => ({ categories: [] })),
   listBrands: vi.fn(async () => ({ brands: [] })),
+  productImageUrl: vi.fn(() => "/api/thumbnail.webp?v=4"),
 }));
 vi.mock("../services/inventoryApi.js", () => ({
   listInventory: vi.fn(async () => ({ inventory: [] })),
@@ -59,5 +60,67 @@ describe("catalog routes", () => {
         })
       )
     );
+  });
+
+  it("announces product deletion after returning to the product list", async () => {
+    render(
+      <MemoryRouter
+        initialEntries={[
+          {
+            pathname: "/admin/products",
+            state: { message: "Product Mistake was permanently deleted." },
+          },
+        ]}
+      >
+        <AdminProductsPage />
+      </MemoryRouter>
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Product Mistake was permanently deleted."
+    );
+  });
+
+  it("shows only a rendition thumbnail and product name, never the internal slug", async () => {
+    listProducts.mockResolvedValueOnce({
+      products: [
+        {
+          id: "product-id",
+          name: "Moon Cream",
+          slug: "internal-moon-cream",
+          status: "draft",
+          primaryImage: { id: "image-id", version: 4, altText: "Jar" },
+          imageCount: 1,
+          variantCount: 0,
+          availableQuantity: 0,
+        },
+        {
+          id: "no-image-product-id",
+          name: "Bare Serum",
+          slug: "bare-serum",
+          status: "draft",
+          primaryImage: null,
+          imageCount: 0,
+          variantCount: 0,
+          availableQuantity: 0,
+        },
+      ],
+    });
+    render(
+      <MemoryRouter>
+        <AdminProductsPage />
+      </MemoryRouter>
+    );
+
+    const thumbnail = await screen.findByRole("img", { name: "Jar" });
+    expect(thumbnail).toHaveAttribute("loading", "lazy");
+    expect(productImageUrl).toHaveBeenCalledWith("image-id", "thumbnail", 4);
+    expect(
+      screen.queryByRole("img", { name: "No primary image for Moon Cream" })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("img", { name: "No primary image for Bare Serum" })
+    ).toBeVisible();
+    expect(screen.queryByText("internal-moon-cream")).not.toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Name or SKU")).toBeVisible();
   });
 });

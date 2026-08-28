@@ -4,9 +4,11 @@ import {
   validateOptionType,
   validateProduct,
   validateQuickFacts,
+  validateSku,
   validateUuid,
   validateVariant,
   validateVersion,
+  slugify,
 } from "../utils/catalogValidation.js";
 import { calculateVariantRegularPriceCents } from "../utils/pricing.js";
 import { recordAudit } from "./auditService.js";
@@ -14,6 +16,7 @@ import { recordAudit } from "./auditService.js";
 const PRODUCT_STATUSES = new Set(["draft", "active", "archived"]);
 const STOCK_STATES = new Set(["in_stock", "low_stock", "sold_out"]);
 const MAX_ACTIVE_VARIANTS = 500;
+const MAX_INVENTORY_QUANTITY = 2147483647;
 
 function publicProduct(row) {
   const availableQuantity =
@@ -34,6 +37,14 @@ function publicProduct(row) {
     howToUse: row.how_to_use,
     warnings: row.warnings,
     basePriceCents: row.base_price_cents,
+    sellableMode: row.sellable_mode,
+    simpleSku: row.simple_sku,
+    simpleSalePriceCents: row.simple_sale_price_cents,
+    simpleLowStockThreshold: row.simple_low_stock_threshold,
+    simpleInventoryVersion:
+      row.simple_inventory_version === undefined
+        ? undefined
+        : row.simple_inventory_version,
     status: row.status,
     isFeatured: row.is_featured,
     firstPublishedAt: row.first_published_at,
@@ -44,6 +55,16 @@ function publicProduct(row) {
     updatedAt: row.updated_at,
     imageCount:
       row.image_count === undefined ? undefined : Number(row.image_count ?? 0),
+    primaryImage:
+      row.primary_image_id === undefined
+        ? undefined
+        : row.primary_image_id
+          ? {
+              id: row.primary_image_id,
+              version: row.primary_image_version,
+              altText: row.primary_image_alt_text,
+            }
+          : null,
     variantCount:
       row.variant_count === undefined
         ? undefined
@@ -125,7 +146,13 @@ function publicVariant(row, assignments = null, basePriceCents = null) {
   };
 }
 
-function translate(error) {
+function fieldError(status, message, code, field) {
+  const error = new AppError(status, message, code);
+  error.details = { fields: [field] };
+  return error;
+}
+
+function translate(error, context = {}) {
   if (error instanceof AppError) throw error;
   if (["40P01", "40001"].includes(error.code))
     throw new AppError(
@@ -133,12 +160,76 @@ function translate(error) {
       "Catalog data changed concurrently. Reload and try again.",
       "PRODUCT_CONCURRENCY_CONFLICT"
     );
-  if (error.code === "23505")
+  if (error.code === "23505") {
+    if (
+      ["catalog_skus_pkey", "product_variants_sku_key"].includes(
+        error.constraint
+      ) &&
+      context.sku
+    )
+      throw fieldError(
+        409,
+        `SKU ‘${context.sku}’ is already in use.`,
+        "SKU_CONFLICT",
+        {
+          field: context.entity === "product" ? "simpleSku" : "sku",
+          entity: context.entity ?? "variation",
+          entityId: context.entityId ?? null,
+          message: `SKU ‘${context.sku}’ is already in use.`,
+        }
+      );
+    if (
+      error.constraint === "product_option_types_active_name_unique" &&
+      context.optionName
+    )
+      throw fieldError(
+        409,
+        `An Option named ‘${context.optionName}’ already exists.`,
+        "OPTION_NAME_CONFLICT",
+        {
+          field: "name",
+          entity: "option",
+          entityId: context.optionTypeId ?? null,
+          message: `An Option named ‘${context.optionName}’ already exists.`,
+        }
+      );
+    if (
+      error.constraint === "product_option_values_active_value_unique" &&
+      context.optionValue
+    )
+      throw fieldError(
+        409,
+        `‘${context.optionValue}’ already exists under ${context.optionName || "this Option"}.`,
+        "OPTION_VALUE_CONFLICT",
+        {
+          field: "value",
+          entity: "optionValue",
+          entityId: context.optionValueId ?? null,
+          optionTypeId: context.optionTypeId ?? null,
+          message: `‘${context.optionValue}’ already exists under ${context.optionName || "this Option"}.`,
+        }
+      );
+    if (
+      error.constraint === "product_variants_active_combination_unique" &&
+      context.combination
+    )
+      throw fieldError(
+        409,
+        `A Variation with ${context.combination} already exists.`,
+        "VARIATION_COMBINATION_CONFLICT",
+        {
+          field: "optionValueIds",
+          entity: "variation",
+          entityId: context.entityId ?? null,
+          message: `A Variation with ${context.combination} already exists.`,
+        }
+      );
     throw new AppError(
       409,
-      "A product slug, SKU, option name, value, or variant combination is already in use",
+      "Catalog data conflicts with an existing record.",
       "PRODUCT_CONFLICT"
     );
+  }
   if (error.code === "23514")
     throw new AppError(
       409,
@@ -158,10 +249,63 @@ function validationError(message) {
   return new AppError(422, message, "CATALOG_VALIDATION_ERROR");
 }
 
+function variationFieldError(message, code, variant, field, extra = {}) {
+  return fieldError(422, message, code, {
+    field,
+    entity: "variation",
+    entityId: variant.id,
+    sku: variant.sku,
+    message,
+    ...extra,
+  });
+}
+
+function combinationDescription(variant, optionTypes, valuesById) {
+  return optionTypes
+    .filter((type) => type.isActive)
+    .flatMap((type) => {
+      const selected = variant.optionValueIds
+        .map((id) => valuesById.get(id))
+        .find((value) => value?.optionTypeId === type.id);
+      return selected ? [`${type.name} = ${selected.value}`] : [];
+    })
+    .join(" and ");
+}
+
+function assertCompleteVariationSelections(variant, optionTypes, valuesById) {
+  if (!variant.isActive) return;
+  for (const type of optionTypes.filter((item) => item.isActive)) {
+    const selected = variant.optionValueIds
+      .map((id) => valuesById.get(id))
+      .some((value) => value?.optionTypeId === type.id && value.isActive);
+    if (!selected) {
+      const message = `Variation ‘${variant.sku}’ needs a ${type.name} selection.`;
+      throw variationFieldError(
+        message,
+        "VARIATION_SELECTION_REQUIRED",
+        variant,
+        "optionValueIds",
+        { optionTypeId: type.id }
+      );
+    }
+  }
+}
+
 function missingBasePriceError() {
   return validationError(
-    "A positive product base price is required before saving variants"
+    "A positive product base price is required before saving Variations"
   );
+}
+
+function productSalePriceError(basePriceCents) {
+  const message = `Sale price must be lower than the regular price of $${(
+    basePriceCents / 100
+  ).toFixed(2)}.`;
+  return fieldError(422, message, "SALE_PRICE_INVALID", {
+    field: "simpleSalePriceCents",
+    entity: "product",
+    message,
+  });
 }
 
 function assertSalePrice(variant, effectiveRegularPriceCents) {
@@ -169,13 +313,16 @@ function assertSalePrice(variant, effectiveRegularPriceCents) {
     variant.sale_price_cents !== null &&
     variant.sale_price_cents >= effectiveRegularPriceCents
   ) {
-    const error = new AppError(
-      422,
-      `Sale price for SKU ${variant.sku} must be lower than its effective regular price`,
-      "VARIANT_SALE_PRICE_CONFLICT"
+    const message = `Sale price must be lower than the regular price of $${(
+      effectiveRegularPriceCents / 100
+    ).toFixed(2)}.`;
+    throw variationFieldError(
+      message,
+      "SALE_PRICE_INVALID",
+      variant,
+      "salePriceCents",
+      { regularPriceCents: effectiveRegularPriceCents }
     );
-    error.details = { variants: [{ id: variant.id, sku: variant.sku }] };
-    throw error;
   }
 }
 
@@ -193,6 +340,61 @@ function variantVersionConflict() {
     "This variant was changed by another user. Reload and try again.",
     "VARIANT_VERSION_CONFLICT"
   );
+}
+
+function deleteBlocked(kind, message) {
+  return new AppError(409, message, `${kind.toUpperCase()}_DELETE_BLOCKED`);
+}
+
+async function writeOffDeletionInventory(
+  client,
+  levels,
+  variants,
+  actorUserId,
+  kind
+) {
+  const variantsById = new Map(
+    variants.map((variant) => [variant.id, variant])
+  );
+  let writtenOffInventoryQuantity = 0;
+  for (const level of levels) {
+    const variant = variantsById.get(level.variant_id),
+      sku = variant?.sku || "Unavailable";
+    if (level.reserved_quantity > 0)
+      throw deleteBlocked(
+        kind,
+        `SKU ${sku} has active reservations. Resolve them before permanent deletion.`
+      );
+    if (level.on_hand_quantity <= 0) continue;
+    const historyId = createId();
+    await client.query(
+      `INSERT INTO inventory_history
+        (id,request_id,variant_id,on_hand_before,on_hand_change,on_hand_after,
+         reserved_before,reserved_change,reserved_after,available_before,
+         available_after,source,reason,source_reference_type,
+         source_reference_id,actor_user_id)
+       VALUES ($1,$2,$3,$4,$5,0,0,0,0,$4,0,'catalog_deletion',
+               'catalog_deletion','catalog_variant',$6,$7)`,
+      [
+        historyId,
+        createId(),
+        level.variant_id,
+        level.on_hand_quantity,
+        -level.on_hand_quantity,
+        level.variant_id,
+        actorUserId,
+      ]
+    );
+    await client.query(
+      `UPDATE inventory_levels
+          SET on_hand_quantity=0,last_history_id=$2,version=version+1,
+              updated_at=now(),updated_by_user_id=$3
+        WHERE variant_id=$1`,
+      [level.variant_id, historyId, actorUserId]
+    );
+    writtenOffInventoryQuantity += level.on_hand_quantity;
+  }
+  return writtenOffInventoryQuantity;
 }
 
 function positiveInteger(value, fallback, maximum = Number.MAX_SAFE_INTEGER) {
@@ -238,6 +440,39 @@ async function loadVariantAssignments(client, productId, optionValueIds) {
       "A variant may select only one value per option type"
     );
   return result.rows;
+}
+
+async function loadActiveOptionMetadata(client, productId) {
+  const types = await client.query(
+      `SELECT id,name,true is_active FROM product_option_types
+        WHERE product_id=$1 AND is_active ORDER BY display_order,id`,
+      [productId]
+    ),
+    values = await client.query(
+      `SELECT value.id,value.option_type_id,value.value,value.is_active
+         FROM product_option_values value
+         JOIN product_option_types type ON type.id=value.option_type_id
+        WHERE type.product_id=$1`,
+      [productId]
+    );
+  return {
+    optionTypes: types.rows.map((type) => ({
+      id: type.id,
+      name: type.name,
+      isActive: true,
+    })),
+    valuesById: new Map(
+      values.rows.map((value) => [
+        value.id,
+        {
+          id: value.id,
+          value: value.value,
+          optionTypeId: value.option_type_id,
+          isActive: value.is_active,
+        },
+      ])
+    ),
+  };
 }
 
 function priceVariant(variant, basePriceCents, assignments) {
@@ -307,6 +542,36 @@ async function recalculateStoredVariants(
           WHERE id=$1`,
         [variant.id, calculatedRegularPriceCents, actorUserId]
       );
+  }
+}
+
+async function generateAvailableSlug(client, name) {
+  const base = slugify(name);
+  if (!base)
+    throw fieldError(
+      422,
+      "Product name must contain letters or numbers for its website URL.",
+      "PRODUCT_NAME_SLUG_INVALID",
+      {
+        field: "name",
+        entity: "product",
+        message:
+          "Product name must contain letters or numbers for its website URL.",
+      }
+    );
+  await client.query("SELECT pg_advisory_xact_lock(2026082301)");
+  const reserved = await client.query(
+    `SELECT normalized_slug slug FROM catalog_products
+     UNION
+     SELECT normalized_slug slug FROM product_slug_history`
+  );
+  const used = new Set(reserved.rows.map((row) => row.slug));
+  if (!used.has(base)) return base;
+  for (let number = 2; ; number += 1) {
+    const suffix = `-${number}`,
+      candidateBase = base.slice(0, 200 - suffix.length).replace(/-+$/g, ""),
+      candidate = `${candidateBase}${suffix}`;
+    if (!used.has(candidate)) return candidate;
   }
 }
 
@@ -409,6 +674,29 @@ export function createCatalogProductService({ pool }) {
       });
 
     const activeTypeCount = optionTypes.rows[0].count;
+    if (product.sellable_mode === "simple") {
+      if (!product.simple_sku)
+        errors.push({
+          field: "simpleSku",
+          message: "Add a product SKU.",
+        });
+      const simpleInventory = await queryable.query(
+        "SELECT 1 FROM simple_inventory_levels WHERE product_id=$1",
+        [product.id]
+      );
+      if (!simpleInventory.rowCount)
+        errors.push({
+          field: "inventory",
+          message: "Product inventory is missing.",
+        });
+      if (activeTypeCount || variants.rowCount)
+        errors.push({
+          field: "variants",
+          message:
+            "Add at least one variant for the active Options, or archive the Options.",
+        });
+      return errors;
+    }
     if (activeTypeCount === 0) {
       if (
         variants.rowCount !== 1 ||
@@ -418,7 +706,7 @@ export function createCatalogProductService({ pool }) {
         errors.push({
           field: "variants",
           message:
-            "A product without visible options requires exactly one active, unassigned Default variant.",
+            "Reactivate the retained no-Option variant, or return to Draft and use Remove all variants.",
         });
     } else {
       if (!variants.rowCount)
@@ -429,7 +717,8 @@ export function createCatalogProductService({ pool }) {
       if (variants.rows.some((variant) => variant.is_default))
         errors.push({
           field: "variants",
-          message: "Default variants are not allowed with visible options.",
+          message:
+            "A retained legacy no-Option variant cannot be active with Options.",
         });
       if (
         variants.rows.some(
@@ -479,7 +768,7 @@ export function createCatalogProductService({ pool }) {
     if (search) {
       values.push(`%${search}%`);
       where.push(
-        `(product.name ILIKE $${values.length} OR product.slug ILIKE $${values.length} OR product.id::text ILIKE $${values.length} OR EXISTS (
+        `(product.name ILIKE $${values.length} OR product.slug ILIKE $${values.length} OR product.id::text ILIKE $${values.length} OR product.simple_sku ILIKE $${values.length} OR EXISTS (
           SELECT 1 FROM product_variants searched_variant
            WHERE searched_variant.product_id=product.id AND searched_variant.sku ILIKE $${values.length}
         ))`
@@ -518,7 +807,8 @@ export function createCatalogProductService({ pool }) {
     values.push(pageSize, offset);
     const result = await pool.query(
       `SELECT product.*,brand.name brand_name,category.name category_name,
-              image_summary.image_count,
+              image_summary.image_count,image_summary.primary_image_id,
+              image_summary.primary_image_version,image_summary.primary_image_alt_text,
               stock.variant_count,stock.minimum_price_cents,stock.maximum_price_cents,
               stock.on_hand_quantity,stock.reserved_quantity,stock.available_quantity,
               stock.has_low_stock,
@@ -527,11 +817,24 @@ export function createCatalogProductService({ pool }) {
          LEFT JOIN catalog_brands brand ON brand.id=product.brand_id
          LEFT JOIN catalog_categories category ON category.id=product.category_id
          LEFT JOIN LATERAL (
-           SELECT count(*)::integer image_count
+           SELECT count(*)::integer image_count,
+                  (array_agg(image.id ORDER BY image.display_order,image.created_at))[1] primary_image_id,
+                  (array_agg(image.version ORDER BY image.display_order,image.created_at))[1] primary_image_version,
+                  (array_agg(image.alt_text ORDER BY image.display_order,image.created_at))[1] primary_image_alt_text
              FROM product_images image
             WHERE image.product_id=product.id AND image.archived_at IS NULL
          ) image_summary ON true
          LEFT JOIN LATERAL (
+           SELECT 0::integer variant_count,
+                  COALESCE(product.simple_sale_price_cents,product.base_price_cents) minimum_price_cents,
+                  COALESCE(product.simple_sale_price_cents,product.base_price_cents) maximum_price_cents,
+                  COALESCE(simple_level.on_hand_quantity,0)::integer on_hand_quantity,
+                  COALESCE(simple_level.reserved_quantity,0)::integer reserved_quantity,
+                  COALESCE(simple_level.available_quantity,0)::integer available_quantity,
+                  COALESCE(simple_level.available_quantity>0 AND simple_level.available_quantity<=COALESCE(product.simple_low_stock_threshold,5),false) has_low_stock
+             FROM simple_inventory_levels simple_level
+            WHERE simple_level.product_id=product.id AND product.sellable_mode='simple'
+           UNION ALL
            SELECT count(*)::integer variant_count,
                   min(COALESCE(variant.sale_price_cents,variant.regular_price_cents)) minimum_price_cents,
                   max(COALESCE(variant.sale_price_cents,variant.regular_price_cents)) maximum_price_cents,
@@ -541,7 +844,8 @@ export function createCatalogProductService({ pool }) {
                   COALESCE(bool_or(level.available_quantity>0 AND level.available_quantity<=COALESCE(variant.low_stock_threshold,5)),false) has_low_stock
              FROM product_variants variant
              LEFT JOIN inventory_levels level ON level.variant_id=variant.id
-            WHERE variant.product_id=product.id AND variant.is_active
+            WHERE variant.product_id=product.id AND variant.is_active AND product.sellable_mode='configurable'
+            HAVING product.sellable_mode='configurable'
          ) stock ON true
          ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
          ORDER BY product.updated_at DESC,product.normalized_slug,product.id
@@ -554,11 +858,17 @@ export function createCatalogProductService({ pool }) {
         `SELECT count(*)::integer total
            FROM catalog_products product
            LEFT JOIN LATERAL (
+             SELECT COALESCE(simple_level.available_quantity,0)::integer available_quantity,
+                    COALESCE(simple_level.available_quantity>0 AND simple_level.available_quantity<=COALESCE(product.simple_low_stock_threshold,5),false) has_low_stock
+               FROM simple_inventory_levels simple_level
+              WHERE simple_level.product_id=product.id AND product.sellable_mode='simple'
+             UNION ALL
              SELECT COALESCE(sum(level.available_quantity),0)::integer available_quantity,
                     COALESCE(bool_or(level.available_quantity>0 AND level.available_quantity<=COALESCE(variant.low_stock_threshold,5)),false) has_low_stock
                FROM product_variants variant
                LEFT JOIN inventory_levels level ON level.variant_id=variant.id
-              WHERE variant.product_id=product.id AND variant.is_active
+              WHERE variant.product_id=product.id AND variant.is_active AND product.sellable_mode='configurable'
+              HAVING product.sellable_mode='configurable'
            ) stock ON true
            ${where.length ? `WHERE ${where.join(" AND ")}` : ""}`,
         values.slice(0, -2)
@@ -588,30 +898,38 @@ export function createCatalogProductService({ pool }) {
     );
     if (!result.rowCount)
       throw new AppError(404, "Product not found", "PRODUCT_NOT_FOUND");
-    const [facts, types, values, variants, assignments, images, completeLook] =
-      await Promise.all([
-        pool.query(
-          "SELECT id,label,value,display_order FROM product_quick_facts WHERE product_id=$1 ORDER BY display_order",
-          [id]
-        ),
-        pool.query(
-          `SELECT id,name,display_order,is_active,archived_at,created_at,updated_at
+    const [
+      facts,
+      types,
+      values,
+      variants,
+      assignments,
+      images,
+      completeLook,
+      simpleInventory,
+    ] = await Promise.all([
+      pool.query(
+        "SELECT id,label,value,display_order FROM product_quick_facts WHERE product_id=$1 ORDER BY display_order",
+        [id]
+      ),
+      pool.query(
+        `SELECT id,name,display_order,is_active,archived_at,created_at,updated_at
              FROM product_option_types WHERE product_id=$1
             ORDER BY is_active DESC,display_order,normalized_name`,
-          [id]
-        ),
-        pool.query(
-          `SELECT value.id,value.option_type_id,value.value,value.display_order,
+        [id]
+      ),
+      pool.query(
+        `SELECT value.id,value.option_type_id,value.value,value.display_order,
                   value.price_adjustment_cents,
                   value.is_active,value.archived_at,value.created_at,value.updated_at
              FROM product_option_values value
              JOIN product_option_types type ON type.id=value.option_type_id
             WHERE type.product_id=$1
             ORDER BY type.is_active DESC,type.display_order,value.is_active DESC,value.display_order,value.normalized_value`,
-          [id]
-        ),
-        pool.query(
-          `SELECT variant.*,
+        [id]
+      ),
+      pool.query(
+        `SELECT variant.*,
                   EXISTS(SELECT 1 FROM inventory_history history
                           WHERE history.variant_id=variant.id) has_inventory_history,
                   COALESCE(level.on_hand_quantity,0) on_hand_quantity,
@@ -621,33 +939,42 @@ export function createCatalogProductService({ pool }) {
              LEFT JOIN inventory_levels level ON level.variant_id=variant.id
             WHERE variant.product_id=$1
             ORDER BY variant.is_active DESC,variant.created_at,variant.sku`,
-          [id]
-        ),
-        pool.query(
-          `SELECT assignment.variant_id,assignment.option_type_id,assignment.option_value_id,
+        [id]
+      ),
+      pool.query(
+        `SELECT assignment.variant_id,assignment.option_type_id,assignment.option_value_id,
                   value.price_adjustment_cents
              FROM variant_option_values assignment
              JOIN product_variants variant ON variant.id=assignment.variant_id
              JOIN product_option_values value ON value.id=assignment.option_value_id
             WHERE variant.product_id=$1`,
-          [id]
-        ),
-        pool.query(
-          `SELECT * FROM product_images WHERE product_id=$1
+        [id]
+      ),
+      pool.query(
+        `SELECT * FROM product_images WHERE product_id=$1
             ORDER BY (archived_at IS NULL) DESC,display_order,created_at`,
-          [id]
-        ),
-        pool.query(
-          `SELECT relation.related_product_id id,product.name,product.status,relation.display_order
+        [id]
+      ),
+      pool.query(
+        `SELECT relation.related_product_id id,product.name,product.status,relation.display_order
              FROM product_complete_look relation
              JOIN catalog_products product ON product.id=relation.related_product_id
             WHERE relation.product_id=$1
             ORDER BY relation.display_order`,
-          [id]
-        ),
-      ]);
+        [id]
+      ),
+      pool.query(
+        `SELECT version simple_inventory_version,on_hand_quantity,reserved_quantity,available_quantity
+             FROM simple_inventory_levels WHERE product_id=$1`,
+        [id]
+      ),
+    ]);
+    const productRow = {
+      ...result.rows[0],
+      ...(simpleInventory.rows[0] ?? {}),
+    };
     return {
-      ...publicProduct(result.rows[0]),
+      ...publicProduct(productRow),
       quickFacts: facts.rows.map((row) => ({
         id: row.id,
         label: row.label,
@@ -676,11 +1003,7 @@ export function createCatalogProductService({ pool }) {
           })),
       })),
       variants: variants.rows.map((variant) =>
-        publicVariant(
-          variant,
-          assignments.rows,
-          result.rows[0].base_price_cents
-        )
+        publicVariant(variant, assignments.rows, productRow.base_price_cents)
       ),
       images: images.rows.map((image) => ({
         id: image.id,
@@ -706,16 +1029,27 @@ export function createCatalogProductService({ pool }) {
   }
 
   async function createProduct(input, actorUserId) {
-    const value = validateProduct(input);
+    const generatedSlug = slugify(
+        typeof input?.name === "string" ? input.name : ""
+      ),
+      value = validateProduct({ ...input, slug: generatedSlug });
     const id = createId();
     const client = await pool.connect();
+    let conflictContext = null;
     try {
       await client.query("BEGIN");
+      value.slug = await generateAvailableSlug(client, value.name);
+      conflictContext = {
+        sku: value.simpleSku,
+        entity: "product",
+        entityId: id,
+      };
       const result = await client.query(
         `INSERT INTO catalog_products
           (id,name,slug,brand_id,category_id,description,ingredients,how_to_use,warnings,
-           is_featured,base_price_cents,created_by_user_id,updated_by_user_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12)
+           is_featured,base_price_cents,sellable_mode,simple_sku,simple_sale_price_cents,
+           simple_low_stock_threshold,created_by_user_id,updated_by_user_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$16)
          RETURNING *`,
         [
           id,
@@ -729,9 +1063,19 @@ export function createCatalogProductService({ pool }) {
           value.warnings,
           value.isFeatured,
           value.basePriceCents ?? null,
+          value.sellableMode ?? "configurable",
+          value.simpleSku ?? null,
+          value.simpleSalePriceCents ?? null,
+          value.simpleLowStockThreshold ?? null,
           actorUserId,
         ]
       );
+      if (result.rows[0].sellable_mode === "simple")
+        await client.query(
+          `INSERT INTO simple_inventory_levels(product_id,updated_by_user_id)
+           VALUES ($1,$2)`,
+          [id, actorUserId]
+        );
       await recordAudit(client, {
         actorUserId,
         action: "catalog.product.created",
@@ -742,7 +1086,7 @@ export function createCatalogProductService({ pool }) {
       return publicProduct(result.rows[0]);
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
-      translate(error);
+      translate(error, conflictContext);
     } finally {
       client.release();
     }
@@ -753,6 +1097,7 @@ export function createCatalogProductService({ pool }) {
     const value = validateProduct(input);
     validateVersion(value.version);
     const client = await pool.connect();
+    let conflictContext = null;
     try {
       await client.query("BEGIN");
       const current = await client.query(
@@ -763,23 +1108,68 @@ export function createCatalogProductService({ pool }) {
         throw new AppError(404, "Product not found", "PRODUCT_NOT_FOUND");
       if (current.rows[0].version !== value.version)
         throw productVersionConflict();
-      const slugChanged = current.rows[0].slug !== value.slug;
+      const retainedVariants = await client.query(
+        "SELECT count(*)::integer count FROM product_variants WHERE product_id=$1",
+        [id]
+      );
+      const reconcileToProductInventory =
+        current.rows[0].sellable_mode === "configurable" &&
+        retainedVariants.rows[0].count === 0;
       const basePriceCents =
         value.basePriceCents === undefined
           ? current.rows[0].base_price_cents
           : value.basePriceCents;
+      const sellableMode = reconcileToProductInventory
+        ? "simple"
+        : current.rows[0].sellable_mode;
+      if (
+        value.sellableMode !== undefined &&
+        value.sellableMode !== current.rows[0].sellable_mode &&
+        value.sellableMode !== sellableMode
+      )
+        throw new AppError(
+          409,
+          "The product inventory state changed. Reload and try again.",
+          "SELLABLE_MODE_CONVERSION_REQUIRED"
+        );
+      const simpleSku =
+          value.simpleSku === undefined
+            ? current.rows[0].simple_sku
+            : value.simpleSku,
+        simpleSalePriceCents =
+          value.simpleSalePriceCents === undefined
+            ? current.rows[0].simple_sale_price_cents
+            : value.simpleSalePriceCents,
+        simpleLowStockThreshold =
+          value.simpleLowStockThreshold === undefined
+            ? current.rows[0].simple_low_stock_threshold
+            : value.simpleLowStockThreshold;
+      conflictContext = {
+        sku: simpleSku,
+        entity: "product",
+        entityId: id,
+      };
+      if (
+        simpleSalePriceCents !== null &&
+        (basePriceCents === null || simpleSalePriceCents >= basePriceCents)
+      )
+        throw basePriceCents === null
+          ? validationError(
+              "A positive Base price is required before setting a sale price."
+            )
+          : productSalePriceError(basePriceCents);
       const result = await client.query(
         `UPDATE catalog_products
-            SET name=$2,slug=$3,brand_id=$4,category_id=$5,description=$6,
-                ingredients=$7,how_to_use=$8,warnings=$9,is_featured=$10,
-                base_price_cents=$11,
-                version=version+1,updated_at=now(),updated_by_user_id=$12
-          WHERE id=$1 AND version=$13
+            SET name=$2,brand_id=$3,category_id=$4,description=$5,
+                ingredients=$6,how_to_use=$7,warnings=$8,is_featured=$9,
+                base_price_cents=$10,sellable_mode=$11,simple_sku=$12,simple_sale_price_cents=$13,
+                simple_low_stock_threshold=$14,
+                version=version+1,updated_at=now(),updated_by_user_id=$15
+          WHERE id=$1 AND version=$16
           RETURNING *`,
         [
           id,
           value.name,
-          value.slug,
           value.brandId,
           value.categoryId,
           value.description,
@@ -788,19 +1178,22 @@ export function createCatalogProductService({ pool }) {
           value.warnings,
           value.isFeatured,
           basePriceCents,
+          sellableMode,
+          simpleSku,
+          simpleSalePriceCents,
+          simpleLowStockThreshold,
           actorUserId,
           value.version,
         ]
       );
       if (!result.rowCount) throw productVersionConflict();
-      await recalculateStoredVariants(client, id, basePriceCents, actorUserId);
-      if (slugChanged && current.rows[0].first_published_at)
+      if (reconcileToProductInventory)
         await client.query(
-          `INSERT INTO product_slug_history
-            (id,product_id,slug,replaced_by_user_id)
-           VALUES ($1,$2,$3,$4)`,
-          [createId(), id, current.rows[0].slug, actorUserId]
+          `INSERT INTO simple_inventory_levels(product_id,updated_by_user_id)
+           VALUES ($1,$2) ON CONFLICT (product_id) DO NOTHING`,
+          [id, actorUserId]
         );
+      await recalculateStoredVariants(client, id, basePriceCents, actorUserId);
       if (result.rows[0].status === "active")
         throwActivationErrors(
           await collectActivationErrors(client, result.rows[0])
@@ -808,20 +1201,21 @@ export function createCatalogProductService({ pool }) {
       await client.query("SET CONSTRAINTS ALL IMMEDIATE");
       await recordAudit(client, {
         actorUserId,
-        action: slugChanged
-          ? "catalog.product.slug_changed"
-          : "catalog.product.updated",
+        action: "catalog.product.updated",
         targetType: "catalog_product",
         targetId: id,
-        metadata: slugChanged
-          ? { previousSlug: current.rows[0].slug, newSlug: value.slug }
-          : {},
+        metadata: {},
       });
       await client.query("COMMIT");
       return publicProduct(result.rows[0]);
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
-      translate(error);
+      conflictContext = conflictContext ?? {
+        sku: value.simpleSku,
+        entity: "product",
+        entityId: id,
+      };
+      translate(error, conflictContext);
     } finally {
       client.release();
     }
@@ -915,11 +1309,67 @@ export function createCatalogProductService({ pool }) {
     if (new Set(variants.map((variant) => variant.id)).size !== variants.length)
       throw validationError("Variant identifiers must be unique");
 
+    const activeTypeNames = new Map(),
+      valuesById = new Map(allValues.map((value) => [value.id, value]));
+    for (const type of optionTypes.filter((item) => item.isActive)) {
+      const normalizedName = type.name.trim().toLowerCase();
+      if (activeTypeNames.has(normalizedName))
+        throw fieldError(
+          409,
+          `An Option named ‘${type.name}’ already exists.`,
+          "OPTION_NAME_CONFLICT",
+          {
+            field: "name",
+            entity: "option",
+            entityId: type.id,
+            message: `An Option named ‘${type.name}’ already exists.`,
+          }
+        );
+      activeTypeNames.set(normalizedName, type.id);
+      const activeValues = new Set();
+      for (const value of type.values.filter((item) => item.isActive)) {
+        const normalizedValue = value.value.trim().toLowerCase();
+        if (activeValues.has(normalizedValue))
+          throw fieldError(
+            409,
+            `‘${value.value}’ already exists under ${type.name}.`,
+            "OPTION_VALUE_CONFLICT",
+            {
+              field: "value",
+              entity: "optionValue",
+              entityId: value.id,
+              optionTypeId: type.id,
+              message: `‘${value.value}’ already exists under ${type.name}.`,
+            }
+          );
+        activeValues.add(normalizedValue);
+      }
+    }
+    const activeCombinations = new Map();
+    for (const variant of variants.filter((item) => item.isActive)) {
+      assertCompleteVariationSelections(variant, optionTypes, valuesById);
+      if (activeCombinations.has(variant.combinationKey)) {
+        const combination = combinationDescription(
+          variant,
+          optionTypes,
+          valuesById
+        );
+        throw variationFieldError(
+          `A Variation with ${combination} already exists.`,
+          "VARIATION_COMBINATION_CONFLICT",
+          variant,
+          "optionValueIds"
+        );
+      }
+      activeCombinations.set(variant.combinationKey, variant.id);
+    }
+
     const client = await pool.connect();
+    let conflictContext = null;
     try {
       await client.query("BEGIN");
       const product = await client.query(
-        "SELECT status,version,base_price_cents FROM catalog_products WHERE id=$1 FOR UPDATE",
+        "SELECT * FROM catalog_products WHERE id=$1 FOR UPDATE",
         [id]
       );
       if (!product.rowCount)
@@ -956,6 +1406,84 @@ export function createCatalogProductService({ pool }) {
       const existingVariants = new Map(
         existingVariantsResult.rows.map((row) => [row.id, row])
       );
+      if (existingVariants.size > 0 && variants.length === 0)
+        throw new AppError(
+          409,
+          "Use Remove all variants to combine stock and remove the final retained variants safely.",
+          "REMOVE_ALL_VARIANTS_REQUIRED"
+        );
+      const beginsVariantSelling =
+        product.rows[0].sellable_mode === "simple" &&
+        existingVariants.size === 0 &&
+        variants.length > 0;
+      let sourceInventory = null,
+        stockAllocations = null;
+      if (beginsVariantSelling) {
+        const activeOptionCount = optionTypes.filter(
+            (type) => type.isActive
+          ).length,
+          activeVariants = variants.filter((variant) => variant.isActive);
+        if (!activeOptionCount)
+          throw validationError(
+            "Add at least one active Option before creating variants"
+          );
+        if (!activeVariants.length)
+          throw validationError("Create at least one active variant");
+        if (!Array.isArray(input.stockAllocations))
+          throw validationError(
+            "Allocate all product stock across the active variants"
+          );
+        stockAllocations = new Map();
+        for (const allocation of input.stockAllocations) {
+          const variantId = validateUuid(allocation?.variantId, "Variant"),
+            quantity = Number(allocation?.quantity);
+          if (!Number.isSafeInteger(quantity) || quantity < 0)
+            throw validationError(
+              "Stock allocations must be nonnegative integers"
+            );
+          if (stockAllocations.has(variantId))
+            throw validationError("Each variant may be allocated once");
+          stockAllocations.set(variantId, quantity);
+        }
+        if (
+          stockAllocations.size !== activeVariants.length ||
+          activeVariants.some((variant) => !stockAllocations.has(variant.id))
+        )
+          throw validationError("Allocate stock to every active variant");
+        sourceInventory = await client.query(
+          "SELECT * FROM simple_inventory_levels WHERE product_id=$1 FOR UPDATE",
+          [id]
+        );
+        if (!sourceInventory.rowCount)
+          throw new AppError(
+            409,
+            "Product inventory is missing",
+            "SIMPLE_INVENTORY_MISSING"
+          );
+        if (sourceInventory.rows[0].reserved_quantity)
+          throw new AppError(
+            409,
+            "Release all reservations before creating the first variants",
+            "VARIANT_STOCK_ALLOCATION_RESERVED"
+          );
+        const allocated = [...stockAllocations.values()].reduce(
+          (sum, quantity) => sum + quantity,
+          0
+        );
+        if (allocated !== sourceInventory.rows[0].on_hand_quantity)
+          throw fieldError(
+            422,
+            `Variation stock must total ${sourceInventory.rows[0].on_hand_quantity} units. Currently assigned: ${allocated}.`,
+            "STOCK_ALLOCATION_TOTAL_MISMATCH",
+            {
+              field: "stockAllocations",
+              entity: "variations",
+              expectedQuantity: sourceInventory.rows[0].on_hand_quantity,
+              assignedQuantity: allocated,
+              message: `Variation stock must total ${sourceInventory.rows[0].on_hand_quantity} units. Currently assigned: ${allocated}.`,
+            }
+          );
+      }
 
       for (const type of optionTypes) {
         const prior = existingTypes.get(type.id);
@@ -1005,6 +1533,10 @@ export function createCatalogProductService({ pool }) {
       );
 
       for (const [typeOrder, type] of optionTypes.entries()) {
+        conflictContext = {
+          optionName: type.name,
+          optionTypeId: type.id,
+        };
         if (existingTypes.has(type.id))
           await client.query(
             `UPDATE product_option_types
@@ -1025,6 +1557,12 @@ export function createCatalogProductService({ pool }) {
             [type.id, id, type.name, typeOrder, type.isActive, actorUserId]
           );
         for (const [valueOrder, value] of type.values.entries()) {
+          conflictContext = {
+            optionName: type.name,
+            optionTypeId: type.id,
+            optionValue: value.value,
+            optionValueId: value.id,
+          };
           if (existingValues.has(value.id))
             await client.query(
               `UPDATE product_option_values
@@ -1065,6 +1603,12 @@ export function createCatalogProductService({ pool }) {
 
       const availableValueIds = new Set(allValues.map((value) => value.id));
       for (const variant of variants) {
+        conflictContext = {
+          sku: variant.sku,
+          entity: "variation",
+          entityId: variant.id,
+          combination: combinationDescription(variant, optionTypes, valuesById),
+        };
         if (
           variant.optionValueIds.some(
             (optionValueId) => !availableValueIds.has(optionValueId)
@@ -1150,6 +1694,95 @@ export function createCatalogProductService({ pool }) {
         actorUserId
       );
 
+      let transferId = null,
+        transferredQuantity = 0;
+      if (beginsVariantSelling) {
+        transferId = createId();
+        await client.query(
+          "SELECT set_config('cosmic_beauty.catalog_delete_scope','mode_conversion',true)"
+        );
+        const targetLevels = await client.query(
+          `SELECT variant.id,level.on_hand_quantity,level.reserved_quantity
+             FROM product_variants variant
+             JOIN inventory_levels level ON level.variant_id=variant.id
+            WHERE variant.product_id=$1 AND variant.is_active
+            ORDER BY variant.id FOR UPDATE OF variant,level`,
+          [id]
+        );
+        if (
+          targetLevels.rowCount !== stockAllocations.size ||
+          targetLevels.rows.some(
+            (row) => row.on_hand_quantity || row.reserved_quantity
+          )
+        )
+          throw new AppError(
+            409,
+            "New variant inventory must be empty before stock is allocated",
+            "VARIANT_STOCK_ALLOCATION_TARGET_NOT_EMPTY"
+          );
+        transferredQuantity = sourceInventory.rows[0].on_hand_quantity;
+        if (transferredQuantity > 0) {
+          const historyId = createId();
+          await client.query(
+            `INSERT INTO inventory_history
+              (id,request_id,product_id,on_hand_before,on_hand_change,on_hand_after,
+               reserved_before,reserved_change,reserved_after,available_before,
+               available_after,source,reason,source_reference_type,
+               source_reference_id,actor_user_id)
+             VALUES ($1,$2,$3,$4,$5,0,0,0,0,$4,0,'catalog_mode_transfer',
+                     'catalog_mode_transfer','catalog_mode_transfer',$6,$7)`,
+            [
+              historyId,
+              createId(),
+              id,
+              transferredQuantity,
+              -transferredQuantity,
+              transferId,
+              actorUserId,
+            ]
+          );
+          await client.query(
+            `UPDATE simple_inventory_levels SET on_hand_quantity=0,last_history_id=$2,
+               version=version+1,updated_at=now(),updated_by_user_id=$3
+             WHERE product_id=$1`,
+            [id, historyId, actorUserId]
+          );
+        }
+        await client.query(
+          `UPDATE catalog_products
+              SET sellable_mode='configurable',simple_sku=NULL,
+                  simple_sale_price_cents=NULL,simple_low_stock_threshold=NULL,
+                  updated_at=now(),updated_by_user_id=$2
+            WHERE id=$1`,
+          [id, actorUserId]
+        );
+        await client.query(
+          "DELETE FROM simple_inventory_levels WHERE product_id=$1",
+          [id]
+        );
+        for (const row of targetLevels.rows) {
+          const quantity = stockAllocations.get(row.id);
+          if (!quantity) continue;
+          const historyId = createId();
+          await client.query(
+            `INSERT INTO inventory_history
+              (id,request_id,variant_id,on_hand_before,on_hand_change,on_hand_after,
+               reserved_before,reserved_change,reserved_after,available_before,
+               available_after,source,reason,source_reference_type,
+               source_reference_id,actor_user_id)
+             VALUES ($1,$2,$3,0,$4,$4,0,0,0,0,$4,'catalog_mode_transfer',
+                     'catalog_mode_transfer','catalog_mode_transfer',$5,$6)`,
+            [historyId, createId(), row.id, quantity, transferId, actorUserId]
+          );
+          await client.query(
+            `UPDATE inventory_levels SET on_hand_quantity=$2,last_history_id=$3,
+               version=version+1,updated_at=now(),updated_by_user_id=$4
+             WHERE variant_id=$1`,
+            [row.id, quantity, historyId, actorUserId]
+          );
+        }
+      }
+
       const updated = await client.query(
         `UPDATE catalog_products
             SET version=version+1,updated_at=now(),updated_by_user_id=$2
@@ -1158,17 +1791,23 @@ export function createCatalogProductService({ pool }) {
         [id, actorUserId, input.version]
       );
       if (!updated.rowCount) throw productVersionConflict();
+      await client.query("SET CONSTRAINTS ALL IMMEDIATE");
       await recordAudit(client, {
         actorUserId,
         action: "catalog.product.configuration_updated",
         targetType: "catalog_product",
         targetId: id,
+        metadata: transferId ? { transferId } : {},
       });
       await client.query("COMMIT");
-      return { version: updated.rows[0].version };
+      return {
+        version: updated.rows[0].version,
+        transferId,
+        transferredQuantity,
+      };
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
-      translate(error);
+      translate(error, conflictContext);
     } finally {
       client.release();
     }
@@ -1180,10 +1819,15 @@ export function createCatalogProductService({ pool }) {
     validateVersion(variant.productVersion);
     const variantId = variant.id ?? createId();
     const client = await pool.connect();
+    let conflictContext = {
+      sku: variant.sku,
+      entity: "variation",
+      entityId: variantId,
+    };
     try {
       await client.query("BEGIN");
       const product = await client.query(
-        "SELECT status,version,base_price_cents FROM catalog_products WHERE id=$1 FOR UPDATE",
+        "SELECT status,version,base_price_cents,sellable_mode FROM catalog_products WHERE id=$1 FOR UPDATE",
         [productId]
       );
       if (!product.rowCount)
@@ -1196,6 +1840,19 @@ export function createCatalogProductService({ pool }) {
         );
       if (product.rows[0].version !== variant.productVersion)
         throw productVersionConflict();
+      const retainedVariants = await client.query(
+        "SELECT count(*)::integer count FROM product_variants WHERE product_id=$1",
+        [productId]
+      );
+      if (
+        product.rows[0].sellable_mode === "simple" &&
+        retainedVariants.rows[0].count === 0
+      )
+        throw new AppError(
+          409,
+          "Create the first variants through the product configuration so all product stock can be allocated atomically.",
+          "FIRST_VARIANT_CONFIGURATION_REQUIRED"
+        );
       if (variant.isActive) {
         const activeCount = await client.query(
           `SELECT count(*)::integer count FROM product_variants
@@ -1214,6 +1871,20 @@ export function createCatalogProductService({ pool }) {
         productId,
         variant.optionValueIds
       );
+      const metadata = await loadActiveOptionMetadata(client, productId);
+      assertCompleteVariationSelections(
+        { ...variant, id: variantId },
+        metadata.optionTypes,
+        metadata.valuesById
+      );
+      conflictContext = {
+        ...conflictContext,
+        combination: combinationDescription(
+          variant,
+          metadata.optionTypes,
+          metadata.valuesById
+        ),
+      };
       const { regularPriceCents } = priceVariant(
         { ...variant, id: variantId },
         product.rows[0].base_price_cents,
@@ -1273,7 +1944,7 @@ export function createCatalogProductService({ pool }) {
       };
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
-      translate(error);
+      translate(error, conflictContext);
     } finally {
       client.release();
     }
@@ -1286,6 +1957,11 @@ export function createCatalogProductService({ pool }) {
     validateVersion(variant.version);
     validateVersion(variant.productVersion);
     const client = await pool.connect();
+    let conflictContext = {
+      sku: variant.sku,
+      entity: "variation",
+      entityId: variantId,
+    };
     try {
       await client.query("BEGIN");
       const product = await client.query(
@@ -1316,6 +1992,20 @@ export function createCatalogProductService({ pool }) {
         productId,
         variant.optionValueIds
       );
+      const metadata = await loadActiveOptionMetadata(client, productId);
+      assertCompleteVariationSelections(
+        variant,
+        metadata.optionTypes,
+        metadata.valuesById
+      );
+      conflictContext = {
+        ...conflictContext,
+        combination: combinationDescription(
+          variant,
+          metadata.optionTypes,
+          metadata.valuesById
+        ),
+      };
       const { regularPriceCents } = priceVariant(
         variant,
         product.rows[0].base_price_cents,
@@ -1378,7 +2068,7 @@ export function createCatalogProductService({ pool }) {
       };
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
-      translate(error);
+      translate(error, conflictContext);
     } finally {
       client.release();
     }
@@ -1480,6 +2170,1054 @@ export function createCatalogProductService({ pool }) {
           product.rows[0].base_price_cents
         ),
         productVersion: updatedProduct.rows[0].version,
+      };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      translate(error);
+    } finally {
+      client.release();
+    }
+  }
+
+  async function deleteVariant(productId, variantId, input, actorUserId) {
+    validateUuid(productId, "Product");
+    validateUuid(variantId, "Variant");
+    const productVersion = validateVersion(input?.productVersion),
+      version = validateVersion(input?.version),
+      client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const product = await client.query(
+        "SELECT status,version,name FROM catalog_products WHERE id=$1 FOR UPDATE",
+        [productId]
+      );
+      if (!product.rowCount)
+        throw new AppError(404, "Product not found", "PRODUCT_NOT_FOUND");
+      if (product.rows[0].version !== productVersion)
+        throw productVersionConflict();
+      const variant = await client.query(
+        `SELECT * FROM product_variants
+          WHERE id=$1 AND product_id=$2 FOR UPDATE`,
+        [variantId, productId]
+      );
+      if (!variant.rowCount)
+        throw new AppError(404, "Variant not found", "VARIANT_NOT_FOUND");
+      if (variant.rows[0].version !== version) throw variantVersionConflict();
+      const retainedVariants = await client.query(
+        "SELECT count(*)::integer count FROM product_variants WHERE product_id=$1",
+        [productId]
+      );
+      if (retainedVariants.rows[0].count === 1)
+        throw new AppError(
+          409,
+          "Use Remove all variants to combine stock and remove the final variant safely.",
+          "REMOVE_ALL_VARIANTS_REQUIRED"
+        );
+      const productStatus = product.rows[0].status;
+      if (
+        !["draft", "archived"].includes(productStatus) &&
+        !(productStatus === "active" && !variant.rows[0].is_active)
+      )
+        throw deleteBlocked(
+          "variant",
+          "Active variants must be archived before permanent deletion."
+        );
+
+      const inventory = await client.query(
+        "SELECT * FROM inventory_levels WHERE variant_id=$1 FOR UPDATE",
+        [variantId]
+      );
+      const level = inventory.rows[0];
+      if (!level)
+        throw deleteBlocked(
+          "variant",
+          "This variant does not have a valid live inventory level."
+        );
+
+      await client.query(
+        "SELECT set_config('cosmic_beauty.catalog_delete_scope','variant',true)"
+      );
+      const writtenOffInventoryQuantity = await writeOffDeletionInventory(
+        client,
+        inventory.rows,
+        variant.rows,
+        actorUserId,
+        "variant"
+      );
+      await client.query(
+        "DELETE FROM variant_option_values WHERE variant_id=$1",
+        [variantId]
+      );
+      await client.query("DELETE FROM inventory_levels WHERE variant_id=$1", [
+        variantId,
+      ]);
+      await client.query(
+        "DELETE FROM product_variants WHERE id=$1 AND product_id=$2",
+        [variantId, productId]
+      );
+      const updatedProduct = await client.query(
+        `UPDATE catalog_products
+            SET version=version+1,updated_at=now(),updated_by_user_id=$2
+          WHERE id=$1 AND version=$3 RETURNING version`,
+        [productId, actorUserId, productVersion]
+      );
+      if (!updatedProduct.rowCount) throw productVersionConflict();
+      await recordAudit(client, {
+        actorUserId,
+        action: "catalog.variant.deleted",
+        targetType: "product_variant",
+        targetId: variantId,
+        metadata: {
+          productId,
+          sku: variant.rows[0].sku,
+          combinationKey: variant.rows[0].combination_key,
+          writtenOffInventoryQuantity,
+        },
+      });
+      await client.query("SET CONSTRAINTS ALL IMMEDIATE");
+      await client.query("COMMIT");
+      return {
+        deletedVariantId: variantId,
+        productVersion: updatedProduct.rows[0].version,
+        writtenOffInventoryQuantity,
+      };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      if (["23001", "23503", "23514"].includes(error.code))
+        throw deleteBlocked(
+          "variant",
+          "This variant has protected dependencies. Archive this variant instead."
+        );
+      translate(error);
+    } finally {
+      client.release();
+    }
+  }
+
+  async function removeAllVariants(productId, input, actorUserId) {
+    validateUuid(productId, "Product");
+    const version = validateVersion(input?.version);
+    if (input?.confirmRemoval !== true)
+      throw validationError("Explicit removal confirmation is required");
+    const productSku = validateSku(input?.productSku, "Product SKU"),
+      productSalePriceCents = input?.productSalePriceCents ?? null,
+      productLowStockThreshold = input?.productLowStockThreshold ?? null;
+    if (
+      productSalePriceCents !== null &&
+      (!Number.isInteger(productSalePriceCents) ||
+        productSalePriceCents <= 0 ||
+        productSalePriceCents > MAX_INVENTORY_QUANTITY)
+    )
+      throw validationError("Product sale price is invalid");
+    if (
+      productLowStockThreshold !== null &&
+      (!Number.isInteger(productLowStockThreshold) ||
+        productLowStockThreshold < 0 ||
+        productLowStockThreshold > MAX_INVENTORY_QUANTITY)
+    )
+      throw validationError("Product low-stock threshold is invalid");
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const productResult = await client.query(
+        "SELECT * FROM catalog_products WHERE id=$1 FOR UPDATE",
+        [productId]
+      );
+      if (!productResult.rowCount)
+        throw new AppError(404, "Product not found", "PRODUCT_NOT_FOUND");
+      const product = productResult.rows[0];
+      if (product.version !== version) throw productVersionConflict();
+      if (product.status !== "draft")
+        throw new AppError(
+          409,
+          "Remove all variants is available only while the product is Draft.",
+          "REMOVE_ALL_VARIANTS_DRAFT_ONLY"
+        );
+      if (
+        productSalePriceCents !== null &&
+        (product.base_price_cents === null ||
+          productSalePriceCents >= product.base_price_cents)
+      )
+        throw product.base_price_cents === null
+          ? validationError(
+              "A positive Base price is required before setting a sale price."
+            )
+          : productSalePriceError(product.base_price_cents);
+      const existingProductInventory = await client.query(
+        "SELECT * FROM simple_inventory_levels WHERE product_id=$1 FOR UPDATE",
+        [productId]
+      );
+      if (existingProductInventory.rows[0]?.reserved_quantity)
+        throw new AppError(
+          409,
+          "Release product reservations before removing all variants.",
+          "REMOVE_ALL_VARIANTS_RESERVED"
+        );
+      const variants = await client.query(
+        "SELECT * FROM product_variants WHERE product_id=$1 ORDER BY id FOR UPDATE",
+        [productId]
+      );
+      if (!variants.rowCount)
+        throw new AppError(
+          409,
+          "This product has no variants to remove.",
+          "NO_VARIANTS_TO_REMOVE"
+        );
+      const variantIds = variants.rows.map((variant) => variant.id),
+        levels = await client.query(
+          `SELECT * FROM inventory_levels
+            WHERE variant_id=ANY($1::uuid[]) ORDER BY variant_id FOR UPDATE`,
+          [variantIds]
+        );
+      if (levels.rowCount !== variants.rowCount)
+        throw new AppError(
+          409,
+          "Variant inventory is incomplete. No changes were made.",
+          "VARIANT_INVENTORY_MISSING"
+        );
+      const reserved = levels.rows.find((level) => level.reserved_quantity);
+      if (reserved) {
+        const owner = variants.rows.find(
+          (variant) => variant.id === reserved.variant_id
+        );
+        throw new AppError(
+          409,
+          `Release reservations for variant ${owner?.sku || "unavailable"} before removing all variants.`,
+          "REMOVE_ALL_VARIANTS_RESERVED"
+        );
+      }
+      const transferredQuantity = levels.rows.reduce(
+          (sum, level) => sum + level.on_hand_quantity,
+          0
+        ),
+        existingProductQuantity =
+          existingProductInventory.rows[0]?.on_hand_quantity ?? 0,
+        finalProductQuantity = existingProductQuantity + transferredQuantity;
+      if (finalProductQuantity > MAX_INVENTORY_QUANTITY)
+        throw new AppError(
+          409,
+          "Combined variant stock exceeds the product inventory limit.",
+          "REMOVE_ALL_VARIANTS_STOCK_OVERFLOW"
+        );
+      const transferId = createId();
+      await client.query(
+        "SELECT set_config('cosmic_beauty.catalog_delete_scope','mode_conversion',true)"
+      );
+      for (const level of levels.rows) {
+        if (!level.on_hand_quantity) continue;
+        const historyId = createId();
+        await client.query(
+          `INSERT INTO inventory_history
+            (id,request_id,variant_id,on_hand_before,on_hand_change,on_hand_after,
+             reserved_before,reserved_change,reserved_after,available_before,
+             available_after,source,reason,source_reference_type,
+             source_reference_id,actor_user_id)
+           VALUES ($1,$2,$3,$4,$5,0,0,0,0,$4,0,'catalog_mode_transfer',
+                   'catalog_mode_transfer','catalog_mode_transfer',$6,$7)`,
+          [
+            historyId,
+            createId(),
+            level.variant_id,
+            level.on_hand_quantity,
+            -level.on_hand_quantity,
+            transferId,
+            actorUserId,
+          ]
+        );
+        await client.query(
+          `UPDATE inventory_levels SET on_hand_quantity=0,last_history_id=$2,
+             version=version+1,updated_at=now(),updated_by_user_id=$3
+           WHERE variant_id=$1`,
+          [level.variant_id, historyId, actorUserId]
+        );
+      }
+
+      await client.query(
+        "SELECT set_config('cosmic_beauty.catalog_delete_scope','variant',true)"
+      );
+      await client.query(
+        "DELETE FROM variant_option_values WHERE variant_id=ANY($1::uuid[])",
+        [variantIds]
+      );
+      await client.query(
+        "DELETE FROM inventory_levels WHERE variant_id=ANY($1::uuid[])",
+        [variantIds]
+      );
+      await client.query("DELETE FROM product_variants WHERE product_id=$1", [
+        productId,
+      ]);
+      const updated = await client.query(
+        `UPDATE catalog_products
+            SET sellable_mode='simple',simple_sku=$2,simple_sale_price_cents=$3,
+                simple_low_stock_threshold=$4,version=version+1,
+                updated_at=now(),updated_by_user_id=$5
+          WHERE id=$1 AND version=$6 RETURNING version`,
+        [
+          productId,
+          productSku,
+          productSalePriceCents,
+          productLowStockThreshold,
+          actorUserId,
+          version,
+        ]
+      );
+      if (!updated.rowCount) throw productVersionConflict();
+      if (!existingProductInventory.rowCount)
+        await client.query(
+          `INSERT INTO simple_inventory_levels(product_id,updated_by_user_id)
+           VALUES ($1,$2)`,
+          [productId, actorUserId]
+        );
+      if (transferredQuantity > 0) {
+        await client.query(
+          "SELECT set_config('cosmic_beauty.catalog_delete_scope','mode_conversion',true)"
+        );
+        const historyId = createId();
+        await client.query(
+          `INSERT INTO inventory_history
+            (id,request_id,product_id,on_hand_before,on_hand_change,on_hand_after,
+             reserved_before,reserved_change,reserved_after,available_before,
+             available_after,source,reason,source_reference_type,
+             source_reference_id,actor_user_id)
+           VALUES ($1,$2,$3,$4,$5,$6,0,0,0,$4,$6,'catalog_mode_transfer',
+                   'catalog_mode_transfer','catalog_mode_transfer',$7,$8)`,
+          [
+            historyId,
+            createId(),
+            productId,
+            existingProductQuantity,
+            transferredQuantity,
+            finalProductQuantity,
+            transferId,
+            actorUserId,
+          ]
+        );
+        await client.query(
+          `UPDATE simple_inventory_levels SET on_hand_quantity=$2,last_history_id=$3,
+             version=version+1,updated_at=now(),updated_by_user_id=$4
+           WHERE product_id=$1`,
+          [productId, finalProductQuantity, historyId, actorUserId]
+        );
+      }
+      await client.query("SET CONSTRAINTS ALL IMMEDIATE");
+      await recordAudit(client, {
+        actorUserId,
+        action: "catalog.product.all_variants_removed",
+        targetType: "catalog_product",
+        targetId: productId,
+        metadata: {
+          transferId,
+          transferredQuantity,
+          removedVariantCount: variants.rowCount,
+          removedSkus: variants.rows.map((variant) => variant.sku),
+        },
+      });
+      await client.query("COMMIT");
+      return {
+        version: updated.rows[0].version,
+        transferredQuantity,
+        removedVariantCount: variants.rowCount,
+      };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      translate(error);
+    } finally {
+      client.release();
+    }
+  }
+
+  async function deleteProduct(id, input, actorUserId) {
+    validateUuid(id, "Product");
+    const version = validateVersion(input?.version),
+      client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const product = await client.query(
+        "SELECT * FROM catalog_products WHERE id=$1 FOR UPDATE",
+        [id]
+      );
+      if (!product.rowCount)
+        throw new AppError(404, "Product not found", "PRODUCT_NOT_FOUND");
+      const row = product.rows[0];
+      if (row.version !== version) throw productVersionConflict();
+      if (row.status === "active")
+        throw deleteBlocked(
+          "product",
+          "Active products must be archived before permanent deletion."
+        );
+
+      const variants = await client.query(
+        "SELECT * FROM product_variants WHERE product_id=$1 ORDER BY id FOR UPDATE",
+        [id]
+      );
+      const simpleInventory = await client.query(
+        "SELECT * FROM simple_inventory_levels WHERE product_id=$1 FOR UPDATE",
+        [id]
+      );
+      if (simpleInventory.rows[0]?.reserved_quantity > 0)
+        throw deleteBlocked(
+          "product",
+          "The product has active reservations. Resolve them before permanent deletion."
+        );
+
+      const variantIds = variants.rows.map((variant) => variant.id);
+      let inventoryRows = [];
+      if (variantIds.length) {
+        const inventory = await client.query(
+          `SELECT * FROM inventory_levels
+            WHERE variant_id=ANY($1::uuid[]) ORDER BY variant_id FOR UPDATE`,
+          [variantIds]
+        );
+        if (inventory.rowCount !== variantIds.length)
+          throw deleteBlocked(
+            "product",
+            "A product variant does not have a valid live inventory level."
+          );
+        inventoryRows = inventory.rows;
+      }
+      const images = await client.query(
+        "SELECT * FROM product_images WHERE product_id=$1 ORDER BY id FOR UPDATE",
+        [id]
+      );
+
+      await client.query(
+        "SELECT set_config('cosmic_beauty.catalog_delete_scope','product',true)"
+      );
+      const writtenOffInventoryQuantity = await writeOffDeletionInventory(
+        client,
+        inventoryRows,
+        variants.rows,
+        actorUserId,
+        "product"
+      );
+      let simpleWrittenOffQuantity = 0;
+      if (simpleInventory.rows[0]?.on_hand_quantity > 0) {
+        const level = simpleInventory.rows[0],
+          historyId = createId();
+        await client.query(
+          `INSERT INTO inventory_history
+            (id,request_id,product_id,on_hand_before,on_hand_change,on_hand_after,
+             reserved_before,reserved_change,reserved_after,available_before,
+             available_after,source,reason,source_reference_type,
+             source_reference_id,actor_user_id)
+           VALUES ($1,$2,$3,$4,$5,0,0,0,0,$4,0,'catalog_deletion',
+                   'catalog_deletion','catalog_product',$3,$6)`,
+          [
+            historyId,
+            createId(),
+            id,
+            level.on_hand_quantity,
+            -level.on_hand_quantity,
+            actorUserId,
+          ]
+        );
+        await client.query(
+          `UPDATE simple_inventory_levels SET on_hand_quantity=0,last_history_id=$2,
+             version=version+1,updated_at=now(),updated_by_user_id=$3 WHERE product_id=$1`,
+          [id, historyId, actorUserId]
+        );
+        simpleWrittenOffQuantity = level.on_hand_quantity;
+      }
+      const storageKeys = images.rows.flatMap((image) =>
+        [image.main_storage_key, image.thumbnail_storage_key].filter(Boolean)
+      );
+      if (storageKeys.length)
+        await client.query(
+          `INSERT INTO catalog_image_cleanup_queue (storage_key)
+           SELECT key FROM unnest($1::text[]) key
+           ON CONFLICT (storage_key) DO UPDATE
+           SET next_attempt_at=LEAST(catalog_image_cleanup_queue.next_attempt_at,now())`,
+          [storageKeys]
+        );
+
+      await recordAudit(client, {
+        actorUserId,
+        action: "catalog.product.deleted",
+        targetType: "catalog_product",
+        targetId: id,
+        metadata: {
+          name: row.name,
+          slug: row.slug,
+          status: row.status,
+          writtenOffInventoryQuantity:
+            writtenOffInventoryQuantity + simpleWrittenOffQuantity,
+        },
+      });
+      await client.query(
+        "DELETE FROM product_complete_look WHERE product_id=$1 OR related_product_id=$1",
+        [id]
+      );
+      await client.query(
+        "DELETE FROM product_slug_history WHERE product_id=$1",
+        [id]
+      );
+      await client.query(
+        "DELETE FROM product_quick_facts WHERE product_id=$1",
+        [id]
+      );
+      if (variantIds.length) {
+        await client.query(
+          "DELETE FROM variant_option_values WHERE variant_id=ANY($1::uuid[])",
+          [variantIds]
+        );
+        await client.query(
+          "DELETE FROM inventory_levels WHERE variant_id=ANY($1::uuid[])",
+          [variantIds]
+        );
+        await client.query("DELETE FROM product_variants WHERE product_id=$1", [
+          id,
+        ]);
+      }
+      if (simpleInventory.rowCount)
+        await client.query(
+          "DELETE FROM simple_inventory_levels WHERE product_id=$1",
+          [id]
+        );
+      await client.query(
+        `DELETE FROM product_option_values
+          WHERE option_type_id IN (SELECT id FROM product_option_types WHERE product_id=$1)`,
+        [id]
+      );
+      await client.query(
+        "DELETE FROM product_option_types WHERE product_id=$1",
+        [id]
+      );
+      await client.query("DELETE FROM product_images WHERE product_id=$1", [
+        id,
+      ]);
+      const deletedProduct = await client.query(
+        "DELETE FROM catalog_products WHERE id=$1 AND version=$2",
+        [id, version]
+      );
+      if (!deletedProduct.rowCount) throw productVersionConflict();
+      await client.query("SET CONSTRAINTS ALL IMMEDIATE");
+      await client.query("COMMIT");
+      return {
+        deletedProductId: id,
+        writtenOffInventoryQuantity:
+          writtenOffInventoryQuantity + simpleWrittenOffQuantity,
+      };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      if (["23001", "23503", "23514"].includes(error.code))
+        throw deleteBlocked(
+          "product",
+          "This product has protected dependencies. Archive this product instead."
+        );
+      translate(error);
+    } finally {
+      client.release();
+    }
+  }
+
+  async function deleteOptionValue(
+    productId,
+    optionTypeId,
+    optionValueId,
+    input,
+    actorUserId
+  ) {
+    validateUuid(productId, "Product");
+    validateUuid(optionTypeId, "Option type");
+    validateUuid(optionValueId, "Option value");
+    const version = validateVersion(input?.version),
+      client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const product = await client.query(
+        "SELECT version FROM catalog_products WHERE id=$1 FOR UPDATE",
+        [productId]
+      );
+      if (!product.rowCount)
+        throw new AppError(404, "Product not found", "PRODUCT_NOT_FOUND");
+      if (product.rows[0].version !== version) throw productVersionConflict();
+      const value = await client.query(
+        `SELECT value.* FROM product_option_values value
+          JOIN product_option_types type ON type.id=value.option_type_id
+         WHERE value.id=$1 AND type.id=$2 AND type.product_id=$3 FOR UPDATE OF value`,
+        [optionValueId, optionTypeId, productId]
+      );
+      if (!value.rowCount)
+        throw new AppError(
+          404,
+          "Option value not found",
+          "OPTION_VALUE_NOT_FOUND"
+        );
+      if (value.rows[0].is_active)
+        throw deleteBlocked(
+          "option_value",
+          "Archive this option value before permanent deletion."
+        );
+      const assigned = await client.query(
+        `SELECT variant.sku
+           FROM variant_option_values assignment
+           JOIN product_variants variant ON variant.id=assignment.variant_id
+          WHERE assignment.option_value_id=$1
+          ORDER BY variant.sku LIMIT 1`,
+        [optionValueId]
+      );
+      if (assigned.rowCount)
+        throw deleteBlocked(
+          "option_value",
+          `This option value is assigned to retained variant ${assigned.rows[0].sku}. Remove that assignment or use Remove all variants first.`
+        );
+      await client.query(
+        "SELECT set_config('cosmic_beauty.catalog_delete_scope','option_value',true)"
+      );
+      await client.query("DELETE FROM product_option_values WHERE id=$1", [
+        optionValueId,
+      ]);
+      const updated = await client.query(
+        `UPDATE catalog_products SET version=version+1,updated_at=now(),updated_by_user_id=$2
+          WHERE id=$1 AND version=$3 RETURNING version`,
+        [productId, actorUserId, version]
+      );
+      if (!updated.rowCount) throw productVersionConflict();
+      await client.query("SET CONSTRAINTS ALL IMMEDIATE");
+      await recordAudit(client, {
+        actorUserId,
+        action: "catalog.option_value.deleted",
+        targetType: "product_option_value",
+        targetId: optionValueId,
+        metadata: { productId, optionTypeId, value: value.rows[0].value },
+      });
+      await client.query("COMMIT");
+      return {
+        deletedOptionValueId: optionValueId,
+        productVersion: updated.rows[0].version,
+      };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      if (["23503", "23514"].includes(error.code))
+        throw deleteBlocked(
+          "option_value",
+          "This option value is still required by retained catalog data."
+        );
+      translate(error);
+    } finally {
+      client.release();
+    }
+  }
+
+  async function deleteOptionType(productId, optionTypeId, input, actorUserId) {
+    validateUuid(productId, "Product");
+    validateUuid(optionTypeId, "Option type");
+    const version = validateVersion(input?.version),
+      client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const product = await client.query(
+        "SELECT version FROM catalog_products WHERE id=$1 FOR UPDATE",
+        [productId]
+      );
+      if (!product.rowCount)
+        throw new AppError(404, "Product not found", "PRODUCT_NOT_FOUND");
+      if (product.rows[0].version !== version) throw productVersionConflict();
+      const type = await client.query(
+        "SELECT * FROM product_option_types WHERE id=$1 AND product_id=$2 FOR UPDATE",
+        [optionTypeId, productId]
+      );
+      if (!type.rowCount)
+        throw new AppError(
+          404,
+          "Option type not found",
+          "OPTION_TYPE_NOT_FOUND"
+        );
+      if (type.rows[0].is_active)
+        throw deleteBlocked(
+          "option_type",
+          "Archive this option type before permanent deletion."
+        );
+      const values = await client.query(
+        "SELECT id,is_active FROM product_option_values WHERE option_type_id=$1 FOR UPDATE",
+        [optionTypeId]
+      );
+      if (values.rows.some((value) => value.is_active))
+        throw deleteBlocked(
+          "option_type",
+          "Archive every value in this option type before permanent deletion."
+        );
+      const assigned = await client.query(
+        `SELECT variant.sku
+           FROM variant_option_values assignment
+           JOIN product_variants variant ON variant.id=assignment.variant_id
+          WHERE assignment.option_type_id=$1
+          ORDER BY variant.sku LIMIT 1`,
+        [optionTypeId]
+      );
+      if (assigned.rowCount)
+        throw deleteBlocked(
+          "option_type",
+          `This option is assigned to retained variant ${assigned.rows[0].sku}. Remove that assignment or use Remove all variants first.`
+        );
+      await client.query(
+        "SELECT set_config('cosmic_beauty.catalog_delete_scope','option_type',true)"
+      );
+      await client.query(
+        "DELETE FROM product_option_values WHERE option_type_id=$1",
+        [optionTypeId]
+      );
+      await client.query("DELETE FROM product_option_types WHERE id=$1", [
+        optionTypeId,
+      ]);
+      const updated = await client.query(
+        `UPDATE catalog_products SET version=version+1,updated_at=now(),updated_by_user_id=$2 WHERE id=$1 AND version=$3 RETURNING version`,
+        [productId, actorUserId, version]
+      );
+      if (!updated.rowCount) throw productVersionConflict();
+      await client.query("SET CONSTRAINTS ALL IMMEDIATE");
+      await recordAudit(client, {
+        actorUserId,
+        action: "catalog.option_type.deleted",
+        targetType: "product_option_type",
+        targetId: optionTypeId,
+        metadata: { productId, name: type.rows[0].name },
+      });
+      await client.query("COMMIT");
+      return {
+        deletedOptionTypeId: optionTypeId,
+        productVersion: updated.rows[0].version,
+      };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      if (["23503", "23514"].includes(error.code))
+        throw deleteBlocked(
+          "option_type",
+          "This option type is still required by retained catalog data."
+        );
+      translate(error);
+    } finally {
+      client.release();
+    }
+  }
+
+  async function updateVariantSku(productId, variantId, input, actorUserId) {
+    validateUuid(productId, "Product");
+    validateUuid(variantId, "Variant");
+    const sku = validateSku(input?.sku),
+      productVersion = validateVersion(input?.productVersion),
+      version = validateVersion(input?.version),
+      client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const product = await client.query(
+        "SELECT status,version FROM catalog_products WHERE id=$1 FOR UPDATE",
+        [productId]
+      );
+      if (!product.rowCount)
+        throw new AppError(404, "Product not found", "PRODUCT_NOT_FOUND");
+      if (product.rows[0].status === "archived")
+        throw new AppError(
+          409,
+          "Restore this product before editing a live SKU",
+          "PRODUCT_ARCHIVED"
+        );
+      if (product.rows[0].version !== productVersion)
+        throw productVersionConflict();
+      const updatedVariant = await client.query(
+        `UPDATE product_variants SET sku=$3,version=version+1,updated_at=now(),updated_by_user_id=$4 WHERE id=$1 AND product_id=$2 AND version=$5 RETURNING *`,
+        [variantId, productId, sku, actorUserId, version]
+      );
+      if (!updatedVariant.rowCount) throw variantVersionConflict();
+      const updatedProduct = await client.query(
+        `UPDATE catalog_products SET version=version+1,updated_at=now(),updated_by_user_id=$2 WHERE id=$1 AND version=$3 RETURNING version`,
+        [productId, actorUserId, productVersion]
+      );
+      if (!updatedProduct.rowCount) throw productVersionConflict();
+      await recordAudit(client, {
+        actorUserId,
+        action: "catalog.variant.sku_updated",
+        targetType: "product_variant",
+        targetId: variantId,
+        metadata: { sku },
+      });
+      await client.query("COMMIT");
+      return {
+        variant: publicVariant(updatedVariant.rows[0]),
+        productVersion: updatedProduct.rows[0].version,
+      };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      translate(error);
+    } finally {
+      client.release();
+    }
+  }
+
+  async function convertSellableMode(productId, input, actorUserId) {
+    validateUuid(productId, "Product");
+    const productVersion = validateVersion(input?.version),
+      targetMode = String(input?.targetMode ?? "")
+        .trim()
+        .toLowerCase();
+    if (!new Set(["simple", "configurable"]).has(targetMode))
+      throw validationError("Target selling mode is invalid");
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(
+        "SELECT set_config('cosmic_beauty.catalog_delete_scope','mode_conversion',true)"
+      );
+      const productResult = await client.query(
+        "SELECT * FROM catalog_products WHERE id=$1 FOR UPDATE",
+        [productId]
+      );
+      if (!productResult.rowCount)
+        throw new AppError(404, "Product not found", "PRODUCT_NOT_FOUND");
+      const product = productResult.rows[0];
+      if (product.version !== productVersion) throw productVersionConflict();
+      if (product.status !== "draft")
+        throw new AppError(
+          409,
+          "Selling-mode conversion is Draft-only",
+          "MODE_CONVERSION_DRAFT_ONLY"
+        );
+      if (product.sellable_mode === targetMode)
+        throw validationError("Product already uses this selling mode");
+      const transferId = createId();
+      let transferredQuantity = 0;
+      if (targetMode === "configurable") {
+        if (!Array.isArray(input.allocations))
+          throw validationError("Variant stock allocations are required");
+        const source = await client.query(
+          "SELECT * FROM simple_inventory_levels WHERE product_id=$1 FOR UPDATE",
+          [productId]
+        );
+        if (!source.rowCount)
+          throw new AppError(
+            409,
+            "Simple inventory is missing",
+            "SIMPLE_INVENTORY_MISSING"
+          );
+        if (source.rows[0].reserved_quantity)
+          throw new AppError(
+            409,
+            "Release all reservations before conversion",
+            "MODE_CONVERSION_RESERVED"
+          );
+        const variants = await client.query(
+          `SELECT variant.id,variant.sku,level.on_hand_quantity,level.reserved_quantity,level.version FROM product_variants variant JOIN inventory_levels level ON level.variant_id=variant.id WHERE variant.product_id=$1 AND variant.is_active ORDER BY variant.id FOR UPDATE OF variant,level`,
+          [productId]
+        );
+        if (!variants.rowCount)
+          throw validationError(
+            "Create at least one active target variant before conversion"
+          );
+        const allocations = new Map();
+        for (const allocation of input.allocations) {
+          const id = validateUuid(allocation?.variantId, "Variant"),
+            quantity = Number(allocation?.quantity);
+          if (!Number.isSafeInteger(quantity) || quantity < 0)
+            throw validationError(
+              "Stock allocations must be nonnegative integers"
+            );
+          if (allocations.has(id))
+            throw validationError("Each target variant may be allocated once");
+          allocations.set(id, quantity);
+        }
+        if (
+          allocations.size !== variants.rowCount ||
+          variants.rows.some((row) => !allocations.has(row.id))
+        )
+          throw validationError(
+            "Allocate stock to every active target variant"
+          );
+        if (
+          variants.rows.some(
+            (row) => row.on_hand_quantity || row.reserved_quantity
+          )
+        )
+          throw new AppError(
+            409,
+            "Target variant inventory must be empty",
+            "MODE_CONVERSION_TARGET_NOT_EMPTY"
+          );
+        transferredQuantity = [...allocations.values()].reduce(
+          (sum, value) => sum + value,
+          0
+        );
+        if (transferredQuantity !== source.rows[0].on_hand_quantity)
+          throw validationError(
+            "Allocated stock must exactly equal Simple on-hand stock"
+          );
+        if (transferredQuantity > 0) {
+          const historyId = createId(),
+            before = source.rows[0].on_hand_quantity;
+          await client.query(
+            `INSERT INTO inventory_history(id,request_id,product_id,on_hand_before,on_hand_change,on_hand_after,reserved_before,reserved_change,reserved_after,available_before,available_after,source,reason,source_reference_type,source_reference_id,actor_user_id) VALUES($1,$2,$3,$4,$5,0,0,0,0,$4,0,'catalog_mode_transfer','catalog_mode_transfer','catalog_mode_transfer',$6,$7)`,
+            [
+              historyId,
+              createId(),
+              productId,
+              before,
+              -before,
+              transferId,
+              actorUserId,
+            ]
+          );
+          await client.query(
+            `UPDATE simple_inventory_levels SET on_hand_quantity=0,last_history_id=$2,version=version+1,updated_at=now(),updated_by_user_id=$3 WHERE product_id=$1`,
+            [productId, historyId, actorUserId]
+          );
+        }
+        await client.query(
+          `UPDATE catalog_products SET sellable_mode='configurable',simple_sku=NULL,simple_sale_price_cents=NULL,simple_low_stock_threshold=NULL,version=version+1,updated_at=now(),updated_by_user_id=$2 WHERE id=$1`,
+          [productId, actorUserId]
+        );
+        await client.query(
+          "DELETE FROM simple_inventory_levels WHERE product_id=$1",
+          [productId]
+        );
+        for (const variant of variants.rows) {
+          const quantity = allocations.get(variant.id);
+          if (!quantity) continue;
+          const historyId = createId();
+          await client.query(
+            `INSERT INTO inventory_history(id,request_id,variant_id,on_hand_before,on_hand_change,on_hand_after,reserved_before,reserved_change,reserved_after,available_before,available_after,source,reason,source_reference_type,source_reference_id,actor_user_id) VALUES($1,$2,$3,0,$4,$4,0,0,0,0,$4,'catalog_mode_transfer','catalog_mode_transfer','catalog_mode_transfer',$5,$6)`,
+            [
+              historyId,
+              createId(),
+              variant.id,
+              quantity,
+              transferId,
+              actorUserId,
+            ]
+          );
+          await client.query(
+            `UPDATE inventory_levels SET on_hand_quantity=$2,last_history_id=$3,version=version+1,updated_at=now(),updated_by_user_id=$4 WHERE variant_id=$1`,
+            [variant.id, quantity, historyId, actorUserId]
+          );
+        }
+      } else {
+        if (input.confirmAggregation !== true)
+          throw validationError(
+            "Explicit stock aggregation confirmation is required"
+          );
+        const simpleSku = validateSku(input.simpleSku),
+          sale = input.simpleSalePriceCents ?? null,
+          threshold = input.simpleLowStockThreshold ?? null;
+        if (sale !== null && (!Number.isInteger(sale) || sale <= 0))
+          throw fieldError(
+            422,
+            "Sale price must be a positive USD amount.",
+            "SALE_PRICE_INVALID",
+            {
+              field: "simpleSalePriceCents",
+              entity: "product",
+              message: "Sale price must be a positive USD amount.",
+            }
+          );
+        if (sale !== null && sale >= product.base_price_cents)
+          throw productSalePriceError(product.base_price_cents);
+        if (
+          threshold !== null &&
+          (!Number.isInteger(threshold) ||
+            threshold < 0 ||
+            threshold > 2147483647)
+        )
+          throw validationError("Simple low-stock threshold is invalid");
+        const variants = await client.query(
+          `SELECT variant.id,variant.sku,level.on_hand_quantity,level.reserved_quantity FROM product_variants variant JOIN inventory_levels level ON level.variant_id=variant.id WHERE variant.product_id=$1 AND variant.is_active ORDER BY variant.id FOR UPDATE OF variant,level`,
+          [productId]
+        );
+        if (!variants.rowCount)
+          throw validationError(
+            "Configurable conversion requires at least one active source variant"
+          );
+        if (variants.rows.some((row) => row.reserved_quantity))
+          throw new AppError(
+            409,
+            "Release all reservations before conversion",
+            "MODE_CONVERSION_RESERVED"
+          );
+        transferredQuantity = variants.rows.reduce(
+          (sum, row) => sum + row.on_hand_quantity,
+          0
+        );
+        if (transferredQuantity > MAX_INVENTORY_QUANTITY)
+          throw new AppError(
+            409,
+            "Combined variant stock exceeds the Simple inventory limit",
+            "MODE_CONVERSION_STOCK_OVERFLOW"
+          );
+        for (const variant of variants.rows) {
+          if (!variant.on_hand_quantity) continue;
+          const historyId = createId();
+          await client.query(
+            `INSERT INTO inventory_history(id,request_id,variant_id,on_hand_before,on_hand_change,on_hand_after,reserved_before,reserved_change,reserved_after,available_before,available_after,source,reason,source_reference_type,source_reference_id,actor_user_id) VALUES($1,$2,$3,$4,$5,0,0,0,0,$4,0,'catalog_mode_transfer','catalog_mode_transfer','catalog_mode_transfer',$6,$7)`,
+            [
+              historyId,
+              createId(),
+              variant.id,
+              variant.on_hand_quantity,
+              -variant.on_hand_quantity,
+              transferId,
+              actorUserId,
+            ]
+          );
+          await client.query(
+            `UPDATE inventory_levels SET on_hand_quantity=0,last_history_id=$2,version=version+1,updated_at=now(),updated_by_user_id=$3 WHERE variant_id=$1`,
+            [variant.id, historyId, actorUserId]
+          );
+        }
+        await client.query(
+          "UPDATE product_variants SET is_active=false,archived_at=COALESCE(archived_at,now()),archived_by_user_id=$2,version=version+1,updated_at=now(),updated_by_user_id=$2 WHERE product_id=$1 AND is_active",
+          [productId, actorUserId]
+        );
+        await client.query(
+          "UPDATE product_option_types SET is_active=false,archived_at=COALESCE(archived_at,now()),archived_by_user_id=$2,updated_at=now(),updated_by_user_id=$2 WHERE product_id=$1 AND is_active",
+          [productId, actorUserId]
+        );
+        await client.query(
+          "UPDATE product_option_values SET is_active=false,archived_at=COALESCE(archived_at,now()),archived_by_user_id=$2,updated_at=now(),updated_by_user_id=$2 WHERE option_type_id IN(SELECT id FROM product_option_types WHERE product_id=$1) AND is_active",
+          [productId, actorUserId]
+        );
+        await client.query(
+          `UPDATE catalog_products SET sellable_mode='simple',simple_sku=$2,simple_sale_price_cents=$3,simple_low_stock_threshold=$4,version=version+1,updated_at=now(),updated_by_user_id=$5 WHERE id=$1`,
+          [productId, simpleSku, sale, threshold, actorUserId]
+        );
+        await client.query(
+          "INSERT INTO simple_inventory_levels(product_id,updated_by_user_id) VALUES($1,$2)",
+          [productId, actorUserId]
+        );
+        if (transferredQuantity > 0) {
+          const historyId = createId();
+          await client.query(
+            `INSERT INTO inventory_history(id,request_id,product_id,on_hand_before,on_hand_change,on_hand_after,reserved_before,reserved_change,reserved_after,available_before,available_after,source,reason,source_reference_type,source_reference_id,actor_user_id) VALUES($1,$2,$3,0,$4,$4,0,0,0,0,$4,'catalog_mode_transfer','catalog_mode_transfer','catalog_mode_transfer',$5,$6)`,
+            [
+              historyId,
+              createId(),
+              productId,
+              transferredQuantity,
+              transferId,
+              actorUserId,
+            ]
+          );
+          await client.query(
+            `UPDATE simple_inventory_levels SET on_hand_quantity=$2,last_history_id=$3,version=version+1,updated_at=now(),updated_by_user_id=$4 WHERE product_id=$1`,
+            [productId, transferredQuantity, historyId, actorUserId]
+          );
+        }
+      }
+      await client.query("SET CONSTRAINTS ALL IMMEDIATE");
+      await recordAudit(client, {
+        actorUserId,
+        action: "catalog.product.sellable_mode_converted",
+        targetType: "catalog_product",
+        targetId: productId,
+        metadata: {
+          from: product.sellable_mode,
+          to: targetMode,
+          transferId,
+          transferredQuantity,
+        },
+      });
+      await client.query("COMMIT");
+      return {
+        product: await getProduct(productId),
+        transferId,
+        transferredQuantity,
       };
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
@@ -1609,6 +3347,14 @@ export function createCatalogProductService({ pool }) {
             "INVALID_PRODUCT_TRANSITION"
           );
         status = "draft";
+      } else if (action === "draft") {
+        if (current.rows[0].status !== "active")
+          throw new AppError(
+            409,
+            "Only Active products can return to Draft",
+            "INVALID_PRODUCT_TRANSITION"
+          );
+        status = "draft";
       } else {
         throw new AppError(
           422,
@@ -1635,7 +3381,10 @@ export function createCatalogProductService({ pool }) {
       await client.query("SET CONSTRAINTS ALL IMMEDIATE");
       await recordAudit(client, {
         actorUserId,
-        action: `catalog.product.${action}d`,
+        action:
+          action === "draft"
+            ? "catalog.product.returned_to_draft"
+            : `catalog.product.${action}d`,
         targetType: "catalog_product",
         targetId: id,
       });
@@ -1659,6 +3408,13 @@ export function createCatalogProductService({ pool }) {
     createVariant,
     updateVariant,
     setVariantActive,
+    updateVariantSku,
+    deleteVariant,
+    removeAllVariants,
+    deleteOptionType,
+    deleteOptionValue,
+    convertSellableMode,
+    deleteProduct,
     replaceCompleteLook,
     transitionProduct,
   };

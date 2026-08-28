@@ -93,6 +93,62 @@ export function createCatalogProductController({
         n(e);
       }
     },
+    updateVariantSku: async (q, r, n) => {
+      try {
+        r.json(
+          await productService.updateVariantSku(
+            q.params.id,
+            q.params.variantId,
+            q.body,
+            q.adminUser.id
+          )
+        );
+      } catch (e) {
+        n(e);
+      }
+    },
+    convertSellableMode: async (q, r, n) => {
+      try {
+        r.json(
+          await productService.convertSellableMode(
+            q.params.id,
+            q.body,
+            q.adminUser.id
+          )
+        );
+      } catch (e) {
+        n(e);
+      }
+    },
+    deleteOptionType: async (q, r, n) => {
+      try {
+        r.json(
+          await productService.deleteOptionType(
+            q.params.id,
+            q.params.optionTypeId,
+            q.body,
+            q.adminUser.id
+          )
+        );
+      } catch (e) {
+        n(e);
+      }
+    },
+    deleteOptionValue: async (q, r, n) => {
+      try {
+        r.json(
+          await productService.deleteOptionValue(
+            q.params.id,
+            q.params.optionTypeId,
+            q.params.optionValueId,
+            q.body,
+            q.adminUser.id
+          )
+        );
+      } catch (e) {
+        n(e);
+      }
+    },
     setVariantActive: async (q, r, n) => {
       try {
         r.json(
@@ -100,6 +156,46 @@ export function createCatalogProductController({
             q.params.id,
             q.params.variantId,
             q.params.action === "reactivate",
+            q.body,
+            q.adminUser.id
+          )
+        );
+      } catch (e) {
+        n(e);
+      }
+    },
+    deleteVariant: async (q, r, n) => {
+      try {
+        r.json(
+          await productService.deleteVariant(
+            q.params.id,
+            q.params.variantId,
+            q.body,
+            q.adminUser.id
+          )
+        );
+      } catch (e) {
+        n(e);
+      }
+    },
+    removeAllVariants: async (q, r, n) => {
+      try {
+        r.json(
+          await productService.removeAllVariants(
+            q.params.id,
+            q.body,
+            q.adminUser.id
+          )
+        );
+      } catch (e) {
+        n(e);
+      }
+    },
+    deleteProduct: async (q, r, n) => {
+      try {
+        r.json(
+          await productService.deleteProduct(
+            q.params.id,
             q.body,
             q.adminUser.id
           )

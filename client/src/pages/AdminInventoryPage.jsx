@@ -95,7 +95,16 @@ export default function AdminInventoryPage() {
           pageSize: PAGE_SIZE,
         });
         if (sequence !== requestSequence.current) return "stale";
-        setItems(response.inventory);
+        setItems(
+          response.inventory.map((item) => ({
+            ...item,
+            variantId: item.sellableId ?? item.variantId,
+            variantVersion:
+              item.sellableType === "simple"
+                ? item.productVersion
+                : item.variantVersion,
+          }))
+        );
         setPagination(
           response.pagination || {
             page,
@@ -111,7 +120,7 @@ export default function AdminInventoryPage() {
         if (announce) {
           const count = response.inventory.length;
           setAnnouncement(
-            `Inventory results loaded. ${count} variant${count === 1 ? "" : "s"} on page ${response.pagination?.page || page}.`
+            `Inventory results loaded. ${count} sellable item${count === 1 ? "" : "s"} on page ${response.pagination?.page || page}.`
           );
         }
         return "success";
@@ -435,7 +444,7 @@ export default function AdminInventoryPage() {
       </p>
       <CatalogFilters
         search={search}
-        searchPlaceholder="Product name, SKU, or variant description"
+        searchPlaceholder="Product name, SKU, or variation description"
         onSearch={(value) => {
           setSearch(value);
           setPage(1);
@@ -509,7 +518,7 @@ export default function AdminInventoryPage() {
               </caption>
               <thead>
                 <tr>
-                  <th scope="col">Product / Variant / SKU</th>
+                  <th scope="col">Product / Variation / SKU</th>
                   <th scope="col">On hand</th>
                   <th scope="col">Reserved</th>
                   <th scope="col">Available</th>

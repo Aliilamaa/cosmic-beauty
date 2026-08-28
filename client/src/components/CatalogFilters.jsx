@@ -1,7 +1,7 @@
 export default function CatalogFilters({
   search,
   onSearch,
-  searchPlaceholder = "Name, slug, or SKU",
+  searchPlaceholder = "Name or SKU",
   status = "",
   onStatus,
   categoryId = "",

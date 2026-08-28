@@ -82,6 +82,18 @@ async function withCatalogParserServer(callback) {
       received.push(body);
       return { version: 2 };
     },
+    deleteVariant: async (productId, variantId, body) => {
+      received.push({ operation: "deleteVariant", productId, variantId, body });
+      return { deletedVariantId: variantId, productVersion: 2 };
+    },
+    removeAllVariants: async (productId, body) => {
+      received.push({ operation: "removeAllVariants", productId, body });
+      return { removedVariantCount: 2, transferredQuantity: 3 };
+    },
+    deleteProduct: async (productId, body) => {
+      received.push({ operation: "deleteProduct", productId, body });
+      return { deletedProductId: productId };
+    },
   };
   const unusedService = new Proxy({}, { get: () => async () => ({}) });
   const app = express();
@@ -230,6 +242,80 @@ test("only authenticated trusted CSRF-valid large catalog mutations reach the on
   });
 });
 
+test("catalog deletion and Remove all variants are Admin-only protected JSON mutations", async () => {
+  await withCatalogParserServer(async (baseUrl, received) => {
+    const variantId = "00000000-0000-4000-8000-000000000002",
+      productPath = `${baseUrl}/api/admin/catalog/products/${PRODUCT_ID}`,
+      variantPath = `${productPath}/variants/${variantId}`,
+      removeAllPath = `${productPath}/variants/remove-all`,
+      body = JSON.stringify({ version: 1, productVersion: 1 });
+
+    for (const [path, method] of [
+      [productPath, "DELETE"],
+      [variantPath, "DELETE"],
+      [removeAllPath, "POST"],
+    ]) {
+      const staff = await fetch(path, {
+        method,
+        headers: protectedHeaders(),
+        body,
+      });
+      assert.equal(staff.status, 403);
+    }
+    assert.equal(received.length, 0);
+
+    const variant = await fetch(variantPath, {
+      method: "DELETE",
+      headers: protectedHeaders({ "x-test-role": "admin" }),
+      body,
+    });
+    assert.equal(variant.status, 200);
+    const removeAllBody = {
+      version: 2,
+      productSku: "NORMAL-01",
+      confirmRemoval: true,
+    };
+    const removeAll = await fetch(removeAllPath, {
+      method: "POST",
+      headers: protectedHeaders({ "x-test-role": "admin" }),
+      body: JSON.stringify(removeAllBody),
+    });
+    assert.equal(removeAll.status, 200);
+    const product = await fetch(productPath, {
+      method: "DELETE",
+      headers: protectedHeaders({ "x-test-role": "admin" }),
+      body: JSON.stringify({ version: 1 }),
+    });
+    assert.equal(product.status, 200);
+    assert.deepEqual(received, [
+      {
+        operation: "deleteVariant",
+        productId: PRODUCT_ID,
+        variantId,
+        body: { version: 1, productVersion: 1 },
+      },
+      {
+        operation: "removeAllVariants",
+        productId: PRODUCT_ID,
+        body: removeAllBody,
+      },
+      {
+        operation: "deleteProduct",
+        productId: PRODUCT_ID,
+        body: { version: 1 },
+      },
+    ]);
+
+    const untrusted = await fetch(productPath, {
+      method: "DELETE",
+      headers: protectedHeaders({ origin: "https://foreign.example" }),
+      body: JSON.stringify({ version: 1 }),
+    });
+    assert.equal(untrusted.status, 403);
+    assert.equal(received.length, 3);
+  });
+});
+
 test("catalog deadlocks are returned as controlled retry conflicts", async () => {
   const client = {
     query: async (sql) => {
@@ -252,6 +338,139 @@ test("catalog deadlocks are returned as controlled retry conflicts", async () =>
       return true;
     }
   );
+});
+
+test("product creation generates a locked unique slug and ignores a supplied Admin slug", async () => {
+  let insertedValues;
+  const client = {
+    async query(sql, values) {
+      if (["BEGIN", "COMMIT"].includes(sql)) return { rows: [] };
+      if (sql.includes("pg_advisory_xact_lock")) return { rows: [{}] };
+      if (sql.includes("SELECT normalized_slug slug"))
+        return {
+          rows: [{ slug: "moon-cream" }, { slug: "moon-cream-2" }],
+        };
+      if (sql.includes("INSERT INTO catalog_products")) {
+        insertedValues = values;
+        return {
+          rowCount: 1,
+          rows: [
+            {
+              id: values[0],
+              name: values[1],
+              slug: values[2],
+              status: "draft",
+              is_featured: false,
+              version: 1,
+            },
+          ],
+        };
+      }
+      if (sql.includes("INSERT INTO audit_events")) return { rowCount: 1 };
+      throw new Error(`Unexpected SQL: ${sql}`);
+    },
+    release() {},
+  };
+  const product = await createCatalogProductService({
+    pool: { connect: async () => client },
+  }).createProduct(
+    { name: "Moon Cream", slug: "admin-supplied-slug" },
+    PRODUCT_ID
+  );
+
+  assert.equal(insertedValues[2], "moon-cream-3");
+  assert.equal(product.slug, "moon-cream-3");
+});
+
+test("database SKU conflicts return stable safe field metadata", async () => {
+  const client = {
+    async query(sql) {
+      if (["BEGIN", "ROLLBACK"].includes(sql)) return { rows: [] };
+      if (sql.includes("pg_advisory_xact_lock")) return { rows: [{}] };
+      if (sql.includes("SELECT normalized_slug slug")) return { rows: [] };
+      if (sql.includes("INSERT INTO catalog_products")) {
+        const error = new Error("synthetic unique violation");
+        error.code = "23505";
+        error.constraint = "catalog_skus_pkey";
+        throw error;
+      }
+      throw new Error(`Unexpected SQL: ${sql}`);
+    },
+    release() {},
+  };
+
+  await assert.rejects(
+    createCatalogProductService({
+      pool: { connect: async () => client },
+    }).createProduct(
+      { name: "Moon Cream", sellableMode: "simple", simpleSku: "MOON-01" },
+      PRODUCT_ID
+    ),
+    (error) => {
+      assert.equal(error.code, "SKU_CONFLICT");
+      assert.equal(error.message, "SKU ‘MOON-01’ is already in use.");
+      assert.deepEqual(error.details.fields, [
+        {
+          field: "simpleSku",
+          entity: "product",
+          entityId: error.details.fields[0].entityId,
+          message: "SKU ‘MOON-01’ is already in use.",
+        },
+      ]);
+      assert.doesNotMatch(error.message, /catalog_skus_pkey/);
+      return true;
+    }
+  );
+});
+
+test("product rename keeps the established slug stable", async () => {
+  let updateSql = "";
+  const current = {
+    id: PRODUCT_ID,
+    name: "Moon Cream",
+    slug: "moon-cream",
+    status: "draft",
+    version: 1,
+    sellable_mode: "simple",
+    base_price_cents: null,
+    simple_sku: null,
+    simple_sale_price_cents: null,
+    simple_low_stock_threshold: null,
+    is_featured: false,
+  };
+  const client = {
+    async query(sql, values) {
+      if (["BEGIN", "COMMIT"].includes(sql) || sql.startsWith("SET "))
+        return { rows: [] };
+      if (sql.includes("SELECT * FROM catalog_products"))
+        return { rowCount: 1, rows: [current] };
+      if (sql.includes("SELECT count(*)::integer count FROM product_variants"))
+        return { rowCount: 1, rows: [{ count: 0 }] };
+      if (sql.includes("UPDATE catalog_products")) {
+        updateSql = sql;
+        return {
+          rowCount: 1,
+          rows: [{ ...current, name: values[1], version: 2 }],
+        };
+      }
+      if (sql.includes("FROM product_variants"))
+        return { rowCount: 0, rows: [] };
+      if (sql.includes("INSERT INTO audit_events")) return { rowCount: 1 };
+      throw new Error(`Unexpected SQL: ${sql}`);
+    },
+    release() {},
+  };
+  const product = await createCatalogProductService({
+    pool: { connect: async () => client },
+  }).updateProduct(
+    PRODUCT_ID,
+    { name: "Renamed Cream", slug: "attempted-change", version: 1 },
+    PRODUCT_ID
+  );
+
+  assert.doesNotMatch(updateSql, /\bslug\s*=/i);
+  assert.equal(product.name, "Renamed Cream");
+  assert.equal(product.slug, "moon-cream");
 });
 
 test("Similar Products has a fixed database limit of six", async () => {
@@ -295,6 +514,9 @@ test("product listing defaults to non-Archived and returns filterable pagination
             version: 1,
             is_featured: true,
             image_count: 1,
+            primary_image_id: "00000000-0000-4000-8000-000000000009",
+            primary_image_version: 4,
+            primary_image_alt_text: "Moon jar",
             variant_count: 2,
             minimum_price_cents: 1000,
             maximum_price_cents: 2000,
@@ -318,9 +540,18 @@ test("product listing defaults to non-Archived and returns filterable pagination
   assert.match(statement, /product\.status<>'archived'/);
   assert.match(statement, /variant_count/);
   assert.match(statement, /minimum_price_cents/);
+  assert.match(statement, /image_summary\.primary_image_id/);
+  assert.match(statement, /image_summary\.primary_image_version/);
+  assert.match(statement, /image_summary\.primary_image_alt_text/);
+  assert.match(statement, /HAVING product\.sellable_mode='configurable'/);
   assert.match(statement, /LIMIT \$3 OFFSET \$4/);
   assert.deepEqual(parameters, ["%moon%", true, 5, 5]);
   assert.equal(result.products[0].stockState, "in_stock");
+  assert.deepEqual(result.products[0].primaryImage, {
+    id: "00000000-0000-4000-8000-000000000009",
+    version: 4,
+    altText: "Moon jar",
+  });
   assert.deepEqual(result.pagination, {
     page: 2,
     pageSize: 5,
@@ -481,6 +712,7 @@ test("product service exposes retained separate variant lifecycle operations", (
   assert.equal(typeof service.createVariant, "function");
   assert.equal(typeof service.updateVariant, "function");
   assert.equal(typeof service.setVariantActive, "function");
+  assert.equal(typeof service.removeAllVariants, "function");
 });
 
 function guardedTransactionClient(respond) {
@@ -538,13 +770,16 @@ test("configuration fixture reads query a transaction client sequentially", asyn
   const optionTypeId = "00000000-0000-4000-8000-000000000002";
   const client = guardedTransactionClient((sql) => {
     if (["BEGIN", "ROLLBACK"].includes(sql)) return { rows: [] };
-    if (
-      sql.includes(
-        "SELECT status,version,base_price_cents FROM catalog_products"
-      )
-    )
+    if (sql.includes("SELECT * FROM catalog_products"))
       return {
-        rows: [{ status: "draft", version: 1, base_price_cents: 100 }],
+        rows: [
+          {
+            status: "draft",
+            version: 1,
+            base_price_cents: 100,
+            sellable_mode: "configurable",
+          },
+        ],
         rowCount: 1,
       };
     if (sql.includes("SELECT * FROM product_option_types"))
@@ -607,13 +842,16 @@ test("variant creation and reactivation fail cleanly at 500 active variants", as
     return {
       async query(sql) {
         if (["BEGIN", "ROLLBACK"].includes(sql)) return { rows: [] };
-        if (
-          sql.includes(
-            "SELECT status,version,base_price_cents FROM catalog_products"
-          )
-        )
+        if (sql.includes("SELECT status,version,base_price_cents"))
           return {
-            rows: [{ status: "draft", version: 1, base_price_cents: 100 }],
+            rows: [
+              {
+                status: "draft",
+                version: 1,
+                base_price_cents: 100,
+                sellable_mode: "configurable",
+              },
+            ],
             rowCount: 1,
           };
         if (sql.includes("SELECT is_active FROM product_variants"))

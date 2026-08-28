@@ -37,6 +37,10 @@ button.secondary {
   background: var(--accent);
   text-decoration: none;
 }
+.button-link.secondary {
+  color: var(--ink);
+  background: #eee8ef;
+}
 button:focus-visible,
 a:focus-visible,
 input:focus-visible,
@@ -277,6 +281,43 @@ textarea {
 .table-wrap {
   max-width: 100%;
   overflow-x: auto;
+}
+.product-list-identity,
+.product-editor-identity {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+.product-editor-header-actions {
+  align-items: center;
+  justify-content: flex-end;
+}
+.product-thumbnail {
+  flex: 0 0 auto;
+  object-fit: cover;
+  border: 1px solid var(--border-color, #d8d8d8);
+  border-radius: 0.5rem;
+  background: #f5f5f5;
+}
+.product-thumbnail-list {
+  width: 52px;
+  height: 52px;
+}
+.product-thumbnail-header {
+  width: 72px;
+  height: 72px;
+}
+.product-thumbnail-placeholder {
+  display: grid;
+  place-items: center;
+  color: #666;
+  font-size: 0.65rem;
+  line-height: 1.1;
+  text-align: center;
+}
+.invalid-card {
+  border-color: #b42318;
+  box-shadow: 0 0 0 1px #b42318;
 }
 .users-heading-row {
   display: flex;
@@ -923,6 +964,9 @@ td {
   .users-heading-row {
     align-items: stretch;
     flex-direction: column;
+  }
+  .product-editor-header-actions {
+    justify-content: flex-start;
   }
   .admin-users-page .action-list button,
   .users-heading-row button {

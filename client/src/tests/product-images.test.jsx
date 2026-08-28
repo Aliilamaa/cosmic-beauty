@@ -11,6 +11,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import ProductImageManager from "../components/ProductImageManager.jsx";
 import {
   archiveProductImage,
+  productImageUrl,
   reorderProductImages,
   replaceProductImage,
   restoreProductImage,
@@ -77,6 +78,16 @@ function deferred() {
   });
   return { promise, resolve, reject };
 }
+
+it("versions both image rendition URLs so replacements bypass stale caches", async () => {
+  renderManager({ images: [image({ version: 7 })] });
+  expect(productImageUrl).toHaveBeenCalledWith("image-id", "main", 7);
+  expect(productImageUrl).toHaveBeenCalledWith("image-id", "thumbnail", 7);
+  const actualCatalogApi = await vi.importActual("../services/catalogApi.js");
+  expect(actualCatalogApi.productImageUrl("image-id", "main", 7)).toMatch(
+    /\/image-id\/main\?v=7$/
+  );
+});
 
 beforeEach(() => vi.clearAllMocks());
 
@@ -385,8 +396,11 @@ it("uses Refresh gallery for ambiguous failures without blindly retrying the mut
   );
   renderManager({ images: [image()] }, { onChanged });
   await user.click(
-    screen.getByRole("button", { name: "Archive Synthetic product" })
+    screen.getByRole("button", {
+      name: "Remove Synthetic product from gallery",
+    })
   );
+  await user.click(screen.getByRole("button", { name: "Remove from gallery" }));
   const refresh = await screen.findByRole("button", {
     name: /refresh gallery to verify/i,
   });
@@ -413,15 +427,21 @@ it("offers the page conflict reload only for optimistic image conflicts", async 
     );
   renderManager({ images: [image()] }, { onConflict });
   await user.click(
-    screen.getByRole("button", { name: "Archive Synthetic product" })
+    screen.getByRole("button", {
+      name: "Remove Synthetic product from gallery",
+    })
   );
+  await user.click(screen.getByRole("button", { name: "Remove from gallery" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "Image is referenced"
   );
   expect(onConflict).not.toHaveBeenCalled();
   await user.click(
-    screen.getByRole("button", { name: "Archive Synthetic product" })
+    screen.getByRole("button", {
+      name: "Remove Synthetic product from gallery",
+    })
   );
+  await user.click(screen.getByRole("button", { name: "Remove from gallery" }));
   await waitFor(() => expect(onConflict).toHaveBeenCalledOnce());
 });
 
@@ -497,7 +517,9 @@ it("hides image lifecycle mutations while the product is Archived", () => {
     screen.queryByRole("button", { name: "Replace Active image" })
   ).not.toBeInTheDocument();
   expect(
-    screen.queryByRole("button", { name: "Archive Active image" })
+    screen.queryByRole("button", {
+      name: "Remove Active image from gallery",
+    })
   ).not.toBeInTheDocument();
   expect(
     screen.queryByRole("button", { name: "Restore Archived image" })
@@ -550,8 +572,11 @@ it("keeps one stable polite status region and separate request alerts", async ()
   expect(status).toHaveAttribute("aria-live", "polite");
   expect(status).toHaveAttribute("aria-atomic", "true");
   await user.click(
-    screen.getByRole("button", { name: "Archive Synthetic product" })
+    screen.getByRole("button", {
+      name: "Remove Synthetic product from gallery",
+    })
   );
+  await user.click(screen.getByRole("button", { name: "Remove from gallery" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "Image cannot be archived"
   );
@@ -620,7 +645,7 @@ it("uses product-specific button names, explicit button types, and native keyboa
     name: "Replace Synthetic product",
   });
   const archive = screen.getByRole("button", {
-    name: "Archive Synthetic product",
+    name: "Remove Synthetic product from gallery",
   });
   for (const control of [edit, replace, archive]) {
     expect(control).toHaveAttribute("type", "button");
@@ -735,8 +760,11 @@ it("keeps logical focus through reorder boundaries and archive and restore", asy
   await waitFor(() => expect(later).toHaveFocus());
 
   await user.click(
-    screen.getByRole("button", { name: "Archive Second image" })
+    screen.getByRole("button", {
+      name: "Remove Second image from gallery",
+    })
   );
+  await user.click(screen.getByRole("button", { name: "Remove from gallery" }));
   const restore = await screen.findByRole("button", {
     name: "Restore Second image",
   });
@@ -765,9 +793,10 @@ it("focuses invalid fields and returns controlled failures to their originating 
   );
 
   const archive = screen.getByRole("button", {
-    name: "Archive Synthetic product",
+    name: "Remove Synthetic product from gallery",
   });
   await user.click(archive);
+  await user.click(screen.getByRole("button", { name: "Remove from gallery" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Archive blocked");
   await waitFor(() => expect(archive).toHaveFocus());
 
@@ -790,8 +819,11 @@ it("does not move focus to a mutation action before an ambiguous result is refre
   renderManager({ images: [image()] }, { onChanged });
 
   await user.click(
-    screen.getByRole("button", { name: "Archive Synthetic product" })
+    screen.getByRole("button", {
+      name: "Remove Synthetic product from gallery",
+    })
   );
+  await user.click(screen.getByRole("button", { name: "Remove from gallery" }));
   const refresh = await screen.findByRole("button", {
     name: /refresh gallery to verify/i,
   });
@@ -799,7 +831,9 @@ it("does not move focus to a mutation action before an ambiguous result is refre
   await user.click(refresh);
   expect(refresh).toHaveFocus();
   expect(
-    screen.getByRole("button", { name: "Archive Synthetic product" })
+    screen.getByRole("button", {
+      name: "Remove Synthetic product from gallery",
+    })
   ).not.toHaveFocus();
   refreshRequest.reject(new Error("Still unavailable"));
   await waitFor(() => expect(refresh).toHaveFocus());

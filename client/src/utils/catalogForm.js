@@ -1,6 +1,5 @@
 export const emptyProduct = {
   name: "",
-  slug: "",
   brandId: "",
   categoryId: "",
   description: "",
@@ -8,15 +7,12 @@ export const emptyProduct = {
   howToUse: "",
   warnings: "",
   basePriceCents: null,
+  sellableMode: "simple",
+  simpleSku: "",
+  simpleSalePriceCents: null,
+  simpleLowStockThreshold: null,
   isFeatured: false,
 };
-export function slugify(value) {
-  return value
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "");
-}
 export function dollarsToCents(value) {
   return parseDollarsToCents(value, false);
 }

@@ -17,9 +17,12 @@ const ADJUSTMENT_REASONS = new Set([
   "other",
 ]);
 
-function fail(message) {
-  throw new AppError(422, message, "CATALOG_VALIDATION_ERROR");
+function fail(message, code = "CATALOG_VALIDATION_ERROR", details = null) {
+  const error = new AppError(422, message, code);
+  if (details) error.details = details;
+  throw error;
 }
+const usd = (value) => `$${(value / 100).toFixed(2)}`;
 function text(value, name, max, { optional = false } = {}) {
   if ((value === null || value === undefined || value === "") && optional)
     return null;
@@ -84,12 +87,68 @@ function cents(value, name, optional = false) {
     fail(`${name} must be a positive integer amount in USD cents`);
   return value;
 }
+export function validateSku(value, name = "SKU", { optional = false } = {}) {
+  if ((value === null || value === undefined || value === "") && optional)
+    return null;
+  const sku = text(value, name, 64).toUpperCase();
+  if (!SKU.test(sku))
+    fail(
+      `${name} must be 2 to 64 characters using letters, numbers, periods, underscores, or hyphens`
+    );
+  return sku;
+}
 export function validateProduct(input) {
   const name = text(input?.name, "Product name", 160);
   const version = input?.version;
   if (version !== undefined) validateVersion(version);
   if (input?.isFeatured !== undefined && typeof input.isFeatured !== "boolean")
     fail("Featured must be true or false");
+  const basePriceCents = Object.prototype.hasOwnProperty.call(
+      input ?? {},
+      "basePriceCents"
+    )
+      ? validateBasePriceCents(input.basePriceCents)
+      : undefined,
+    simpleSalePriceCents = Object.prototype.hasOwnProperty.call(
+      input ?? {},
+      "simpleSalePriceCents"
+    )
+      ? cents(input.simpleSalePriceCents, "Product sale price", true)
+      : undefined,
+    simpleLowStockThreshold = input?.simpleLowStockThreshold;
+  if (
+    simpleLowStockThreshold !== undefined &&
+    simpleLowStockThreshold !== null &&
+    (!Number.isInteger(simpleLowStockThreshold) ||
+      simpleLowStockThreshold < 0 ||
+      simpleLowStockThreshold > POSTGRES_INTEGER_MAX)
+  )
+    fail("Product low-stock threshold must be a non-negative integer");
+  if (
+    simpleSalePriceCents !== undefined &&
+    simpleSalePriceCents !== null &&
+    basePriceCents !== undefined &&
+    basePriceCents !== null &&
+    simpleSalePriceCents >= basePriceCents
+  )
+    fail(
+      `Sale price must be lower than the regular price of ${usd(basePriceCents)}.`,
+      "SALE_PRICE_INVALID",
+      {
+        fields: [
+          {
+            field: "simpleSalePriceCents",
+            entity: "product",
+            message: `Sale price must be lower than the regular price of ${usd(basePriceCents)}.`,
+          },
+        ],
+      }
+    );
+  if (
+    input?.sellableMode !== undefined &&
+    !["simple", "configurable"].includes(input.sellableMode)
+  )
+    fail("Selling mode is invalid");
   return {
     name,
     slug: validateSlug(input?.slug || slugify(name)),
@@ -106,12 +165,16 @@ export function validateProduct(input) {
     howToUse: text(input?.howToUse, "How to Use", 10000, { optional: true }),
     warnings: text(input?.warnings, "Warnings", 10000, { optional: true }),
     isFeatured: input?.isFeatured ?? false,
-    basePriceCents: Object.prototype.hasOwnProperty.call(
-      input ?? {},
-      "basePriceCents"
-    )
-      ? validateBasePriceCents(input.basePriceCents)
+    basePriceCents,
+    sellableMode: input?.sellableMode,
+    simpleSku: Object.prototype.hasOwnProperty.call(input ?? {}, "simpleSku")
+      ? validateSku(input.simpleSku, "Product SKU", { optional: true })
       : undefined,
+    simpleSalePriceCents,
+    simpleLowStockThreshold:
+      simpleLowStockThreshold === undefined
+        ? undefined
+        : (simpleLowStockThreshold ?? null),
     version,
   };
 }
@@ -124,11 +187,7 @@ export function validateQuickFacts(input) {
   }));
 }
 export function validateVariant(input) {
-  const sku = text(input?.sku, "SKU", 64).toUpperCase();
-  if (!SKU.test(sku))
-    fail(
-      "SKU must be 2 to 64 characters using letters, numbers, periods, underscores, or hyphens"
-    );
+  const sku = validateSku(input?.sku);
   if (
     input?.isRegularPriceOverridden !== undefined &&
     typeof input.isRegularPriceOverridden !== "boolean"
@@ -147,7 +206,20 @@ export function validateVariant(input) {
     salePriceCents !== null &&
     salePriceCents >= regularPriceCents
   )
-    fail("Sale price must be lower than regular price");
+    fail(
+      `Sale price must be lower than the regular price of ${usd(regularPriceCents)}.`,
+      "SALE_PRICE_INVALID",
+      {
+        fields: [
+          {
+            field: "salePriceCents",
+            entity: "variation",
+            entityId: input?.id ?? null,
+            message: `Sale price must be lower than the regular price of ${usd(regularPriceCents)}.`,
+          },
+        ],
+      }
+    );
   const threshold = input?.lowStockThreshold;
   if (
     threshold !== null &&

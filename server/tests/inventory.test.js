@@ -154,9 +154,9 @@ test("inventory listing excludes Archived/inactive records and paginates stock-s
     page: 2,
     pageSize: 3,
   });
-  assert.match(statement, /product\.status<>'archived'/);
+  assert.match(statement, /product_status<>'archived'/);
   assert.match(statement, /variant\.is_active/);
-  assert.match(statement, /level\.available_quantity>0/);
+  assert.match(statement, /available_quantity>0/);
   assert.match(statement, /level\.version inventory_version/);
   assert.match(statement, /variant\.version variant_version/);
   assert.match(statement, /product\.version product_version/);
@@ -166,6 +166,8 @@ test("inventory listing excludes Archived/inactive records and paginates stock-s
   );
   assert.deepEqual(parameters, ["moon", 3, 3]);
   assert.deepEqual(result.inventory[0], {
+    sellableId: IDS.variant,
+    sellableType: "variant",
     variantId: IDS.variant,
     productId: "product",
     productName: "Moon Cream",

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import CatalogFilters from "../components/CatalogFilters.jsx";
 import CatalogStatusBadge from "../components/CatalogStatusBadge.jsx";
+import ProductThumbnail from "../components/ProductThumbnail.jsx";
 import {
   listBrands,
   listCategories,
@@ -23,7 +24,10 @@ function priceSummary(product) {
 }
 
 export default function AdminProductsPage() {
-  const [products, setProducts] = useState([]),
+  const location = useLocation(),
+    navigate = useNavigate(),
+    [notice] = useState(() => location.state?.message || ""),
+    [products, setProducts] = useState([]),
     [categories, setCategories] = useState([]),
     [brands, setBrands] = useState([]),
     [filters, setFilters] = useState({
@@ -39,6 +43,13 @@ export default function AdminProductsPage() {
     [loading, setLoading] = useState(true),
     [error, setError] = useState(""),
     requestSequence = useRef(0);
+
+  useEffect(() => {
+    if (!location.state?.message) return;
+    const nextState = { ...location.state };
+    delete nextState.message;
+    navigate(location.pathname, { replace: true, state: nextState });
+  }, [location.pathname, location.state, navigate]);
 
   useEffect(() => {
     let active = true;
@@ -94,13 +105,16 @@ export default function AdminProductsPage() {
         <div>
           <h2>Products</h2>
           <p>
-            Create Draft products, variants, images and recommendations before
+            Create Draft products, variations, images and recommendations before
             activation.
           </p>
         </div>
         <Link className="button-link" to="/admin/products/new">
           New product
         </Link>
+      </div>
+      <div className="status-region" role="status" aria-live="polite">
+        {notice ? <p className="success-message">{notice}</p> : null}
       </div>
       <CatalogFilters
         search={filters.search}
@@ -130,7 +144,7 @@ export default function AdminProductsPage() {
               <th>Product</th>
               <th>Brand / Category</th>
               <th>Status</th>
-              <th>Variants / Price</th>
+              <th>Variations / Price</th>
               <th>Images</th>
               <th>Inventory</th>
               <th>Actions</th>
@@ -140,8 +154,13 @@ export default function AdminProductsPage() {
             {products.map((product) => (
               <tr key={product.id}>
                 <td>
-                  <strong>{product.name}</strong>
-                  <small className="block-muted">/{product.slug}</small>
+                  <div className="product-list-identity">
+                    <ProductThumbnail
+                      image={product.primaryImage}
+                      productName={product.name}
+                    />
+                    <strong>{product.name}</strong>
+                  </div>
                 </td>
                 <td>
                   {product.brandName || "Not set"}

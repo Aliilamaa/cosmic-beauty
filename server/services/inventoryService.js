@@ -37,6 +37,8 @@ function publicInventory(row) {
   const effectiveThreshold = Number(row.effective_low_stock_threshold);
   const available = Number(row.available_quantity);
   return {
+    sellableId: row.sellable_id ?? row.variant_id,
+    sellableType: row.sellable_type ?? "variant",
     variantId: row.variant_id,
     productId: row.product_id,
     productName: row.product_name,
@@ -90,6 +92,11 @@ function publicHistory(row) {
     id: row.id,
     requestId: row.request_id,
     variantId: row.variant_id,
+    sellableType: row.sellable_kind_snapshot,
+    productIdSnapshot: row.product_id_snapshot,
+    variantIdSnapshot: row.variant_id_snapshot,
+    productNameSnapshot: row.product_name_snapshot,
+    skuSnapshot: row.sku_snapshot,
     quantityBefore: row.on_hand_before,
     quantityChange: row.on_hand_change,
     quantityAfter: row.on_hand_after,
@@ -152,41 +159,58 @@ export function createInventoryService({ pool }) {
       throw validationError("Stock-state filter is invalid");
     const values = [search];
     const where = [
-      "product.status<>'archived'",
-      "variant.is_active",
-      "($1='' OR product.name ILIKE '%' || $1 || '%' OR variant.sku ILIKE '%' || $1 || '%' OR variant.id::text ILIKE '%' || $1 || '%')",
+      "product_status<>'archived'",
+      "($1='' OR product_name ILIKE '%' || $1 || '%' OR sku ILIKE '%' || $1 || '%' OR sellable_id::text ILIKE '%' || $1 || '%')",
     ];
-    if (stockState === "sold_out") where.push("level.available_quantity<=0");
+    if (stockState === "sold_out") where.push("available_quantity<=0");
     else if (stockState === "low_stock")
       where.push(
-        "level.available_quantity>0 AND level.available_quantity<=COALESCE(variant.low_stock_threshold,5)"
+        "available_quantity>0 AND available_quantity<=effective_low_stock_threshold"
       );
     else if (stockState === "in_stock")
-      where.push(
-        "level.available_quantity>COALESCE(variant.low_stock_threshold,5)"
-      );
+      where.push("available_quantity>effective_low_stock_threshold");
     values.push(pageSize, offset);
     const result = await pool.query(
-      `SELECT level.*,level.version inventory_version,
-              variant.product_id,variant.sku,variant.low_stock_threshold,
-              COALESCE(variant.low_stock_threshold,5) effective_low_stock_threshold,
-              variant.version variant_version,product.version product_version,
-              product.name product_name,count(*) OVER()::integer total_count
-         FROM inventory_levels level
-         JOIN product_variants variant ON variant.id=level.variant_id
-         JOIN catalog_products product ON product.id=variant.product_id
+      `WITH sellables AS (
+         SELECT variant.id sellable_id,'variant'::text sellable_type,variant.id variant_id,
+                variant.product_id,variant.sku,variant.low_stock_threshold,
+                COALESCE(variant.low_stock_threshold,5) effective_low_stock_threshold,
+                level.on_hand_quantity,level.reserved_quantity,level.available_quantity,
+                level.version inventory_version,level.updated_at,variant.version variant_version,
+                product.version product_version,product.name product_name,product.status product_status
+           FROM inventory_levels level JOIN product_variants variant ON variant.id=level.variant_id
+           JOIN catalog_products product ON product.id=variant.product_id
+          WHERE variant.is_active AND product.sellable_mode='configurable'
+         UNION ALL
+         SELECT product.id,'simple'::text,NULL::uuid,product.id,product.simple_sku,
+                product.simple_low_stock_threshold,COALESCE(product.simple_low_stock_threshold,5),
+                level.on_hand_quantity,level.reserved_quantity,level.available_quantity,
+                level.version,level.updated_at,NULL::integer,product.version,product.name,product.status
+           FROM simple_inventory_levels level JOIN catalog_products product ON product.id=level.product_id
+          WHERE product.sellable_mode='simple'
+       )
+       SELECT sellables.*,count(*) OVER()::integer total_count FROM sellables
         WHERE ${where.join(" AND ")}
-        ORDER BY product.normalized_slug,variant.sku,variant.id
+        ORDER BY lower(product_name),sku,sellable_id
         LIMIT $2 OFFSET $3`,
       values
     );
     let total = Number(result.rows[0]?.total_count ?? 0);
     if (result.rowCount === 0 && page > 1) {
       const count = await pool.query(
-        `SELECT count(*)::integer total
-           FROM inventory_levels level
-           JOIN product_variants variant ON variant.id=level.variant_id
-           JOIN catalog_products product ON product.id=variant.product_id
+        `WITH sellables AS (
+           SELECT variant.id sellable_id,variant.sku,level.available_quantity,
+                  COALESCE(variant.low_stock_threshold,5) effective_low_stock_threshold,
+                  product.name product_name,product.status product_status
+             FROM inventory_levels level JOIN product_variants variant ON variant.id=level.variant_id
+             JOIN catalog_products product ON product.id=variant.product_id
+            WHERE variant.is_active AND product.sellable_mode='configurable'
+           UNION ALL
+           SELECT product.id,product.simple_sku,level.available_quantity,
+                  COALESCE(product.simple_low_stock_threshold,5),product.name,product.status
+             FROM simple_inventory_levels level JOIN catalog_products product ON product.id=level.product_id
+            WHERE product.sellable_mode='simple'
+         ) SELECT count(*)::integer total FROM sellables
           WHERE ${where.join(" AND ")}`,
         values.slice(0, -2)
       );
@@ -203,21 +227,22 @@ export function createInventoryService({ pool }) {
     };
   }
 
-  async function listHistory(variantId, filters = {}) {
-    validateUuid(variantId, "Variant");
+  async function listHistory(sellableId, filters = {}) {
+    validateUuid(sellableId, "Sellable item");
     const pageSize = pageValue(filters.pageSize, 50, 100);
     const cursor = decodeCursor(filters.cursor);
     const existence = await pool.query(
-      "SELECT 1 FROM product_variants WHERE id=$1",
-      [variantId]
+      `SELECT 'simple' kind FROM catalog_products WHERE id=$1 AND sellable_mode='simple'
+       UNION ALL SELECT 'variant' kind FROM product_variants WHERE id=$1
+       UNION ALL SELECT sellable_kind_snapshot kind FROM inventory_history
+        WHERE variant_id_snapshot=$1 OR (sellable_kind_snapshot='simple' AND product_id_snapshot=$1)
+       LIMIT 1`,
+      [sellableId]
     );
     if (!existence.rowCount)
-      throw new AppError(
-        404,
-        "Variant inventory not found",
-        "INVENTORY_NOT_FOUND"
-      );
-    const values = [variantId];
+      throw new AppError(404, "Inventory not found", "INVENTORY_NOT_FOUND");
+    const kind = existence.rows[0].kind,
+      values = [sellableId];
     let cursorClause = "";
     if (cursor) {
       values.push(cursor.occurredAt, cursor.id);
@@ -229,7 +254,7 @@ export function createInventoryService({ pool }) {
       `SELECT history.*,user_account.name actor_name
          FROM inventory_history history
          LEFT JOIN admin_users user_account ON user_account.id=history.actor_user_id
-        WHERE history.variant_id=$1 ${cursorClause}
+        WHERE ${kind === "simple" ? "history.sellable_kind_snapshot='simple' AND history.product_id_snapshot=$1" : "history.sellable_kind_snapshot='variant' AND history.variant_id_snapshot=$1"} ${cursorClause}
         ORDER BY history.occurred_at DESC,history.id DESC
         LIMIT $${values.length}`,
       values
@@ -242,8 +267,8 @@ export function createInventoryService({ pool }) {
     };
   }
 
-  async function adjustInventory(variantId, input, actorUserId) {
-    validateUuid(variantId, "Variant");
+  async function adjustInventory(sellableId, input, actorUserId) {
+    validateUuid(sellableId, "Sellable item");
     const value = validateInventoryAdjustment(input);
     const client = await pool.connect();
     try {
@@ -259,7 +284,7 @@ export function createInventoryService({ pool }) {
       if (prior.rowCount) {
         const row = prior.rows[0];
         if (
-          row.variant_id !== variantId ||
+          (row.variant_id ?? row.product_id) !== sellableId ||
           row.on_hand_change !== value.quantityChange ||
           row.reserved_change !== 0 ||
           row.source !== "manual_adjustment" ||
@@ -283,32 +308,50 @@ export function createInventoryService({ pool }) {
         };
       }
 
-      const variantIdentity = await client.query(
+      let identity = await client.query(
         "SELECT product_id FROM product_variants WHERE id=$1",
-        [variantId]
+        [sellableId]
       );
-      if (!variantIdentity.rowCount)
-        throw new AppError(404, "Variant not found", "INVENTORY_NOT_FOUND");
-      const productId = variantIdentity.rows[0].product_id;
+      if (identity.rowCount)
+        identity = {
+          rows: [{ ...identity.rows[0], kind: "variant" }],
+          rowCount: 1,
+        };
+      else {
+        const simpleIdentity = await client.query(
+          "SELECT id product_id FROM catalog_products WHERE id=$1 AND sellable_mode='simple'",
+          [sellableId]
+        );
+        identity = {
+          rows: simpleIdentity.rows.map((row) => ({ ...row, kind: "simple" })),
+          rowCount: simpleIdentity.rowCount,
+        };
+      }
+      if (!identity.rowCount)
+        throw new AppError(
+          404,
+          "Sellable item not found",
+          "INVENTORY_NOT_FOUND"
+        );
+      const { product_id: productId, kind } = identity.rows[0];
       const product = await client.query(
         "SELECT status FROM catalog_products WHERE id=$1 FOR UPDATE",
         [productId]
       );
       if (!product.rowCount)
         throw new AppError(404, "Product not found", "INVENTORY_NOT_FOUND");
-      const variant = await client.query(
-        `SELECT is_active FROM product_variants
-          WHERE id=$1 AND product_id=$2 FOR UPDATE`,
-        [variantId, productId]
-      );
-      if (!variant.rowCount)
-        throw new AppError(404, "Variant not found", "INVENTORY_NOT_FOUND");
-      if (!variant.rows[0].is_active)
-        throw new AppError(
-          409,
-          "Archived variants cannot be adjusted",
-          "VARIANT_ARCHIVED"
+      if (kind === "variant") {
+        const variant = await client.query(
+          `SELECT is_active FROM product_variants WHERE id=$1 AND product_id=$2 FOR UPDATE`,
+          [sellableId, productId]
         );
+        if (!variant.rowCount || !variant.rows[0].is_active)
+          throw new AppError(
+            409,
+            "Archived variants cannot be adjusted",
+            "VARIANT_ARCHIVED"
+          );
+      }
       if (product.rows[0].status === "archived")
         throw new AppError(
           409,
@@ -317,16 +360,20 @@ export function createInventoryService({ pool }) {
         );
 
       const level = await client.query(
-        "SELECT * FROM inventory_levels WHERE variant_id=$1 FOR UPDATE",
-        [variantId]
+        kind === "simple"
+          ? "SELECT * FROM simple_inventory_levels WHERE product_id=$1 FOR UPDATE"
+          : "SELECT * FROM inventory_levels WHERE variant_id=$1 FOR UPDATE",
+        [sellableId]
       );
       if (!level.rowCount)
-        throw new AppError(
-          404,
-          "Variant inventory not found",
-          "INVENTORY_NOT_FOUND"
-        );
+        throw new AppError(404, "Inventory not found", "INVENTORY_NOT_FOUND");
       const before = level.rows[0];
+      if (value.version !== undefined && before.version !== value.version)
+        throw new AppError(
+          409,
+          "Inventory changed concurrently. Reload and try again.",
+          "INVENTORY_VERSION_CONFLICT"
+        );
       const after = before.on_hand_quantity + value.quantityChange;
       if (after > POSTGRES_INTEGER_MAX)
         throw new AppError(
@@ -343,7 +390,7 @@ export function createInventoryService({ pool }) {
       const historyId = createId();
       await client.query(
         `INSERT INTO inventory_history
-          (id,request_id,variant_id,on_hand_before,on_hand_change,on_hand_after,
+          (id,request_id,${kind === "simple" ? "product_id" : "variant_id"},on_hand_before,on_hand_change,on_hand_after,
            reserved_before,reserved_change,reserved_after,available_before,available_after,
            source,reason,note,source_reference_type,source_reference_id,actor_user_id)
          VALUES ($1,$2::uuid,$3,$4,$5,$6,$7,0,$7,$8,$9,
@@ -351,7 +398,7 @@ export function createInventoryService({ pool }) {
         [
           historyId,
           value.requestId,
-          variantId,
+          sellableId,
           before.on_hand_quantity,
           value.quantityChange,
           after,
@@ -364,18 +411,18 @@ export function createInventoryService({ pool }) {
         ]
       );
       const updated = await client.query(
-        `UPDATE inventory_levels
+        `UPDATE ${kind === "simple" ? "simple_inventory_levels" : "inventory_levels"}
             SET on_hand_quantity=$2,last_history_id=$3,version=version+1,
                 updated_at=now(),updated_by_user_id=$4
-          WHERE variant_id=$1
+          WHERE ${kind === "simple" ? "product_id" : "variant_id"}=$1
           RETURNING *`,
-        [variantId, after, historyId, actorUserId]
+        [sellableId, after, historyId, actorUserId]
       );
       await recordAudit(client, {
         actorUserId,
         action: "inventory.adjusted",
-        targetType: "product_variant",
-        targetId: variantId,
+        targetType: kind === "simple" ? "catalog_product" : "product_variant",
+        targetId: sellableId,
         metadata: {
           historyId,
           requestId: value.requestId,
@@ -404,10 +451,25 @@ export function createInventoryService({ pool }) {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
-      const identity = await client.query(
+      let identity = await client.query(
         "SELECT product_id FROM product_variants WHERE id=$1",
         [variantId]
       );
+      if (identity.rowCount)
+        identity = {
+          rows: [{ ...identity.rows[0], kind: "variant" }],
+          rowCount: 1,
+        };
+      else {
+        const simpleIdentity = await client.query(
+          "SELECT id product_id FROM catalog_products WHERE id=$1 AND sellable_mode='simple'",
+          [variantId]
+        );
+        identity = {
+          rows: simpleIdentity.rows.map((row) => ({ ...row, kind: "simple" })),
+          rowCount: simpleIdentity.rowCount,
+        };
+      }
       if (!identity.rowCount)
         throw new AppError(404, "Variant not found", "INVENTORY_NOT_FOUND");
       const product = await client.query(
@@ -416,6 +478,85 @@ export function createInventoryService({ pool }) {
       );
       if (!product.rowCount)
         throw new AppError(404, "Product not found", "INVENTORY_NOT_FOUND");
+      if (identity.rows[0].kind === "simple") {
+        const productRow = product.rows[0];
+        if (
+          productRow.version !== value.productVersion ||
+          productRow.version !== value.version
+        )
+          throw new AppError(
+            409,
+            "This product was changed by another user. Reload and try again.",
+            "PRODUCT_VERSION_CONFLICT"
+          );
+        if (productRow.status === "archived")
+          throw new AppError(
+            409,
+            "Low-stock thresholds for Archived products cannot be changed",
+            "PRODUCT_ARCHIVED"
+          );
+        const level = await client.query(
+          "SELECT * FROM simple_inventory_levels WHERE product_id=$1 FOR UPDATE",
+          [variantId]
+        );
+        if (!level.rowCount)
+          throw new AppError(404, "Inventory not found", "INVENTORY_NOT_FOUND");
+        const current = await client.query(
+          "SELECT simple_low_stock_threshold FROM catalog_products WHERE id=$1",
+          [variantId]
+        );
+        const changed =
+          current.rows[0].simple_low_stock_threshold !==
+          value.lowStockThreshold;
+        let version = productRow.version;
+        if (changed) {
+          const updated = await client.query(
+            `UPDATE catalog_products SET simple_low_stock_threshold=$2,version=version+1,updated_at=now(),updated_by_user_id=$3 WHERE id=$1 AND version=$4 RETURNING version`,
+            [
+              variantId,
+              value.lowStockThreshold,
+              actorUserId,
+              productRow.version,
+            ]
+          );
+          version = updated.rows[0].version;
+          await recordAudit(client, {
+            actorUserId,
+            action: "inventory.low_stock_threshold_updated",
+            targetType: "catalog_product",
+            targetId: variantId,
+            metadata: {
+              previousLowStockThreshold:
+                current.rows[0].simple_low_stock_threshold,
+              newLowStockThreshold: value.lowStockThreshold,
+            },
+          });
+        }
+        await client.query("COMMIT");
+        const available = Number(level.rows[0].available_quantity),
+          effective = value.lowStockThreshold ?? 5;
+        return {
+          sellableId: variantId,
+          sellableType: "simple",
+          variantId: null,
+          productId: variantId,
+          lowStockThreshold: value.lowStockThreshold,
+          effectiveLowStockThreshold: effective,
+          changed,
+          version,
+          productVersion: version,
+          onHandQuantity: Number(level.rows[0].on_hand_quantity),
+          reservedQuantity: Number(level.rows[0].reserved_quantity),
+          availableQuantity: available,
+          stockState:
+            available === 0
+              ? "sold_out"
+              : available <= effective
+                ? "low_stock"
+                : "in_stock",
+          isLowStock: available > 0 && available <= effective,
+        };
+      }
       const variant = await client.query(
         `SELECT id,product_id,is_active,low_stock_threshold,version
            FROM product_variants

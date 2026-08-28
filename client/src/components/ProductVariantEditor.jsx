@@ -10,6 +10,15 @@ export default function ProductVariantEditor({
   images = [],
   setVariants,
   basePriceCents = null,
+  canDelete = false,
+  onRequestDelete,
+  structureReadOnly = false,
+  readOnly = false,
+  onSaveVariant = null,
+  stockAllocations = null,
+  onStockAllocationChange = null,
+  sourceStockQuantity = 0,
+  issues = [],
 }) {
   const activeTypes = optionTypes.filter((type) => type.isActive !== false),
     activeVariants = variants.filter((variant) => variant.isActive !== false),
@@ -29,7 +38,7 @@ export default function ProductVariantEditor({
         salePriceCents: null,
         lowStockThreshold: null,
         galleryImageId: null,
-        isDefault: activeTypes.length === 0,
+        isDefault: false,
         isActive: true,
         version: null,
         optionValueIds: [],
@@ -48,18 +57,24 @@ export default function ProductVariantEditor({
   return (
     <section>
       <div className="section-heading">
-        <h3>Sellable variants</h3>
+        <h3>Variations</h3>
         <button
           className="secondary"
           disabled={
+            readOnly ||
+            structureReadOnly ||
+            activeTypes.length === 0 ||
             activeVariants.length >= 500 ||
             (activeTypes.length === 0 && activeVariants.length >= 1)
           }
           onClick={add}
         >
-          Add variant
+          Add Variation
         </button>
       </div>
+      {activeTypes.length === 0 && !variants.length ? (
+        <p>Add an Option first if this product has different versions.</p>
+      ) : null}
       {variants.map((variant, index) => {
         const isActive = variant.isActive !== false,
           disabled = !isActive,
@@ -83,18 +98,30 @@ export default function ProductVariantEditor({
           }),
           pricingHelpId = `pricing-help-${variant.id || index}`,
           calculatedStatusId = `calculated-price-${variant.id || index}`,
-          onlyActiveDefault =
-            activeTypes.length === 0 && isActive && activeVariants.length === 1,
-          reactivationWouldDuplicateDefault =
+          reactivationWouldDuplicateLegacyVariant =
             !isActive && activeTypes.length === 0 && activeVariants.length >= 1,
           reactivationWouldExceedLimit =
-            !isActive && activeVariants.length >= 500;
+            !isActive && activeVariants.length >= 500,
+          variantIssues = issues.filter(
+            (issue) =>
+              issue.entity === "variation" && issue.entityId === variant.id
+          ),
+          issue = (field) =>
+            variantIssues.find((item) => item.field === field) ?? null;
         return (
-          <fieldset className="variant-card" key={variant.id || index}>
+          <fieldset
+            className={`variant-card${variantIssues.length ? " invalid-card" : ""}`}
+            key={variant.id || index}
+          >
             <legend>
-              {variant.sku || `Variant ${index + 1}`}{" "}
+              {variant.sku || `Variation ${index + 1}`}{" "}
               {disabled ? "(Archived)" : ""}
             </legend>
+            {variantIssues.length ? (
+              <p className="field-error">
+                {variantIssues.map((item) => item.message).join(" ")}
+              </p>
+            ) : null}
             <label>
               SKU
               <input
@@ -102,16 +129,21 @@ export default function ProductVariantEditor({
                 minLength="2"
                 maxLength="64"
                 pattern="[A-Za-z0-9._-]+"
-                disabled={
-                  disabled || variant.skuLocked || variant.hasInventoryHistory
-                }
+                disabled={readOnly || disabled || variant.skuLocked}
                 value={variant.sku}
+                aria-invalid={Boolean(issue("sku"))}
+                data-error-key={`variation:${variant.id}:sku`}
                 onChange={(event) => update(index, { sku: event.target.value })}
               />
             </label>
             <div className="variant-selection-summary">
               <strong>Selected option values</strong>
-              <span>{selectedValues.join(" · ") || "Default variant"}</span>
+              <span>
+                {selectedValues.join(" · ") ||
+                  (variant.isDefault
+                    ? "Legacy Variation with no Options"
+                    : "No option selections")}
+              </span>
             </div>
             <div
               className="variant-calculated-price"
@@ -126,12 +158,12 @@ export default function ProductVariantEditor({
               Effective / regular price (USD)
               <CurrencyInput
                 key={`${variant.id || index}-regular-${variant.version ?? "new"}`}
-                label={`Regular price for ${variant.sku || `variant ${index + 1}`}`}
+                label={`Regular price for ${variant.sku || `Variation ${index + 1}`}`}
                 describedBy={`${pricingHelpId} ${calculatedStatusId}`}
                 value={
                   isOverridden ? variant.regularPriceCents : calculatedPrice
                 }
-                disabled={disabled}
+                disabled={readOnly || disabled}
                 onChange={(regularPriceCents) =>
                   update(index, {
                     regularPriceCents,
@@ -154,7 +186,7 @@ export default function ProductVariantEditor({
                 <button
                   type="button"
                   className="secondary"
-                  disabled={disabled || calculatedPrice === null}
+                  disabled={readOnly || disabled || calculatedPrice === null}
                   onClick={() =>
                     update(index, {
                       regularPriceCents: calculatedPrice,
@@ -171,10 +203,12 @@ export default function ProductVariantEditor({
               Sale price (optional)
               <CurrencyInput
                 key={`${variant.id || index}-sale-${variant.version ?? "new"}`}
-                label={`Sale price for ${variant.sku || `variant ${index + 1}`}`}
+                label={`Sale price for ${variant.sku || `Variation ${index + 1}`}`}
                 optional
                 value={variant.salePriceCents}
-                disabled={disabled}
+                invalid={Boolean(issue("salePriceCents"))}
+                errorKey={`variation:${variant.id}:salePriceCents`}
+                disabled={readOnly || disabled}
                 onChange={(salePriceCents) => update(index, { salePriceCents })}
               />
             </label>
@@ -183,7 +217,7 @@ export default function ProductVariantEditor({
               <input
                 type="number"
                 min="0"
-                disabled={disabled}
+                disabled={readOnly || disabled}
                 value={variant.lowStockThreshold ?? ""}
                 onChange={(event) =>
                   update(index, {
@@ -198,7 +232,7 @@ export default function ProductVariantEditor({
             <label>
               Gallery image (optional)
               <select
-                disabled={disabled}
+                disabled={readOnly || disabled}
                 value={variant.galleryImageId || ""}
                 onChange={(event) =>
                   update(index, { galleryImageId: event.target.value || null })
@@ -221,12 +255,14 @@ export default function ProductVariantEditor({
                     <label key={type.id}>
                       {typeLabel}
                       <select
-                        disabled={disabled}
+                        disabled={readOnly || disabled}
                         value={
                           variant.optionValueIds.find((id) =>
                             type.values.some((value) => value.id === id)
                           ) || ""
                         }
+                        aria-invalid={Boolean(issue("optionValueIds"))}
+                        data-error-key={`variation:${variant.id}:optionValueIds`}
                         onChange={(event) =>
                           update(index, {
                             isDefault: false,
@@ -254,30 +290,88 @@ export default function ProductVariantEditor({
                 })}
               </fieldset>
             ) : null}
+            {stockAllocations && isActive ? (
+              <label>
+                Starting stock for {variant.sku || `Variation ${index + 1}`}
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={stockAllocations[variant.id] ?? ""}
+                  aria-invalid={issues.some(
+                    (item) => item.field === "stockAllocations"
+                  )}
+                  data-error-key="variations::stockAllocations"
+                  onChange={(event) =>
+                    onStockAllocationChange?.(
+                      variant.id,
+                      event.target.value === ""
+                        ? ""
+                        : Number(event.target.value)
+                    )
+                  }
+                />
+              </label>
+            ) : null}
             <button
               className="secondary"
               disabled={
-                onlyActiveDefault ||
-                reactivationWouldDuplicateDefault ||
+                readOnly ||
+                structureReadOnly ||
+                reactivationWouldDuplicateLegacyVariant ||
                 reactivationWouldExceedLimit
               }
-              aria-label={`${isActive ? "Archive" : "Reactivate"} variant ${variant.sku || index + 1}`}
+              aria-label={`${isActive ? "Archive" : "Reactivate"} Variation ${variant.sku || index + 1}`}
               onClick={() =>
                 update(index, {
                   isActive: !isActive,
-                  isDefault: !isActive
-                    ? activeTypes.length === 0
-                    : variant.isDefault,
+                  isDefault:
+                    !isActive && activeTypes.length > 0
+                      ? false
+                      : variant.isDefault,
                 })
               }
             >
-              {isActive ? "Archive variant" : "Reactivate variant"}
+              {isActive ? "Archive Variation" : "Reactivate Variation"}
             </button>
+            {canDelete && (!structureReadOnly || !isActive || readOnly) ? (
+              <button
+                type="button"
+                className="danger"
+                aria-label={`Delete Variation ${variant.sku || index + 1}`}
+                onClick={() => onRequestDelete(variant, index)}
+              >
+                Delete Variation
+              </button>
+            ) : null}
+            {onSaveVariant && Number.isInteger(variant.version) && !disabled ? (
+              <button
+                type="button"
+                disabled={readOnly}
+                onClick={() => onSaveVariant(variant)}
+              >
+                Save Variation
+              </button>
+            ) : null}
           </fieldset>
         );
       })}
-      {activeVariants.length === 0 ? (
-        <p>Add or reactivate at least one sellable variant.</p>
+      {stockAllocations ? (
+        <p role="status" aria-live="polite">
+          {activeVariants.reduce((sum, variant) => {
+            const quantity = stockAllocations[variant.id];
+            return (
+              sum + (Number.isInteger(quantity) && quantity >= 0 ? quantity : 0)
+            );
+          }, 0)}{" "}
+          of {sourceStockQuantity} units assigned
+        </p>
+      ) : null}
+      {activeVariants.length === 0 && variants.length > 0 ? (
+        <p>
+          No active Variations. Reactivate a Variation or use Remove all
+          Variations.
+        </p>
       ) : null}
     </section>
   );

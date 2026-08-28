@@ -75,6 +75,9 @@ async function getMigrationCounts() {
     usernameAmendment: numbered(6, 6).length,
     emailAmendment: numbered(7, 7).length,
     pricingAmendment: numbered(8, 8).length,
+    deletionAmendment: numbered(9, 9).length,
+    deletionCorrection: numbered(10, 10).length,
+    simpleProductAmendment: numbered(11, 11).length,
   };
 }
 
@@ -623,12 +626,18 @@ test(
             "006_admin_username_authentication.js",
             "007_transactional_email.js",
             "008_dynamic_variant_pricing.js",
+            "009_safe_variant_deletion.js",
+            "010_permanent_catalog_deletion_correction.js",
+            "011_simple_product_inventory.js",
           ]);
           assert.equal(migrationCounts.phaseOneTwo, 2);
           assert.equal(migrationCounts.phaseThree, 3);
           assert.equal(migrationCounts.usernameAmendment, 1);
           assert.equal(migrationCounts.emailAmendment, 1);
           assert.equal(migrationCounts.pricingAmendment, 1);
+          assert.equal(migrationCounts.deletionAmendment, 1);
+          assert.equal(migrationCounts.deletionCorrection, 1);
+          assert.equal(migrationCounts.simpleProductAmendment, 1);
           await migrate("down", migrationCounts.total);
           await migrate("up", migrationCounts.phaseOneTwo);
           const migrationActorId = createId();
@@ -1554,24 +1563,11 @@ test(
               categoryId: context.apiCategory.id,
               description: "Completed description.",
               basePriceCents: 1200,
+              simpleSku: "INCOMPLETE-COMPLETE",
             }),
             context.staffId
           );
-          const configured = await context.productService.replaceConfiguration(
-            product.id,
-            {
-              version: product.version,
-              optionTypes: [],
-              variants: [
-                {
-                  sku: "INCOMPLETE-COMPLETE",
-                  regularPriceCents: 1200,
-                  isDefault: true,
-                },
-              ],
-            },
-            context.staffId
-          );
+          const configured = product;
           await insertImage({
             productId: product.id,
             actorUserId: context.staffId,
@@ -2184,8 +2180,32 @@ test(
             retained.id,
             {
               version: retained.version,
-              optionTypes: [],
-              variants: [],
+              optionTypes: [
+                {
+                  id: finishTypeId,
+                  name: retained.optionTypes[0].name,
+                  isActive: false,
+                  values: [
+                    {
+                      id: matteValueId,
+                      value: retained.optionTypes[0].values[0].value,
+                      isActive: false,
+                    },
+                  ],
+                },
+              ],
+              variants: [
+                {
+                  id: retainedVariantId,
+                  version: retained.variants[0].version,
+                  sku: retained.variants[0].sku,
+                  regularPriceCents: retained.variants[0].regularPriceCents,
+                  salePriceCents: retained.variants[0].salePriceCents,
+                  lowStockThreshold: retained.variants[0].lowStockThreshold,
+                  isActive: false,
+                  optionValueIds: [matteValueId],
+                },
+              ],
             },
             context.staffId
           );
@@ -2207,9 +2227,13 @@ test(
             )
           ).rows;
           assert.deepEqual(
-            archivedConfigurationAfter,
-            archivedConfigurationBefore,
-            "omitted archived configuration rows remain unchanged"
+            archivedConfigurationAfter.map(
+              ({ updated_at: _updatedAt, version: _version, ...row }) => row
+            ),
+            archivedConfigurationBefore.map(
+              ({ updated_at: _updatedAt, version: _version, ...row }) => row
+            ),
+            "retained archived configuration keeps its lifecycle identity"
           );
           retained = await context.productService.getProduct(retained.id);
           await context.productService.replaceConfiguration(
@@ -2439,7 +2463,7 @@ test(
             await expectTransactionFailure(
               (client) =>
                 client.query(`DELETE FROM ${table} WHERE id=$1`, [id]),
-              /archived, not deleted/i
+              /archived, not deleted|foreign key|RESTRICT/i
             );
           }
 
@@ -3805,7 +3829,7 @@ test(
               client.query("DELETE FROM product_images WHERE id=$1", [
                 purgeImage.id,
               ]),
-            /^This catalog record must be archived, not deleted\s*$/
+            /Product image metadata is retained|archived, not deleted/i
           );
 
           const readable = refreshed.images.find(
@@ -4356,7 +4380,7 @@ test(
               client.query("DELETE FROM catalog_products WHERE id=$1", [
                 origin.id,
               ]),
-            /archived, not deleted/i
+            /must be archived|archived, not deleted/i
           );
         }
       );
@@ -4912,24 +4936,33 @@ test(
 
           product = await context.productService.getProduct(product.id);
           variant = product.variants.find((item) => item.id === variant.id);
-          await assert.rejects(
-            context.productService.updateVariant(
-              product.id,
-              variant.id,
-              {
-                version: variant.version,
-                productVersion: product.version,
-                sku: "CHANGED-AFTER-HISTORY",
-                regularPriceCents: variant.regularPriceCents,
-                salePriceCents: variant.salePriceCents,
-                lowStockThreshold: variant.lowStockThreshold,
-                isDefault: variant.isDefault,
-                galleryImageId: variant.galleryImageId,
-                optionValueIds: variant.optionValueIds,
-              },
-              context.adminId
-            ),
-            (error) => error.code === "PRODUCT_INTEGRITY_ERROR"
+          const historicalSku = variant.sku;
+          const skuUpdate = await context.productService.updateVariant(
+            product.id,
+            variant.id,
+            {
+              version: variant.version,
+              productVersion: product.version,
+              sku: "CHANGED-AFTER-HISTORY",
+              regularPriceCents: variant.regularPriceCents,
+              salePriceCents: variant.salePriceCents,
+              lowStockThreshold: variant.lowStockThreshold,
+              isDefault: variant.isDefault,
+              galleryImageId: variant.galleryImageId,
+              optionValueIds: variant.optionValueIds,
+            },
+            context.adminId
+          );
+          product.version = skuUpdate.productVersion;
+          variant = skuUpdate.variant;
+          const retainedSkuSnapshots = await pool.query(
+            `SELECT DISTINCT sku_snapshot FROM inventory_history
+              WHERE variant_id_snapshot=$1`,
+            [variant.id]
+          );
+          assert.deepEqual(
+            retainedSkuSnapshots.rows.map((row) => row.sku_snapshot),
+            [historicalSku]
           );
 
           for (const source of [
@@ -6220,6 +6253,8 @@ test(
       if (disposableTargetVerified) {
         await verifyTarget();
         const migrationCounts = await getMigrationCounts();
+        await pool.query("TRUNCATE catalog_products CASCADE");
+        await pool.query("TRUNCATE inventory_history CASCADE");
         await migrate("down", migrationCounts.total);
         await migrate("up");
         await verifyTarget();

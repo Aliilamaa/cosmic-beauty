@@ -13,6 +13,8 @@ export default function CurrencyInput({
   label,
   disabled,
   describedBy,
+  invalid: externalInvalid = false,
+  errorKey,
 }) {
   const inputRef = useRef(null),
     [text, setText] = useState(centsToDollars(value)),
@@ -34,7 +36,8 @@ export default function CurrencyInput({
       inputMode="decimal"
       min={allowZero ? "0" : "0.01"}
       required={!optional}
-      aria-invalid={invalid}
+      aria-invalid={invalid || externalInvalid}
+      data-error-key={errorKey}
       disabled={disabled}
       value={text}
       onChange={(event) => {

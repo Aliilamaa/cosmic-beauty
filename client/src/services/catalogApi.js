@@ -38,6 +38,51 @@ export const createProduct = (body) =>
   apiRequest("/api/admin/catalog/products", { method: "POST", body });
 export const updateProduct = (id, body) =>
   apiRequest(`/api/admin/catalog/products/${id}`, { method: "PUT", body });
+export const deleteProduct = (id, version) =>
+  apiRequest(`/api/admin/catalog/products/${id}`, {
+    method: "DELETE",
+    body: { version },
+  });
+export const deleteProductVariant = (productId, variantId, body) =>
+  apiRequest(`/api/admin/catalog/products/${productId}/variants/${variantId}`, {
+    method: "DELETE",
+    body,
+  });
+export const updateProductVariant = (productId, variantId, body) =>
+  apiRequest(`/api/admin/catalog/products/${productId}/variants/${variantId}`, {
+    method: "PUT",
+    body,
+  });
+export const removeAllProductVariants = (productId, body) =>
+  apiRequest(`/api/admin/catalog/products/${productId}/variants/remove-all`, {
+    method: "POST",
+    body,
+  });
+export const convertProductSellableMode = (productId, body) =>
+  apiRequest(`/api/admin/catalog/products/${productId}/sellable-mode`, {
+    method: "POST",
+    body,
+  });
+export const updateProductVariantSku = (productId, variantId, body) =>
+  apiRequest(
+    `/api/admin/catalog/products/${productId}/variants/${variantId}/sku`,
+    { method: "PATCH", body }
+  );
+export const deleteProductOptionType = (productId, optionTypeId, version) =>
+  apiRequest(
+    `/api/admin/catalog/products/${productId}/option-types/${optionTypeId}`,
+    { method: "DELETE", body: { version } }
+  );
+export const deleteProductOptionValue = (
+  productId,
+  optionTypeId,
+  optionValueId,
+  version
+) =>
+  apiRequest(
+    `/api/admin/catalog/products/${productId}/option-types/${optionTypeId}/values/${optionValueId}`,
+    { method: "DELETE", body: { version } }
+  );
 export const saveQuickFacts = (id, body) =>
   apiRequest(`/api/admin/catalog/products/${id}/quick-facts`, {
     method: "PUT",
@@ -99,5 +144,5 @@ export const restoreProductImage = (id, imageId, expectedVersion) =>
     method: "POST",
     body: { expectedVersion },
   });
-export const productImageUrl = (imageId, rendition = "thumbnail") =>
-  `${import.meta.env.VITE_API_URL}/api/admin/catalog/images/${imageId}/${rendition}`;
+export const productImageUrl = (imageId, rendition = "thumbnail", version) =>
+  `${import.meta.env.VITE_API_URL}/api/admin/catalog/images/${imageId}/${rendition}${Number.isInteger(version) ? `?v=${version}` : ""}`;

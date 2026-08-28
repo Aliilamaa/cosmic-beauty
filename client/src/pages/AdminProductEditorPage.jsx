@@ -1,45 +1,36 @@
-import { useEffect, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useContext, useEffect, useRef, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import CatalogStatusBadge from "../components/CatalogStatusBadge.jsx";
 import CompleteLookEditor from "../components/CompleteLookEditor.jsx";
 import ConfirmActionDialog from "../components/ConfirmActionDialog.jsx";
+import CurrencyInput from "../components/CurrencyInput.jsx";
 import ProductBasicsForm from "../components/ProductBasicsForm.jsx";
 import ProductImageManager from "../components/ProductImageManager.jsx";
 import ProductOptionsEditor from "../components/ProductOptionsEditor.jsx";
+import ProductThumbnail from "../components/ProductThumbnail.jsx";
 import ProductVariantEditor from "../components/ProductVariantEditor.jsx";
 import QuickFactsEditor from "../components/QuickFactsEditor.jsx";
 import {
   createProduct,
+  deleteProductOptionType,
+  deleteProductOptionValue,
+  deleteProduct,
+  deleteProductVariant,
   getProduct,
   getSimilarProducts,
   listBrands,
   listCategories,
+  removeAllProductVariants,
   saveCompleteLook,
   saveConfiguration,
   saveQuickFacts,
   transitionProduct,
   updateProduct,
+  updateProductVariant,
 } from "../services/catalogApi.js";
 import { emptyProduct } from "../utils/catalogForm.js";
 import { isVersionConflict } from "../services/api.js";
-
-function createDefaultVariant(source = {}) {
-  return {
-    id: crypto.randomUUID(),
-    sku: source.sku || "",
-    regularPriceCents: source.regularPriceCents ?? null,
-    calculatedRegularPriceCents:
-      source.calculatedRegularPriceCents ?? source.regularPriceCents ?? null,
-    isRegularPriceOverridden: source.isRegularPriceOverridden ?? false,
-    salePriceCents: source.salePriceCents ?? null,
-    lowStockThreshold: source.lowStockThreshold ?? null,
-    galleryImageId: source.galleryImageId ?? null,
-    isDefault: true,
-    isActive: true,
-    version: source.version ?? null,
-    optionValueIds: [],
-  };
-}
+import { AuthContext } from "../hooks/useAuth.js";
 
 function configurationVariantPayload(variant) {
   const { version } = variant,
@@ -54,7 +45,6 @@ function configurationVariantPayload(variant) {
 function formFromProduct(product) {
   return {
     name: product.name,
-    slug: product.slug,
     brandId: product.brandId || "",
     categoryId: product.categoryId || "",
     description: product.description || "",
@@ -62,6 +52,10 @@ function formFromProduct(product) {
     howToUse: product.howToUse || "",
     warnings: product.warnings || "",
     basePriceCents: product.basePriceCents ?? null,
+    sellableMode: product.variants?.length ? "configurable" : "simple",
+    simpleSku: product.simpleSku ?? "",
+    simpleSalePriceCents: product.simpleSalePriceCents ?? null,
+    simpleLowStockThreshold: product.simpleLowStockThreshold ?? null,
     isFeatured: product.isFeatured,
   };
 }
@@ -137,6 +131,8 @@ export default function AdminProductEditorPage() {
   const { id } = useParams(),
     isNew = id === "new",
     navigate = useNavigate(),
+    auth = useContext(AuthContext),
+    user = auth?.user,
     [product, setProduct] = useState(null),
     [form, setForm] = useState(emptyProduct),
     [categories, setCategories] = useState([]),
@@ -155,6 +151,14 @@ export default function AdminProductEditorPage() {
     [productImageAnnouncement, setProductImageAnnouncement] = useState(null),
     [message, setMessage] = useState(""),
     [pendingAction, setPendingAction] = useState(null),
+    [pendingDelete, setPendingDelete] = useState(null),
+    [stockAllocations, setStockAllocations] = useState({}),
+    [removeAllForm, setRemoveAllForm] = useState({
+      productSku: "",
+      productSalePriceCents: null,
+      productLowStockThreshold: null,
+    }),
+    [basicsSaving, setBasicsSaving] = useState(false),
     [editorRevision, setEditorRevision] = useState(0),
     [initialLoading, setInitialLoading] = useState(!isNew),
     [initialLoadRevision, setInitialLoadRevision] = useState(0),
@@ -176,13 +180,13 @@ export default function AdminProductEditorPage() {
     } else {
       setForm(formFromProduct(data));
       setOptionTypes(data.optionTypes);
-      const activeTypes = data.optionTypes.filter((type) => type.isActive),
-        activeVariants = data.variants.filter((variant) => variant.isActive);
-      setVariants(
-        activeTypes.length === 0 && activeVariants.length === 0
-          ? [...data.variants, createDefaultVariant()]
-          : data.variants
-      );
+      setVariants(data.variants);
+      setStockAllocations({});
+      setRemoveAllForm({
+        productSku: data.simpleSku ?? "",
+        productSalePriceCents: data.simpleSalePriceCents ?? null,
+        productLowStockThreshold: data.simpleLowStockThreshold ?? null,
+      });
       setEditorRevision((current) => current + 1);
     }
   }
@@ -306,10 +310,21 @@ export default function AdminProductEditorPage() {
       invalidateConflictReloadFocus();
     }
     if (activation) setActivationErrors(activationMessages(requestError));
+    const firstIssue = requestError.details?.fields?.[0];
+    if (firstIssue) {
+      const key = `${firstIssue.entity || "product"}:${firstIssue.entityId || ""}:${firstIssue.field}`;
+      window.setTimeout(() => {
+        const target = document.querySelector(`[data-error-key="${key}"]`);
+        target?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+        target?.focus?.();
+      }, 0);
+    }
   }
 
   async function basics(event) {
     event.preventDefault();
+    if (basicsSaving) return;
+    setBasicsSaving(true);
     invalidateConflictReloadFocus();
     setError("");
     setErrorDetails(null);
@@ -326,6 +341,8 @@ export default function AdminProductEditorPage() {
       }
     } catch (requestError) {
       handleError(requestError);
+    } finally {
+      setBasicsSaving(false);
     }
   }
 
@@ -364,60 +381,27 @@ export default function AdminProductEditorPage() {
   }
 
   function changeOptionTypes(nextTypes) {
-    const hadVisibleOptions = optionTypes.some(
-        (type) => type.isActive !== false
-      ),
-      hasVisibleOptions = nextTypes.some((type) => type.isActive !== false);
-    if (!hadVisibleOptions && hasVisibleOptions) {
-      setVariants((current) =>
-        current.map((variant) =>
-          variant.isActive !== false && variant.isDefault
-            ? { ...variant, isActive: false }
-            : variant
+    const activeValueIds = new Set(
+      nextTypes
+        .filter((type) => type.isActive !== false)
+        .flatMap((type) =>
+          type.values
+            .filter((value) => value.isActive !== false)
+            .map((value) => value.id)
         )
-      );
-    } else if (hadVisibleOptions && !hasVisibleOptions) {
-      setVariants((current) => {
-        const managedDefault =
-          current.find((variant) => variant.isDefault) ||
-          current.find((variant) => variant.isActive !== false);
-        return managedDefault
-          ? current.map((variant) => ({
+    );
+    setVariants((current) =>
+      current.map((variant) =>
+        variant.isActive === false || variant.isDefault
+          ? variant
+          : {
               ...variant,
-              isActive: variant.id === managedDefault.id,
-              isDefault: variant.id === managedDefault.id,
-              optionValueIds:
-                variant.id === managedDefault.id ? [] : variant.optionValueIds,
-            }))
-          : [
-              ...current.map((variant) => ({ ...variant, isActive: false })),
-              createDefaultVariant(),
-            ];
-      });
-    } else if (hasVisibleOptions) {
-      const activeValueIds = new Set(
-        nextTypes
-          .filter((type) => type.isActive !== false)
-          .flatMap((type) =>
-            type.values
-              .filter((value) => value.isActive !== false)
-              .map((value) => value.id)
-          )
-      );
-      setVariants((current) =>
-        current.map((variant) =>
-          variant.isActive === false
-            ? variant
-            : {
-                ...variant,
-                isDefault: false,
-                optionValueIds: variant.optionValueIds.filter((valueId) =>
-                  activeValueIds.has(valueId)
-                ),
-              }
-        )
-      );
-    }
+              optionValueIds: variant.optionValueIds.filter((valueId) =>
+                activeValueIds.has(valueId)
+              ),
+            }
+      )
+    );
     setOptionTypes(nextTypes);
   }
 
@@ -446,8 +430,20 @@ export default function AdminProductEditorPage() {
           variants: variants
             .filter((variant) => variant.isActive !== false)
             .map(configurationVariantPayload),
+          ...(product.sellableMode === "simple" &&
+          product.variants.length === 0 &&
+          variants.some((variant) => variant.isActive !== false)
+            ? {
+                stockAllocations: variants
+                  .filter((variant) => variant.isActive !== false)
+                  .map((variant) => ({
+                    variantId: variant.id,
+                    quantity: Number(stockAllocations[variant.id] ?? 0),
+                  })),
+              }
+            : {}),
         }),
-      "Options and variants saved."
+      "Options and Variations saved."
     );
   }
 
@@ -467,6 +463,128 @@ export default function AdminProductEditorPage() {
     } catch (requestError) {
       handleError(requestError, action === "activate");
     }
+  }
+
+  async function confirmDelete() {
+    const pending = pendingDelete;
+    setPendingDelete(null);
+    invalidateConflictReloadFocus();
+    setError("");
+    setErrorDetails(null);
+    setConflict(false);
+    setConflictOrigin(null);
+    try {
+      if (pending.kind === "removeAllVariants") {
+        setPendingDelete(pending);
+        await removeAllVariants();
+        return;
+      }
+      if (pending.kind === "product") {
+        const result = await deleteProduct(id, product.version),
+          writeOffMessage = result.writtenOffInventoryQuantity
+            ? ` ${result.writtenOffInventoryQuantity} unit(s) were written off.`
+            : "";
+        navigate("/admin/products", {
+          replace: true,
+          state: {
+            message: `Product ${product.name} was permanently deleted.${writeOffMessage}`,
+          },
+        });
+        return;
+      }
+      if (pending.kind === "optionType") {
+        if (!pending.type.createdAt) {
+          setOptionTypes((current) =>
+            current.filter((_type, index) => index !== pending.typeIndex)
+          );
+        } else {
+          await deleteProductOptionType(id, pending.type.id, product.version);
+          await load();
+        }
+        setMessage(
+          `Option type ${pending.type.name || "Draft"} permanently deleted.`
+        );
+        return;
+      }
+      if (pending.kind === "optionValue") {
+        if (!pending.value.createdAt) {
+          setOptionTypes((current) =>
+            current.map((type, index) =>
+              index === pending.typeIndex
+                ? {
+                    ...type,
+                    values: type.values.filter(
+                      (_value, valueIndex) => valueIndex !== pending.valueIndex
+                    ),
+                  }
+                : type
+            )
+          );
+        } else {
+          await deleteProductOptionValue(
+            id,
+            pending.type.id,
+            pending.value.id,
+            product.version
+          );
+          await load();
+        }
+        setMessage(
+          `Option value ${pending.value.value || "Draft"} permanently deleted.`
+        );
+        return;
+      }
+      if (!Number.isInteger(pending.variant.version)) {
+        setVariants((current) =>
+          current.filter((_variant, index) => index !== pending.index)
+        );
+        setMessage(
+          `Unsaved Variation ${pending.variant.sku || "Draft"} removed.`
+        );
+        return;
+      }
+      const result = await deleteProductVariant(id, pending.variant.id, {
+        productVersion: product.version,
+        version: pending.variant.version,
+      });
+      const writeOffMessage = result.writtenOffInventoryQuantity
+        ? ` ${result.writtenOffInventoryQuantity} unit(s) were written off.`
+        : "";
+      setMessage(
+        `Variation ${pending.variant.sku} was permanently deleted.${writeOffMessage}`
+      );
+      await load();
+    } catch (requestError) {
+      handleError(requestError);
+    }
+  }
+
+  async function saveVariant(variant) {
+    const payload = configurationVariantPayload(variant);
+    await operation(
+      () =>
+        updateProductVariant(id, variant.id, {
+          ...payload,
+          version: variant.version,
+          productVersion: product.version,
+        }),
+      `Variation ${variant.sku} saved.`
+    );
+  }
+
+  async function removeAllVariants() {
+    const result = await removeAllProductVariants(id, {
+      version: product.version,
+      productSku: removeAllForm.productSku,
+      productSalePriceCents: removeAllForm.productSalePriceCents,
+      productLowStockThreshold: removeAllForm.productLowStockThreshold,
+      confirmRemoval: true,
+    });
+    setPendingDelete(null);
+    setMessage(
+      `${result.removedVariantCount} variation(s) removed. ${result.transferredQuantity} unit(s) were combined into product stock.`
+    );
+    await load();
   }
 
   async function reloadPreservingEdits() {
@@ -504,13 +622,33 @@ export default function AdminProductEditorPage() {
   const hasActiveVariants = variants.some(
       (variant) => variant.isActive !== false
     ),
+    hasRetainedVariants = Boolean(product?.variants?.length),
+    showProductInventory = variants.length === 0,
+    needsStockAllocation = Boolean(
+      product?.sellableMode === "simple" &&
+      product?.variants?.length === 0 &&
+      hasActiveVariants
+    ),
+    allocatedStock = variants
+      .filter((variant) => variant.isActive !== false)
+      .reduce((sum, variant) => {
+        const quantity = stockAllocations[variant.id];
+        return (
+          sum + (Number.isInteger(quantity) && quantity >= 0 ? quantity : 0)
+        );
+      }, 0),
+    stockAllocationIncomplete =
+      needsStockAllocation && allocatedStock !== (product?.onHandQuantity ?? 0),
     configurationBasePriceMessage =
       hasActiveVariants &&
       (!Number.isInteger(form.basePriceCents) || form.basePriceCents <= 0)
-        ? "Enter and save a valid Base price in Product basics before saving sellable variants."
+        ? "Enter and save a valid Base price in Product basics before saving Variations."
         : hasActiveVariants && product?.basePriceCents !== form.basePriceCents
-          ? "Save the changed Base price in Product basics before saving options and variants."
+          ? "Save the changed Base price in Product basics before saving Options and Variations."
           : "";
+  const validationIssues = Array.isArray(errorDetails?.fields)
+    ? errorDetails.fields
+    : [];
 
   if (!isNew && !product)
     return (
@@ -538,31 +676,71 @@ export default function AdminProductEditorPage() {
   return (
     <div className="editor-stack">
       <div className="section-heading">
-        <div>
-          <h2>{isNew ? "New product" : product.name}</h2>
-          {product ? <CatalogStatusBadge status={product.status} /> : null}
-        </div>
-        {product ? (
-          <div className="button-row">
-            {product.status === "draft" ? (
-              <button onClick={() => setPendingAction("activate")}>
-                Activate
-              </button>
-            ) : null}
-            {product.status !== "archived" ? (
-              <button
-                className="danger"
-                onClick={() => setPendingAction("archive")}
-              >
-                Archive
-              </button>
-            ) : (
-              <button onClick={() => setPendingAction("restore")}>
-                Restore to Draft
-              </button>
-            )}
+        <div className="product-editor-identity">
+          <ProductThumbnail
+            image={product?.images?.find((image) => !image.archivedAt)}
+            productName={product?.name || "New product"}
+            size="header"
+            lazy={false}
+          />
+          <div>
+            <h2>{isNew ? "New product" : product.name}</h2>
+            {product ? <CatalogStatusBadge status={product.status} /> : null}
           </div>
-        ) : null}
+        </div>
+        <div className="button-row product-editor-header-actions">
+          <button
+            type="submit"
+            form="product-basics-form"
+            disabled={basicsSaving}
+          >
+            {basicsSaving ? "Saving…" : "Save"}
+          </button>
+          {product ? (
+            <>
+              {product.status === "draft" ? (
+                <button onClick={() => setPendingAction("activate")}>
+                  Activate
+                </button>
+              ) : null}
+              {product.status === "active" ? (
+                <button
+                  className="secondary"
+                  onClick={() => setPendingAction("draft")}
+                >
+                  Return to Draft
+                </button>
+              ) : null}
+              <Link className="button-link secondary" to="/admin/products">
+                ← Back to Products
+              </Link>
+              {product.status !== "archived" ? (
+                <button
+                  className="danger"
+                  onClick={() => setPendingAction("archive")}
+                >
+                  Archive
+                </button>
+              ) : (
+                <button onClick={() => setPendingAction("restore")}>
+                  Restore to Draft
+                </button>
+              )}
+              {user?.role === "admin" && product.status !== "active" ? (
+                <button
+                  className="danger"
+                  onClick={() => setPendingDelete({ kind: "product" })}
+                >
+                  Delete product
+                </button>
+              ) : null}
+            </>
+          ) : (
+            <Link className="button-link secondary" to="/admin/products">
+              ← Back to Products
+            </Link>
+          )}
+        </div>
       </div>
       <div
         className="status-region"
@@ -576,16 +754,6 @@ export default function AdminProductEditorPage() {
       {error ? (
         <div className="form-error" role="alert">
           <p>{error}</p>
-          {Array.isArray(errorDetails?.variants) &&
-          errorDetails.variants.length ? (
-            <ul>
-              {errorDetails.variants.map((variant) => (
-                <li key={variant.id || variant.sku}>
-                  Pricing conflict for SKU {variant.sku || "unavailable"}
-                </li>
-              ))}
-            </ul>
-          ) : null}
           {conflict ? (
             <button
               ref={conflictReloadButtonRef}
@@ -615,6 +783,9 @@ export default function AdminProductEditorPage() {
         brands={brands}
         onSubmit={basics}
         submitLabel={isNew ? "Create Draft product" : "Save basics"}
+        showProductInventory={showProductInventory}
+        submitting={basicsSaving}
+        issues={validationIssues}
       />
       {product ? (
         <>
@@ -633,43 +804,150 @@ export default function AdminProductEditorPage() {
             }
           />
           <section className="panel">
-            <h2>Options and variants</h2>
+            <h2>Options and Variations</h2>
             {product.status !== "draft" ? (
               <p>
-                Restore this product to Draft before editing its option
-                structure.
+                Variation prices, SKU, sale price, threshold, image, and
+                selections can be edited while Active. Return to Draft to add,
+                archive, or reactivate Options and Variations.
               </p>
-            ) : (
+            ) : null}
+            <ProductOptionsEditor
+              optionTypes={optionTypes}
+              setOptionTypes={changeOptionTypes}
+              readOnly={product.status !== "draft"}
+              canDelete={user?.role === "admin"}
+              onRequestDeleteType={(type, typeIndex) =>
+                setPendingDelete({ kind: "optionType", type, typeIndex })
+              }
+              onRequestDeleteValue={(type, value, typeIndex, valueIndex) =>
+                setPendingDelete({
+                  kind: "optionValue",
+                  type,
+                  value,
+                  typeIndex,
+                  valueIndex,
+                })
+              }
+              issues={validationIssues}
+            />
+            <ProductVariantEditor
+              optionTypes={optionTypes}
+              variants={variants}
+              images={product.images}
+              setVariants={setVariants}
+              basePriceCents={form.basePriceCents}
+              structureReadOnly={product.status !== "draft"}
+              readOnly={product.status === "archived"}
+              onSaveVariant={product.status === "active" ? saveVariant : null}
+              canDelete={
+                user?.role === "admin" &&
+                (product.status !== "active" ||
+                  variants.some((variant) => variant.isActive === false))
+              }
+              onRequestDelete={(variant, index) =>
+                setPendingDelete({ kind: "variant", variant, index })
+              }
+              stockAllocations={needsStockAllocation ? stockAllocations : null}
+              onStockAllocationChange={(variantId, quantity) =>
+                setStockAllocations((current) => ({
+                  ...current,
+                  [variantId]: quantity,
+                }))
+              }
+              sourceStockQuantity={product.onHandQuantity ?? 0}
+              issues={validationIssues}
+            />
+            {product.status === "draft" && hasRetainedVariants ? (
+              <section aria-labelledby="remove-all-variants-heading">
+                <h3 id="remove-all-variants-heading">Remove all Variations</h3>
+                <p>
+                  Use this when the product should no longer have Variations.
+                  Existing Options will remain.
+                </p>
+                <div className="form-columns">
+                  <label>
+                    Product SKU
+                    <input
+                      required
+                      maxLength="64"
+                      value={removeAllForm.productSku}
+                      onChange={(event) =>
+                        setRemoveAllForm((current) => ({
+                          ...current,
+                          productSku: event.target.value,
+                        }))
+                      }
+                    />
+                  </label>
+                  <label>
+                    Product sale price (USD, optional)
+                    <CurrencyInput
+                      label="Product sale price (USD, optional)"
+                      optional
+                      value={removeAllForm.productSalePriceCents}
+                      onChange={(productSalePriceCents) =>
+                        setRemoveAllForm((current) => ({
+                          ...current,
+                          productSalePriceCents,
+                        }))
+                      }
+                    />
+                  </label>
+                  <label>
+                    Low-stock threshold (optional)
+                    <input
+                      type="number"
+                      min="0"
+                      value={removeAllForm.productLowStockThreshold ?? ""}
+                      onChange={(event) =>
+                        setRemoveAllForm((current) => ({
+                          ...current,
+                          productLowStockThreshold:
+                            event.target.value === ""
+                              ? null
+                              : Number(event.target.value),
+                        }))
+                      }
+                    />
+                  </label>
+                </div>
+                <button
+                  type="button"
+                  className="danger"
+                  disabled={!removeAllForm.productSku.trim()}
+                  onClick={() =>
+                    setPendingDelete({ kind: "removeAllVariants" })
+                  }
+                >
+                  Remove all Variations
+                </button>
+              </section>
+            ) : null}
+            {product.status === "draft" ? (
               <>
-                <ProductOptionsEditor
-                  optionTypes={optionTypes}
-                  setOptionTypes={changeOptionTypes}
-                />
-                <ProductVariantEditor
-                  optionTypes={optionTypes}
-                  variants={variants}
-                  images={product.images}
-                  setVariants={setVariants}
-                  basePriceCents={form.basePriceCents}
-                />
-                {configurationBasePriceMessage ? (
-                  <p id="configuration-base-price-help" role="status">
-                    {configurationBasePriceMessage}
+                {configurationBasePriceMessage || stockAllocationIncomplete ? (
+                  <p id="configuration-help" role="status">
+                    {configurationBasePriceMessage ||
+                      `Assign all ${product.onHandQuantity ?? 0} units across the new Variations before saving.`}
                   </p>
                 ) : null}
                 <button
                   onClick={configure}
                   aria-describedby={
-                    configurationBasePriceMessage
-                      ? "configuration-base-price-help"
+                    configurationBasePriceMessage || stockAllocationIncomplete
+                      ? "configuration-help"
                       : undefined
                   }
-                  disabled={Boolean(configurationBasePriceMessage)}
+                  disabled={
+                    Boolean(configurationBasePriceMessage) ||
+                    stockAllocationIncomplete
+                  }
                 >
-                  Save options and variants
+                  Save Options and Variations
                 </button>
               </>
-            )}
+            ) : null}
           </section>
           <ProductImageManager
             ref={productImageManagerRef}
@@ -711,12 +989,59 @@ export default function AdminProductEditorPage() {
       ) : null}
       {pendingAction ? (
         <ConfirmActionDialog
-          title={`${pendingAction[0].toUpperCase() + pendingAction.slice(1)} product?`}
+          title={
+            pendingAction === "draft"
+              ? "Return product to Draft?"
+              : `${pendingAction[0].toUpperCase() + pendingAction.slice(1)} product?`
+          }
           message="This audited status change affects catalog availability."
           confirmLabel="Continue"
           danger={pendingAction === "archive"}
           onConfirm={transition}
           onCancel={() => setPendingAction(null)}
+        />
+      ) : null}
+      {pendingDelete ? (
+        <ConfirmActionDialog
+          title={
+            pendingDelete.kind === "product"
+              ? `Permanently delete ${product.name}?`
+              : pendingDelete.kind === "removeAllVariants"
+                ? "Remove all Variations?"
+                : pendingDelete.kind === "variant"
+                  ? `Permanently delete Variation ${pendingDelete.variant.sku || "Draft"}?`
+                  : pendingDelete.kind === "optionType"
+                    ? `Permanently delete option type ${pendingDelete.type.name || "Draft"}?`
+                    : `Permanently delete option value ${pendingDelete.value.value || "Draft"}?`
+          }
+          message={
+            pendingDelete.kind === "product"
+              ? "This cannot be undone. Live catalog data and owned images will be removed, while historical business and inventory records remain. Current on-hand stock may be written off; reservations must be resolved first."
+              : pendingDelete.kind === "removeAllVariants"
+                ? "All Variation stock will be combined back into the product. Your Options will remain so you can either create new Variations or remove/archive the Options to use this as a normal product."
+                : pendingDelete.kind === "variant"
+                  ? "This cannot be undone. Historical business and inventory records remain. The assigned gallery image will remain. Current on-hand stock may be written off; reservations must be resolved first."
+                  : pendingDelete.kind === "optionType"
+                    ? pendingDelete.type.createdAt
+                      ? `This permanently removes the archived Option and its ${pendingDelete.type.values.length} archived value(s). It will be blocked if a retained Variation still uses it.`
+                      : "This removes the unsaved Option and its values from this form."
+                    : pendingDelete.value.createdAt
+                      ? "This permanently removes the archived value. It will be blocked if a retained Variation still uses it."
+                      : "This removes the unsaved value from this form."
+          }
+          confirmLabel={
+            pendingDelete.kind === "removeAllVariants"
+              ? "Remove all Variations"
+              : (pendingDelete.kind === "optionType" &&
+                    !pendingDelete.type.createdAt) ||
+                  (pendingDelete.kind === "optionValue" &&
+                    !pendingDelete.value.createdAt)
+                ? "Remove"
+                : "Delete permanently"
+          }
+          danger
+          onConfirm={confirmDelete}
+          onCancel={() => setPendingDelete(null)}
         />
       ) : null}
     </div>

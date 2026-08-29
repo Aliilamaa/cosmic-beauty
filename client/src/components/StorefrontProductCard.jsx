@@ -1,0 +1,84 @@
+import { Link } from "react-router-dom";
+import { centsToDollars } from "../utils/money.js";
+import { storefrontImageUrl } from "../services/storefrontApi.js";
+import { useCart } from "../context/CartContext.jsx";
+
+function priceRange(minimum, maximum) {
+  if (!Number.isSafeInteger(minimum)) return "Price unavailable";
+  const minimumLabel = `USD ${centsToDollars(minimum)}`;
+  return minimum === maximum || !Number.isSafeInteger(maximum)
+    ? minimumLabel
+    : `${minimumLabel} – USD ${centsToDollars(maximum)}`;
+}
+
+export default function StorefrontProductCard({ product, eager = false }) {
+  const { addItem } = useCart();
+  const productPath = `/products/${product.slug}`;
+  return (
+    <article className="storefront-product-card">
+      <Link className="storefront-product-media" to={productPath}>
+        {product.primaryImage ? (
+          <img
+            src={storefrontImageUrl(
+              product.primaryImage.id,
+              "thumbnail",
+              product.primaryImage.version
+            )}
+            alt={product.primaryImage.altText || product.name}
+            width="360"
+            height="420"
+            loading={eager ? "eager" : "lazy"}
+          />
+        ) : (
+          <span
+            className="storefront-image-placeholder"
+            role="img"
+            aria-label={`No image for ${product.name}`}
+          >
+            COSMIC BEAUTY
+          </span>
+        )}
+      </Link>
+      <div className="storefront-product-copy">
+        <p className="storefront-product-brand">
+          {product.brand?.name || "Cosmic Beauty"}
+        </p>
+        <h3>
+          <Link to={productPath}>{product.name}</Link>
+        </h3>
+        <div className="storefront-product-price">
+          {product.onSale ? (
+            <del>
+              {priceRange(
+                product.minimumRegularPriceCents,
+                product.maximumRegularPriceCents
+              )}
+            </del>
+          ) : null}
+          <span>
+            {priceRange(product.minimumPriceCents, product.maximumPriceCents)}
+          </span>
+        </div>
+        {product.actionType === "choose_options" ? (
+          <Link className="storefront-card-action" to={productPath}>
+            CHOOSE OPTIONS
+          </Link>
+        ) : (
+          <button
+            type="button"
+            className="storefront-card-action"
+            onClick={() =>
+              addItem(
+                { slug: product.slug, quantity: 1, selections: [] },
+                product.name
+              )
+            }
+            aria-label={`Add ${product.name} to cart`}
+          >
+            ADD TO CART
+          </button>
+        )}
+      </div>
+    </article>
+  );
+}

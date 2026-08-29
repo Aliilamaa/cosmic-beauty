@@ -15,6 +15,7 @@ import { createStoreDetailsRoutes } from "./routes/storeDetailsRoutes.js";
 import { createCatalogRoutes } from "./routes/catalogRoutes.js";
 import { createInventoryRoutes } from "./routes/inventoryRoutes.js";
 import { createEmailWebhookRoutes } from "./routes/emailWebhookRoutes.js";
+import { createStorefrontRoutes } from "./routes/storefrontRoutes.js";
 import { createAdminUserService } from "./services/adminUserService.js";
 import { createAuthService } from "./services/authService.js";
 import {
@@ -28,6 +29,8 @@ import { createCatalogProductService } from "./services/catalogProductService.js
 import { createCatalogImageService } from "./services/catalogImageService.js";
 import { createInventoryService } from "./services/inventoryService.js";
 import { createRecommendationService } from "./services/recommendationService.js";
+import { createStorefrontService } from "./services/storefrontService.js";
+import { createStorefrontCartService } from "./services/storefrontCartService.js";
 import { assertImageStorageAdapter } from "./services/imageStorageAdapter.js";
 
 const REQUEST_BODY_LIMIT = "100kb";
@@ -94,6 +97,12 @@ export function createApp({
   const imageService = createCatalogImageService({ pool, imageStorage });
   const inventoryService = createInventoryService({ pool });
   const recommendationService = createRecommendationService({ pool });
+  const storefrontService = createStorefrontService({ pool });
+  const cartService = createStorefrontCartService({ pool });
+  app.use(
+    "/api/storefront",
+    createStorefrontRoutes({ storefrontService, cartService, imageService })
+  );
   app.use(
     "/api/admin/catalog",
     createCatalogRoutes({

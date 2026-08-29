@@ -1,0 +1,338 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { useCart } from "../context/CartContext.jsx";
+import * as storefrontApi from "../services/storefrontApi.js";
+import { centsToDollars } from "../utils/money.js";
+
+const money = (value) =>
+  Number.isSafeInteger(value) ? `USD ${centsToDollars(value)}` : "—";
+
+export default function CartDrawer({ open, onClose, triggerRef }) {
+  const { items, itemCount, updateQuantity, removeItem, addItem, identity } =
+    useCart();
+  const drawerRef = useRef(null);
+  const [cart, setCart] = useState(null);
+  const [recommendations, setRecommendations] = useState([]);
+  const [error, setError] = useState("");
+
+  useLayoutEffect(() => {
+    if (!open) return undefined;
+    const previousOverflow = document.body.style.overflow;
+    const trigger = triggerRef.current;
+    document.body.style.overflow = "hidden";
+    const focusFrame = window.requestAnimationFrame(() =>
+      drawerRef.current?.querySelector("button")?.focus()
+    );
+    const keydown = (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+    };
+    document.addEventListener("keydown", keydown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.cancelAnimationFrame(focusFrame);
+      document.removeEventListener("keydown", keydown);
+      trigger?.focus();
+    };
+  }, [onClose, open, triggerRef]);
+
+  function trapFocus(event) {
+    if (event.key !== "Tab") return;
+    const first = drawerRef.current?.querySelector("[data-cart-first]");
+    const last = drawerRef.current?.querySelector("[data-cart-last]");
+    if (!first || !last) return;
+    if (!drawerRef.current?.contains(document.activeElement)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    } else if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  useEffect(() => {
+    if (!open) return undefined;
+    let active = true;
+    const timer = setTimeout(() => {
+      if (!items.length) {
+        setCart(null);
+        setError("");
+        return;
+      }
+      storefrontApi.validateCart(items).then(
+        (result) => {
+          if (active) {
+            setCart(result);
+            setError("");
+          }
+        },
+        (requestError) => active && setError(requestError.message)
+      );
+    }, 150);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [items, open]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    let active = true;
+    storefrontApi.getProducts({ sort: "recommended", page: 1, limit: 8 }).then(
+      (result) => active && setRecommendations(result.products ?? []),
+      () => active && setRecommendations([])
+    );
+    return () => {
+      active = false;
+    };
+  }, [open]);
+
+  const rows = cart?.items ?? [];
+  const suggestions = useMemo(() => {
+    const cartSlugs = new Set(items.map(({ slug }) => slug));
+    return recommendations
+      .filter(({ slug }) => !cartSlugs.has(slug))
+      .slice(0, 3);
+  }, [items, recommendations]);
+  if (!open) return null;
+  return (
+    <div className="storefront-cart-drawer-layer">
+      <button
+        type="button"
+        className="storefront-cart-drawer-backdrop"
+        aria-label="Close cart"
+        tabIndex={-1}
+        onClick={onClose}
+      />
+      <aside
+        ref={drawerRef}
+        className="storefront-cart-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="cart-drawer-title"
+        onKeyDown={trapFocus}
+      >
+        <header>
+          <div>
+            <h2 id="cart-drawer-title">Your cart</h2>
+            <span>{itemCount} items</span>
+          </div>
+          <button
+            type="button"
+            aria-label="Close cart"
+            onClick={onClose}
+            autoFocus
+            data-cart-first
+          >
+            ×
+          </button>
+        </header>
+        <div className="storefront-cart-drawer-scroll">
+          {!items.length ? (
+            <div className="storefront-cart-drawer-empty">
+              <p>Your cart is empty.</p>
+              <Link to="/shop" onClick={onClose}>
+                Add more items
+              </Link>
+            </div>
+          ) : (
+            <section aria-label="Cart items">
+              {items.map((item, index) => {
+                const row = rows.find((candidate) => candidate.index === index);
+                const key = identity(item);
+                return (
+                  <article
+                    className={
+                      row?.status === "unavailable" ? "is-invalid" : ""
+                    }
+                    key={key}
+                  >
+                    <div className="storefront-cart-drawer-image">
+                      {row?.product?.primaryImage ? (
+                        <img
+                          src={storefrontApi.storefrontImageUrl(
+                            row.product.primaryImage.id,
+                            "thumbnail",
+                            row.product.primaryImage.version
+                          )}
+                          alt={
+                            row.product.primaryImage.altText || row.product.name
+                          }
+                          loading="lazy"
+                        />
+                      ) : (
+                        <span className="storefront-image-placeholder">CB</span>
+                      )}
+                    </div>
+                    <div className="storefront-cart-drawer-copy">
+                      <strong>
+                        {row?.product?.name || "Unavailable item"}
+                      </strong>
+                      {row?.selections?.length ? (
+                        <small>
+                          {row.selections.map(({ value }) => value).join(" · ")}
+                        </small>
+                      ) : null}
+                      {row?.status === "valid" ? (
+                        <span>
+                          {row.salePriceCents !== null ? (
+                            <del>{money(row.regularPriceCents)}</del>
+                          ) : null}{" "}
+                          {money(row.unitPriceCents)}
+                        </span>
+                      ) : (
+                        <small className="storefront-field-error">
+                          {row?.message || "Validating item…"}
+                        </small>
+                      )}
+                      <div className="storefront-cart-drawer-stepper">
+                        <button
+                          type="button"
+                          aria-label={`Decrease ${row?.product?.name || "item"} quantity`}
+                          disabled={item.quantity <= 1}
+                          onClick={() => updateQuantity(key, item.quantity - 1)}
+                        >
+                          −
+                        </button>
+                        <span aria-label={`Quantity ${item.quantity}`}>
+                          {item.quantity}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`Increase ${row?.product?.name || "item"} quantity`}
+                          disabled={item.quantity >= 99}
+                          onClick={() => updateQuantity(key, item.quantity + 1)}
+                        >
+                          +
+                        </button>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="storefront-cart-drawer-remove"
+                      aria-label={`Remove ${row?.product?.name || "item"} from cart`}
+                      onClick={() => removeItem(key)}
+                    >
+                      Remove
+                    </button>
+                  </article>
+                );
+              })}
+            </section>
+          )}
+          {error ? (
+            <p className="storefront-field-error" role="alert">
+              {error}
+            </p>
+          ) : null}
+          {suggestions.length ? (
+            <section
+              className="storefront-cart-recommendations"
+              aria-labelledby="cart-recommendations-title"
+            >
+              <h3 id="cart-recommendations-title">People also bought</h3>
+              {suggestions.map((product) => (
+                <article key={product.slug}>
+                  <Link to={`/products/${product.slug}`} onClick={onClose}>
+                    {product.primaryImage ? (
+                      <img
+                        src={storefrontApi.storefrontImageUrl(
+                          product.primaryImage.id,
+                          "thumbnail",
+                          product.primaryImage.version
+                        )}
+                        alt={product.primaryImage.altText || product.name}
+                        loading="lazy"
+                      />
+                    ) : (
+                      <span className="storefront-image-placeholder">CB</span>
+                    )}
+                  </Link>
+                  <div>
+                    <Link to={`/products/${product.slug}`} onClick={onClose}>
+                      {product.name}
+                    </Link>
+                    <span>
+                      {product.onSale ? (
+                        <del>{money(product.minimumRegularPriceCents)}</del>
+                      ) : null}{" "}
+                      {money(product.minimumPriceCents)}
+                    </span>
+                  </div>
+                  {product.actionType === "choose_options" ? (
+                    <Link
+                      className="storefront-cart-recommendation-add"
+                      to={`/products/${product.slug}`}
+                      onClick={onClose}
+                      aria-label={`Choose options for ${product.name}`}
+                    >
+                      +
+                    </Link>
+                  ) : (
+                    <button
+                      type="button"
+                      className="storefront-cart-recommendation-add"
+                      aria-label={`Add ${product.name} to cart`}
+                      onClick={() =>
+                        addItem(
+                          { slug: product.slug, quantity: 1, selections: [] },
+                          product.name
+                        )
+                      }
+                    >
+                      +
+                    </button>
+                  )}
+                </article>
+              ))}
+            </section>
+          ) : null}
+          {items.length ? (
+            <Link
+              className="storefront-cart-add-more"
+              to="/shop"
+              onClick={onClose}
+            >
+              Add more items
+            </Link>
+          ) : null}
+        </div>
+        {items.length ? (
+          <footer>
+            <div>
+              <span>Subtotal</span>
+              <strong>{money(cart?.subtotalCents ?? 0)}</strong>
+            </div>
+            {cart?.allPurchasable ? (
+              <Link
+                className="storefront-primary-action"
+                to="/checkout"
+                onClick={onClose}
+                aria-label="Checkout"
+                data-cart-last
+              >
+                Checkout
+              </Link>
+            ) : (
+              <button
+                type="button"
+                className="storefront-primary-action"
+                aria-label="Checkout"
+                disabled
+                data-cart-last
+              >
+                Checkout
+              </button>
+            )}
+          </footer>
+        ) : null}
+      </aside>
+    </div>
+  );
+}

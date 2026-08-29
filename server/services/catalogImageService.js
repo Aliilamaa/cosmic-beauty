@@ -10,6 +10,7 @@ import {
   assertImageStorageAdapter,
   createStorageKey,
 } from "./imageStorageAdapter.js";
+import { PUBLIC_AVAILABLE_QUANTITY_SQL } from "../utils/storefrontAvailabilitySql.js";
 
 const MAX_IMAGES = 6;
 const IMAGE_LOCK_NAMESPACE = 20260823;
@@ -799,6 +800,29 @@ export function createCatalogImageService({ pool, imageStorage }) {
     }
   }
 
+  async function readPublicImage(imageId, rendition) {
+    validateUuid(imageId, "Image");
+    if (!["main", "thumbnail"].includes(rendition)) throw imageNotFound();
+    const column =
+      rendition === "main" ? "main_storage_key" : "thumbnail_storage_key";
+    const result = await pool.query(
+      `SELECT image.${column} storage_key
+       FROM product_images image
+       JOIN catalog_products product ON product.id=image.product_id
+       WHERE image.id=$1 AND image.archived_at IS NULL
+         AND product.status='active'
+         AND (${PUBLIC_AVAILABLE_QUANTITY_SQL}) > 0`,
+      [imageId]
+    );
+    if (!result.rowCount || !result.rows[0].storage_key) throw imageNotFound();
+    try {
+      return await imageStorage.read(result.rows[0].storage_key);
+    } catch (error) {
+      if (error.code === "IMAGE_STORAGE_NOT_FOUND") throw imageNotFound();
+      throw error;
+    }
+  }
+
   return {
     addImage,
     replaceImage,
@@ -806,5 +830,6 @@ export function createCatalogImageService({ pool, imageStorage }) {
     archiveImage,
     restoreImage,
     readImage,
+    readPublicImage,
   };
 }

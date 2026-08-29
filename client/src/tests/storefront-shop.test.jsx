@@ -1,0 +1,295 @@
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import StorefrontShopPage from "../pages/StorefrontShopPage.jsx";
+import * as storefrontApi from "../services/storefrontApi.js";
+
+vi.mock("../services/storefrontApi.js", () => ({
+  getProducts: vi.fn(),
+  storefrontImageUrl: vi.fn(
+    (id, rendition, version) =>
+      `/api/storefront/images/${id}/${rendition}?v=${version}`
+  ),
+}));
+
+const product = (index, overrides = {}) => ({
+  slug: `product-${index}`,
+  name: `Product ${index}`,
+  brand: { name: "Moon Brand", slug: "moon-brand" },
+  sellableMode: "simple",
+  setType: "none",
+  actionType: "add_to_cart",
+  minimumRegularPriceCents: 3000,
+  maximumRegularPriceCents: 3000,
+  minimumPriceCents: 2500,
+  maximumPriceCents: 2500,
+  onSale: true,
+  primaryImage: {
+    id: `image-${index}`,
+    version: 2,
+    altText: `Product ${index}`,
+  },
+  ...overrides,
+});
+
+function response(filters = {}) {
+  const categoryName = {
+    makeup: "Makeup",
+    "makeup-face": "Face",
+    "makeup-face-eyes": "Eyes",
+  }[filters.category];
+  return {
+    products: [
+      product(1),
+      product(2, { actionType: "choose_options", onSale: false }),
+    ],
+    pagination: {
+      total: 26,
+      page: Number(filters.page || 1),
+      limit: 24,
+      totalPages: 2,
+    },
+    filters: {
+      categories: [
+        { name: "Makeup", slug: "makeup", parentSlug: null, displayOrder: 0 },
+        {
+          name: "Face",
+          slug: "makeup-face",
+          parentSlug: "makeup",
+          displayOrder: 0,
+        },
+        {
+          name: "Eyes",
+          slug: "makeup-face-eyes",
+          parentSlug: "makeup-face",
+          displayOrder: 0,
+        },
+      ],
+      brands: [{ name: "Moon Brand", slug: "moon-brand" }],
+      priceRange: { minimumPriceCents: 1000, maximumPriceCents: 9000 },
+    },
+    appliedFilters: {
+      q: filters.q || "",
+      category: filters.category
+        ? { slug: filters.category, name: categoryName || null }
+        : null,
+      brand: filters.brand
+        ? {
+            slug: filters.brand,
+            name: filters.brand === "moon-brand" ? "Moon Brand" : null,
+          }
+        : null,
+      minPrice: filters.minPrice || "",
+      maxPrice: filters.maxPrice || "",
+      sort: filters.sort || "recommended",
+    },
+    notice:
+      filters.sort === "best-selling"
+        ? "Best Sellers ranking is coming soon. Showing recommended products."
+        : null,
+    storeDetails: {
+      supportEmail: "hello@example.test",
+      businessPhone: "+9611000000",
+      instagramUrl: "https://instagram.com/cosmic",
+    },
+  };
+}
+
+function LocationProbe() {
+  const location = useLocation();
+  return (
+    <output aria-label="Current location">
+      {location.pathname}
+      {location.search}
+    </output>
+  );
+}
+
+function renderShop(initialEntry = "/shop") {
+  return render(
+    <MemoryRouter initialEntries={[initialEntry]}>
+      <Routes>
+        <Route
+          path="/shop"
+          element={
+            <>
+              <StorefrontShopPage />
+              <LocationProbe />
+            </>
+          }
+        />
+      </Routes>
+    </MemoryRouter>
+  );
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  storefrontApi.getProducts.mockImplementation(async (filters) =>
+    response(filters)
+  );
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  document.body.style.overflow = "";
+});
+
+describe("public Shop page", () => {
+  it("restores combined URL filters, recursive choices, cards, images, and pagination", async () => {
+    renderShop(
+      "/shop?category=makeup-face-eyes&brand=moon-brand&minPrice=10&maxPrice=50&sort=price-asc&page=2"
+    );
+    expect(await screen.findByText("26 products")).toBeVisible();
+    expect(storefrontApi.getProducts).toHaveBeenCalledWith({
+      category: "makeup-face-eyes",
+      brand: "moon-brand",
+      minPrice: "10",
+      maxPrice: "50",
+      sort: "price-asc",
+      page: "2",
+    });
+    expect(screen.getByRole("radio", { name: "Eyes" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Moon Brand" })).toBeChecked();
+    expect(screen.getByRole("combobox", { name: "Sort by" })).toHaveValue(
+      "price-asc"
+    );
+    expect(screen.getByRole("img", { name: "Product 1" })).toHaveAttribute(
+      "loading",
+      "lazy"
+    );
+    expect(storefrontApi.storefrontImageUrl).toHaveBeenCalledWith(
+      "image-1",
+      "thumbnail",
+      2
+    );
+    expect(
+      screen.getAllByRole("link", { name: "Product 1" })[0]
+    ).toHaveAttribute("href", "/products/product-1");
+    expect(
+      screen.getByRole("link", { name: "CHOOSE OPTIONS" })
+    ).toHaveAttribute("href", "/products/product-2");
+    expect(
+      screen.getByRole("button", { name: /Add Product 1 to cart/ })
+    ).toBeEnabled();
+    expect(screen.getByRole("link", { name: "Previous" })).toHaveAttribute(
+      "href",
+      expect.stringContaining("category=makeup-face-eyes")
+    );
+  });
+
+  it("debounces search with replace semantics and resets page", async () => {
+    vi.useFakeTimers();
+    renderShop("/shop?page=2&brand=moon-brand");
+    await act(async () => Promise.resolve());
+    const input = screen.getByRole("searchbox", { name: "Search products" });
+    fireEvent.change(input, { target: { value: " serum " } });
+    expect(screen.getByLabelText("Current location")).toHaveTextContent(
+      "/shop?page=2&brand=moon-brand"
+    );
+    act(() => vi.advanceTimersByTime(350));
+    expect(screen.getByLabelText("Current location")).toHaveTextContent(
+      "/shop?brand=moon-brand&q=serum"
+    );
+  });
+
+  it("updates deliberate filters and sort, then removes chips and clears filters", async () => {
+    const user = userEvent.setup();
+    renderShop("/shop?q=serum&category=makeup&brand=moon-brand");
+    await screen.findByText("26 products");
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Sort by" }),
+      "name"
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText("Current location")).toHaveTextContent(
+        "sort=name"
+      )
+    );
+    await user.click(
+      screen.getByRole("button", { name: /Remove Makeup filter/ })
+    );
+    expect(screen.getByLabelText("Current location").textContent).not.toContain(
+      "category="
+    );
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(screen.getByLabelText("Current location")).toHaveTextContent(
+      "/shop?sort=name"
+    );
+  });
+
+  it("displays the Best Sellers fallback notice", async () => {
+    renderShop("/shop?sort=best-selling");
+    expect(
+      await screen.findByText(
+        "Best Sellers ranking is coming soon. Showing recommended products."
+      )
+    ).toBeVisible();
+  });
+
+  it("provides an accessible mobile filter dialog with focus restoration", async () => {
+    const user = userEvent.setup();
+    renderShop();
+    await screen.findByText("26 products");
+    const trigger = screen.getByRole("button", { name: "Filters" });
+    await user.click(trigger);
+    const dialog = screen.getByRole("dialog", { name: "Shop filters" });
+    expect(document.body.style.overflow).toBe("hidden");
+    expect(
+      within(dialog).getByRole("radio", { name: "Eyes" })
+    ).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(
+      screen.queryByRole("dialog", { name: "Shop filters" })
+    ).not.toBeInTheDocument();
+    await waitFor(() => expect(trigger).toHaveFocus());
+    expect(document.body.style.overflow).toBe("");
+  });
+
+  it("renders loading, empty, and error/retry states", async () => {
+    let resolveFirst;
+    storefrontApi.getProducts.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveFirst = resolve;
+      })
+    );
+    renderShop();
+    expect(screen.getByText("Loading products…")).toBeVisible();
+    resolveFirst({
+      ...response(),
+      products: [],
+      pagination: { ...response().pagination, total: 0, totalPages: 0 },
+    });
+    expect(
+      await screen.findByRole("heading", { name: "No products found" })
+    ).toBeVisible();
+
+    storefrontApi.getProducts.mockRejectedValueOnce(
+      new Error("Temporary problem.")
+    );
+    await userEvent
+      .setup()
+      .selectOptions(
+        screen.getByRole("combobox", { name: "Sort by" }),
+        "newest"
+      );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Temporary problem."
+    );
+    storefrontApi.getProducts.mockResolvedValueOnce(
+      response({ sort: "newest" })
+    );
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("26 products")).toBeVisible();
+  });
+});

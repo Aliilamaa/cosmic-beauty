@@ -9,6 +9,7 @@
     "test:db": "node --test --test-concurrency=1 integration-tests/*.integration.js",
     "admin:bootstrap": "node scripts/bootstrapAdmin.js",
     "admin:recover": "node scripts/recoverAdmin.js",
+    "catalog:import": "node scripts/importCatalog.js",
     "lint": "eslint .",
     "migrate:up": "node scripts/migrate.js up",
     "migrate:down": "node scripts/migrate.js down"

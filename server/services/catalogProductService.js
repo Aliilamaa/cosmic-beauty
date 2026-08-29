@@ -2939,7 +2939,7 @@ export function createCatalogProductService({ pool }) {
              available_after,source,reason,source_reference_type,
              source_reference_id,actor_user_id)
            VALUES ($1,$2,$3,$4,$5,0,0,0,0,$4,0,'catalog_deletion',
-                   'catalog_deletion','catalog_product',$3,$6)`,
+                   'catalog_deletion','catalog_product',$3::uuid::text,$6)`,
           [
             historyId,
             createId(),

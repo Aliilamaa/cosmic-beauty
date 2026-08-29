@@ -44,6 +44,12 @@ function translate(error) {
       "A brand with Active products cannot be archived",
       "BRAND_INTEGRITY_CONFLICT"
     );
+  if (error.code === "23503")
+    throw new AppError(
+      409,
+      "This Brand can’t be deleted because products are assigned to it. Reassign or unassign those products first.",
+      "BRAND_DELETE_HAS_PRODUCTS"
+    );
   throw error;
 }
 
@@ -196,5 +202,56 @@ export function createCatalogBrandService({ pool }) {
     }
   }
 
-  return { listBrands, createBrand, updateBrand, setBrandActive };
+  async function deleteBrand(id, { version } = {}, actorUserId) {
+    validateUuid(id, "Brand");
+    validateVersion(version);
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const locked = await client.query(
+        "SELECT id,name,version,is_active FROM catalog_brands WHERE id=$1 FOR UPDATE",
+        [id]
+      );
+      if (!locked.rowCount)
+        throw new AppError(404, "Brand not found", "BRAND_NOT_FOUND");
+      const brand = locked.rows[0];
+      if (brand.version !== version) throw versionConflict();
+      if (brand.is_active)
+        throw new AppError(
+          409,
+          "Archive this Brand before permanently deleting it.",
+          "BRAND_DELETE_REQUIRES_ARCHIVE"
+        );
+      const dependency = await client.query(
+        "SELECT EXISTS(SELECT 1 FROM catalog_products WHERE brand_id=$1) value",
+        [id]
+      );
+      if (dependency.rows[0].value)
+        throw new AppError(
+          409,
+          "This Brand can’t be deleted because products are assigned to it. Reassign or unassign those products first.",
+          "BRAND_DELETE_HAS_PRODUCTS"
+        );
+      const removed = await client.query(
+        "DELETE FROM catalog_brands WHERE id=$1 AND version=$2",
+        [id, version]
+      );
+      if (!removed.rowCount) throw versionConflict();
+      await recordAudit(client, {
+        actorUserId,
+        action: "catalog.brand.deleted",
+        targetType: "catalog_brand",
+        targetId: id,
+        metadata: { name: brand.name },
+      });
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      translate(error);
+    } finally {
+      client.release();
+    }
+  }
+
+  return { listBrands, createBrand, updateBrand, setBrandActive, deleteBrand };
 }

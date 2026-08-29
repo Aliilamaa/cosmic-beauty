@@ -7,6 +7,7 @@ import {
   useState,
 } from "react";
 import FormField from "./FormField.jsx";
+import ConfirmActionDialog from "./ConfirmActionDialog.jsx";
 
 function setMappedRef(map, key, node) {
   if (node) map.current.set(key, node);
@@ -14,13 +15,14 @@ function setMappedRef(map, key, node) {
 }
 
 const BrandEditor = forwardRef(function BrandEditor(
-  { brands, busy = false, onSave, onToggle },
+  { brands, busy = false, onSave, onToggle, onDelete },
   ref
 ) {
   const [editing, setEditing] = useState(null),
     [form, setForm] = useState({ name: "", version: null }),
     [search, setSearch] = useState(""),
-    [focusRequest, setFocusRequest] = useState(0);
+    [focusRequest, setFocusRequest] = useState(0),
+    [deleting, setDeleting] = useState(null);
   const nameInputRef = useRef(null),
     addButtonRef = useRef(null),
     editorOriginRef = useRef(null),
@@ -185,6 +187,17 @@ const BrandEditor = forwardRef(function BrandEditor(
                       >
                         {item.isActive ? "Archive" : "Reactivate"}
                       </button>
+                      {!item.isActive ? (
+                        <button
+                          type="button"
+                          className="danger"
+                          aria-label={`Delete ${item.name} permanently`}
+                          disabled={busy}
+                          onClick={() => setDeleting(item)}
+                        >
+                          Delete
+                        </button>
+                      ) : null}
                     </div>
                   </td>
                 </tr>
@@ -232,6 +245,19 @@ const BrandEditor = forwardRef(function BrandEditor(
             </button>
           </div>
         </form>
+      ) : null}
+      {deleting ? (
+        <ConfirmActionDialog
+          title={`Delete ${deleting.name}?`}
+          message={`Permanently delete the Brand “${deleting.name}”? This cannot be undone.`}
+          confirmLabel="Delete Brand"
+          danger
+          onCancel={() => setDeleting(null)}
+          onConfirm={async () => {
+            const result = await onDelete(deleting);
+            if (result === true || result?.ok) setDeleting(null);
+          }}
+        />
       ) : null}
     </div>
   );

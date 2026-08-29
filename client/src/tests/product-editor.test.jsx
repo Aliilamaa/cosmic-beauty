@@ -799,18 +799,18 @@ it("exposes labelled Complete the Look lists, counter, status, and busy semantic
     await request.promise;
   });
   await waitFor(() => expect(results).toHaveAttribute("aria-busy", "false"));
-  expect(status).toHaveTextContent("2 eligible products available.");
+  expect(status).toHaveTextContent("1 eligible product available.");
   expect(
     screen.getByRole("list", { name: "Eligible products" })
   ).toBeInTheDocument();
-  const selected = screen.getByRole("button", {
-      name: "Selected companion is selected",
-    }),
-    available = screen.getByRole("button", {
-      name: "Add Available companion",
-    });
-  expect(selected).toBeDisabled();
-  expect(selected).toHaveAttribute("type", "button");
+  const available = screen.getByRole("button", {
+    name: "Add Available companion",
+  });
+  expect(
+    within(screen.getByRole("list", { name: "Eligible products" })).queryByText(
+      "Selected companion"
+    )
+  ).not.toBeInTheDocument();
   expect(
     screen.queryByRole("button", { name: "Add Selected companion" })
   ).not.toBeInTheDocument();
@@ -1156,7 +1156,7 @@ it("restores logical focus after Remove and reorder actions", async () => {
     />
   );
 
-  await screen.findByRole("button", { name: "Alpha is selected" });
+  await waitFor(() => expect(listProducts).toHaveBeenCalledOnce());
   await user.click(screen.getByRole("button", { name: "Move Beta up" }));
   const survivingReorder = screen.getByRole("button", {
     name: "Move Beta down",
@@ -1264,8 +1264,7 @@ it("prevents duplicate Complete the Look adds and saves while search stays usabl
 
   const add = await screen.findByRole("button", { name: "Add Product one" });
   await user.click(add);
-  expect(add).toBeDisabled();
-  await user.click(add);
+  expect(screen.queryByRole("button", { name: "Add Product one" })).toBeNull();
   expect(screen.getByText("(1/12)")).toBeInTheDocument();
 
   await user.click(

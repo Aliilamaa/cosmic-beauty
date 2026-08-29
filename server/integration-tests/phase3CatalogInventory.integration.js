@@ -79,6 +79,7 @@ async function getMigrationCounts() {
     deletionCorrection: numbered(10, 10).length,
     simpleProductAmendment: numbered(11, 11).length,
     setsAmendment: numbered(12, 12).length,
+    taxonomyDeletionCleanup: numbered(13, 13).length,
   };
 }
 
@@ -631,6 +632,7 @@ test(
             "010_permanent_catalog_deletion_correction.js",
             "011_simple_product_inventory.js",
             "012_sets_and_bundles.js",
+            "013_taxonomy_deletion_cleanup.js",
           ]);
           assert.equal(migrationCounts.phaseOneTwo, 2);
           assert.equal(migrationCounts.phaseThree, 3);
@@ -641,6 +643,7 @@ test(
           assert.equal(migrationCounts.deletionCorrection, 1);
           assert.equal(migrationCounts.simpleProductAmendment, 1);
           assert.equal(migrationCounts.setsAmendment, 1);
+          assert.equal(migrationCounts.taxonomyDeletionCleanup, 1);
           await migrate("down", migrationCounts.total);
           await migrate("up", migrationCounts.phaseOneTwo);
           const migrationActorId = createId();
@@ -1007,6 +1010,66 @@ test(
             set_type: true,
             validator: "validate_set_integrity_for(uuid)",
           });
+          const taxonomyDeletionObjects = async () =>
+            (
+              await pool.query(
+                `SELECT
+                   to_regprocedure('prevent_catalog_taxonomy_delete()') blocker,
+                   EXISTS(SELECT 1 FROM pg_trigger
+                     WHERE tgname='catalog_categories_delete_trigger' AND NOT tgisinternal) category_delete_trigger,
+                   EXISTS(SELECT 1 FROM pg_trigger
+                     WHERE tgname='catalog_brands_delete_trigger' AND NOT tgisinternal) brand_delete_trigger,
+                   to_regprocedure('validate_catalog_category()') category_validator,
+                   EXISTS(SELECT 1 FROM pg_trigger
+                     WHERE tgname='catalog_category_integrity_trigger' AND NOT tgisinternal) category_integrity_trigger,
+                   EXISTS(SELECT 1 FROM pg_trigger
+                     WHERE tgname='catalog_category_product_dependency_trigger' AND NOT tgisinternal) category_product_trigger,
+                   EXISTS(SELECT 1 FROM pg_trigger
+                     WHERE tgname='catalog_brand_product_dependency_trigger' AND NOT tgisinternal) brand_product_trigger`
+              )
+            ).rows[0];
+          assert.deepEqual(await taxonomyDeletionObjects(), {
+            blocker: null,
+            category_delete_trigger: false,
+            brand_delete_trigger: false,
+            category_validator: "validate_catalog_category()",
+            category_integrity_trigger: true,
+            category_product_trigger: true,
+            brand_product_trigger: true,
+          });
+          await migrate("down", 1);
+          assert.deepEqual(await taxonomyDeletionObjects(), {
+            blocker: "prevent_catalog_taxonomy_delete()",
+            category_delete_trigger: true,
+            brand_delete_trigger: true,
+            category_validator: "validate_catalog_category()",
+            category_integrity_trigger: true,
+            category_product_trigger: true,
+            brand_product_trigger: true,
+          });
+          const rollbackTaxonomyId = createId();
+          await pool.query(
+            "INSERT INTO catalog_brands (id,name) VALUES ($1,'013 Rollback Brand')",
+            [rollbackTaxonomyId]
+          );
+          await expectTransactionFailure(
+            (client) =>
+              client.query("DELETE FROM catalog_brands WHERE id=$1", [
+                rollbackTaxonomyId,
+              ]),
+            /retained records/i
+          );
+          await pool
+            .query("DELETE FROM catalog_brands WHERE id=$1", [
+              rollbackTaxonomyId,
+            ])
+            .catch(() => {});
+          await migrate("up", 1);
+          await pool.query("DELETE FROM catalog_brands WHERE id=$1", [
+            rollbackTaxonomyId,
+          ]);
+
+          await migrate("down", 1);
           await migrate("down", 1);
           const setsRolledBack = await pool.query(
             `SELECT to_regclass('public.product_set_components') components,
@@ -1017,6 +1080,7 @@ test(
             components: null,
             set_type: false,
           });
+          await migrate("up", 1);
           await migrate("up", 1);
         }
       );
@@ -1141,7 +1205,7 @@ test(
       );
 
       await t.test(
-        "enforces taxonomy integrity, versions, retention, dependencies, search, and counts",
+        "enforces taxonomy integrity, versions, dependencies, search, and counts",
         async () => {
           const seeded = await pool.query(
             `SELECT name FROM catalog_categories
@@ -1350,7 +1414,7 @@ test(
             await expectTransactionFailure(
               (client) =>
                 client.query(`DELETE FROM ${table} WHERE id=$1`, [id]),
-              /retained/i
+              /foreign key|still referenced/i
             );
           }
 
@@ -1430,6 +1494,192 @@ test(
           context.countChild = child;
           context.countRoot = root;
           context.countDraft = draft;
+        }
+      );
+
+      await t.test(
+        "deletes only archived unused taxonomy without cascades",
+        async () => {
+          let unusedBrand = await context.brandService.createBrand(
+            { name: "Unused Delete Brand" },
+            context.adminId
+          );
+          unusedBrand = await context.brandService.setBrandActive(
+            unusedBrand.id,
+            false,
+            { version: unusedBrand.version },
+            context.adminId
+          );
+          const staffDeleteBrand = await fetch(
+            `${context.apiUrl}/api/admin/catalog/brands/${unusedBrand.id}`,
+            {
+              method: "DELETE",
+              headers: mutationHeaders(context.staffSession),
+              body: JSON.stringify({ version: unusedBrand.version }),
+            }
+          );
+          assert.equal(staffDeleteBrand.status, 403);
+          const adminDeleteBrand = await fetch(
+            `${context.apiUrl}/api/admin/catalog/brands/${unusedBrand.id}`,
+            {
+              method: "DELETE",
+              headers: mutationHeaders(context.adminSession),
+              body: JSON.stringify({ version: unusedBrand.version }),
+            }
+          );
+          assert.equal(adminDeleteBrand.status, 204);
+
+          let unusedCategory = await context.categoryService.createCategory(
+            { name: "Unused Delete Category", displayOrder: 110 },
+            context.adminId
+          );
+          unusedCategory = await context.categoryService.setCategoryActive(
+            unusedCategory.id,
+            false,
+            { version: unusedCategory.version },
+            context.adminId
+          );
+          const adminDeleteCategory = await fetch(
+            `${context.apiUrl}/api/admin/catalog/categories/${unusedCategory.id}`,
+            {
+              method: "DELETE",
+              headers: mutationHeaders(context.adminSession),
+              body: JSON.stringify({ version: unusedCategory.version }),
+            }
+          );
+          assert.equal(adminDeleteCategory.status, 204);
+          const deleted = await pool.query(
+            `SELECT
+               EXISTS(SELECT 1 FROM catalog_brands WHERE id=$1) brand,
+               EXISTS(SELECT 1 FROM catalog_categories WHERE id=$2) category`,
+            [unusedBrand.id, unusedCategory.id]
+          );
+          assert.deepEqual(deleted.rows[0], { brand: false, category: false });
+
+          let referencedBrand = await context.brandService.createBrand(
+            { name: "Referenced Delete Brand" },
+            context.adminId
+          );
+          let referencedCategory = await context.categoryService.createCategory(
+            { name: "Referenced Delete Category", displayOrder: 111 },
+            context.adminId
+          );
+          const referencedChild = await context.categoryService.createCategory(
+            {
+              name: "Referenced Delete Child",
+              parentId: referencedCategory.id,
+              displayOrder: 0,
+            },
+            context.adminId
+          );
+          const referencedProduct = await context.productService.createProduct(
+            {
+              name: "Referenced Taxonomy Draft",
+              brandId: referencedBrand.id,
+              categoryId: referencedCategory.id,
+            },
+            context.adminId
+          );
+          await context.categoryService.setCategoryActive(
+            referencedChild.id,
+            false,
+            { version: referencedChild.version },
+            context.adminId
+          );
+          referencedCategory = await context.categoryService.setCategoryActive(
+            referencedCategory.id,
+            false,
+            { version: referencedCategory.version },
+            context.adminId
+          );
+          referencedBrand = await context.brandService.setBrandActive(
+            referencedBrand.id,
+            false,
+            { version: referencedBrand.version },
+            context.adminId
+          );
+          await assert.rejects(
+            context.brandService.deleteBrand(
+              referencedBrand.id,
+              { version: referencedBrand.version },
+              context.adminId
+            ),
+            (error) =>
+              error.code === "BRAND_DELETE_HAS_PRODUCTS" &&
+              error.message ===
+                "This Brand can’t be deleted because products are assigned to it. Reassign or unassign those products first."
+          );
+          await assert.rejects(
+            context.categoryService.deleteCategory(
+              referencedCategory.id,
+              { version: referencedCategory.version },
+              context.adminId
+            ),
+            (error) =>
+              error.code === "CATEGORY_DELETE_HAS_PRODUCTS" &&
+              error.message ===
+                "This Category can’t be deleted because products are assigned to it. Reassign or unassign those products first."
+          );
+
+          let parent = await context.categoryService.createCategory(
+            { name: "Child-only Delete Parent", displayOrder: 112 },
+            context.adminId
+          );
+          let child = await context.categoryService.createCategory(
+            {
+              name: "Child-only Delete Child",
+              parentId: parent.id,
+              displayOrder: 0,
+            },
+            context.adminId
+          );
+          child = await context.categoryService.setCategoryActive(
+            child.id,
+            false,
+            { version: child.version },
+            context.adminId
+          );
+          parent = await context.categoryService.setCategoryActive(
+            parent.id,
+            false,
+            { version: parent.version },
+            context.adminId
+          );
+          await assert.rejects(
+            context.categoryService.deleteCategory(
+              parent.id,
+              { version: parent.version },
+              context.adminId
+            ),
+            (error) =>
+              error.code === "CATEGORY_DELETE_HAS_CHILDREN" &&
+              error.message ===
+                "This Category can’t be deleted because it contains subcategories. Move or delete those subcategories first."
+          );
+
+          for (const [table, id] of [
+            ["catalog_brands", referencedBrand.id],
+            ["catalog_categories", referencedCategory.id],
+            ["catalog_categories", parent.id],
+          ]) {
+            await expectTransactionFailure(
+              (client) =>
+                client.query(`DELETE FROM ${table} WHERE id=$1`, [id]),
+              /foreign key|still referenced/i
+            );
+          }
+          const preserved = await pool.query(
+            `SELECT
+               EXISTS(SELECT 1 FROM catalog_products WHERE id=$1) product,
+               EXISTS(SELECT 1 FROM catalog_categories WHERE id=$2) referenced_category,
+               EXISTS(SELECT 1 FROM catalog_categories WHERE id=$3) child`,
+            [referencedProduct.id, referencedCategory.id, child.id]
+          );
+          assert.deepEqual(preserved.rows[0], {
+            product: true,
+            referenced_category: true,
+            child: true,
+          });
         }
       );
 

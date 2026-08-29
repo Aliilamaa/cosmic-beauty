@@ -64,5 +64,13 @@ export function createCatalogCategoryController({ service }) {
         n(e);
       }
     },
+    delete: async (q, r, n) => {
+      try {
+        await service.deleteCategory(q.params.id, q.body, q.adminUser.id);
+        r.status(204).end();
+      } catch (e) {
+        n(e);
+      }
+    },
   };
 }

@@ -20,7 +20,7 @@ vi.mock("../services/adminUsersApi.js", () => ({
   changeUserRole: vi.fn(),
   deactivateUser: vi.fn(),
   reactivateUser: vi.fn(),
-  sendSetupEmail: vi.fn(),
+  setStaffPassword: vi.fn(),
   sendResetEmail: vi.fn(),
 }));
 
@@ -135,31 +135,107 @@ it("prevents duplicate forgot-password requests and restores email focus after f
   await waitFor(() => expect(email).toHaveFocus());
 });
 
-it("creates users with usernames and reports queued setup email without a URL", async () => {
+it("creates active Staff with direct credentials", async () => {
   const user = userEvent.setup();
   usersApi.createUser.mockResolvedValue({
     user: { id: "created-user" },
-    message: "Account created and setup email queued.",
+    message: "Staff account created.",
   });
   renderAdminUsers();
   await user.type(screen.getByLabelText("Name"), "Synthetic Staff");
   await user.type(screen.getByLabelText("Email"), "staff@example.test");
   await user.type(screen.getByLabelText("Username"), "synthetic.staff");
-  await user.click(
-    screen.getByRole("button", { name: "Create user and send setup email" })
+  await user.type(screen.getByLabelText("Password"), "ValidPassword123");
+  await user.type(
+    screen.getByLabelText("Confirm Password"),
+    "ValidPassword123"
   );
+  await user.click(screen.getByRole("button", { name: "Create Staff" }));
   await waitFor(() =>
     expect(usersApi.createUser).toHaveBeenCalledWith({
       name: "Synthetic Staff",
       username: "synthetic.staff",
       email: "staff@example.test",
-      role: "staff",
+      password: "ValidPassword123",
+      confirmPassword: "ValidPassword123",
+    })
+  );
+  expect(screen.getByText("Staff account created.")).toBeInTheDocument();
+  expect(screen.queryByText(/one-time link/i)).not.toBeInTheDocument();
+});
+
+it("preserves direct-creation input when password confirmation fails", async () => {
+  const user = userEvent.setup();
+  renderAdminUsers();
+  await user.type(screen.getByLabelText("Name"), "Synthetic Staff");
+  await user.type(screen.getByLabelText("Email"), "staff@example.test");
+  await user.type(screen.getByLabelText("Username"), "synthetic.staff");
+  await user.type(screen.getByLabelText("Password"), "ValidPassword123");
+  await user.type(
+    screen.getByLabelText("Confirm Password"),
+    "DifferentPass123"
+  );
+  await user.click(screen.getByRole("button", { name: "Create Staff" }));
+  expect(
+    await screen.findByText("Password and confirmation must match")
+  ).toBeInTheDocument();
+  expect(screen.getByLabelText("Name")).toHaveValue("Synthetic Staff");
+  expect(usersApi.createUser).not.toHaveBeenCalled();
+});
+
+it("sets a pending Staff password and exposes no Admin lifecycle action", async () => {
+  const user = userEvent.setup();
+  const pendingStaff = activeStaff({
+    id: "pending-staff",
+    name: "Pending Staff",
+    passwordSetAt: null,
+    isActive: false,
+  });
+  const admin = activeStaff({
+    id: "owner-admin",
+    name: "Owner Admin",
+    role: "admin",
+  });
+  usersApi.getUsers
+    .mockResolvedValueOnce({ users: [pendingStaff, admin] })
+    .mockResolvedValue({
+      users: [
+        {
+          ...pendingStaff,
+          passwordSetAt: "2026-08-29T00:00:00.000Z",
+          isActive: true,
+        },
+        admin,
+      ],
+    });
+  usersApi.setStaffPassword.mockResolvedValue({
+    message: "Staff password set and account activated.",
+  });
+  renderAdminUsers();
+  expect(await screen.findByText("Password required")).toBeInTheDocument();
+  const adminRow = screen.getByText("Owner Admin").closest("tr");
+  expect(adminRow).not.toHaveTextContent("Deactivate");
+  expect(adminRow).not.toHaveTextContent("Reactivate");
+  expect(adminRow).not.toHaveTextContent("Delete");
+  await user.click(screen.getByRole("button", { name: "Set password" }));
+  await user.type(
+    screen.getByLabelText("Password for Pending Staff"),
+    "ValidPassword123"
+  );
+  await user.type(
+    screen.getByLabelText("Confirm password for Pending Staff"),
+    "ValidPassword123"
+  );
+  await user.click(screen.getByRole("button", { name: "Save password" }));
+  await waitFor(() =>
+    expect(usersApi.setStaffPassword).toHaveBeenCalledWith("pending-staff", {
+      password: "ValidPassword123",
+      confirmPassword: "ValidPassword123",
     })
   );
   expect(
-    screen.getByText("Account created and setup email queued.")
+    await screen.findByText("Staff password set and account activated.")
   ).toBeInTheDocument();
-  expect(screen.queryByText(/one-time link/i)).not.toBeInTheDocument();
 });
 
 it("sends an Admin-triggered reset email and renders its queue result", async () => {
@@ -225,7 +301,7 @@ it("renders sanitized human-readable email states and preserves rows on refresh 
   expect(await screen.findByText("Reset email: Sent")).toBeInTheDocument();
   expect(screen.queryByText(/provider/i)).not.toBeInTheDocument();
   await user.click(
-    screen.getByRole("button", { name: "Refresh email status" })
+    screen.getByRole("button", { name: "Refresh reset email status" })
   );
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "Email status could not be refreshed."

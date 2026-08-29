@@ -53,5 +53,13 @@ export function createCatalogBrandController({ service }) {
         n(e);
       }
     },
+    delete: async (q, r, n) => {
+      try {
+        await service.deleteBrand(q.params.id, q.body, q.adminUser.id);
+        r.status(204).end();
+      } catch (e) {
+        n(e);
+      }
+    },
   };
 }

@@ -14,6 +14,11 @@ export const setCategoryActive = (id, active, version) =>
     `/api/admin/catalog/categories/${id}/${active ? "reactivate" : "archive"}`,
     { method: "POST", body: { version } }
   );
+export const deleteCategory = (id, version) =>
+  apiRequest(`/api/admin/catalog/categories/${id}`, {
+    method: "DELETE",
+    body: { version },
+  });
 export const listBrands = () => apiRequest("/api/admin/catalog/brands");
 export const createBrand = (body) =>
   apiRequest("/api/admin/catalog/brands", { method: "POST", body });
@@ -24,6 +29,11 @@ export const setBrandActive = (id, active, version) =>
     `/api/admin/catalog/brands/${id}/${active ? "reactivate" : "archive"}`,
     { method: "POST", body: { version } }
   );
+export const deleteBrand = (id, version) =>
+  apiRequest(`/api/admin/catalog/brands/${id}`, {
+    method: "DELETE",
+    body: { version },
+  });
 export const listProducts = (filters = {}) => {
   const query = new URLSearchParams(
     Object.entries(filters).filter(

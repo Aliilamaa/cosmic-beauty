@@ -171,6 +171,7 @@ test("inventory listing excludes Archived/inactive records and paginates stock-s
     variantId: IDS.variant,
     productId: "product",
     productName: "Moon Cream",
+    primaryImage: null,
     sku: "MOON-01",
     onHandQuantity: 4,
     reservedQuantity: 1,
@@ -185,6 +186,7 @@ test("inventory listing excludes Archived/inactive records and paginates stock-s
     updatedAt: undefined,
   });
   assert.equal(Object.hasOwn(result.inventory[0], "version"), false);
+  assert.match(statement, /FROM product_images/);
   assert.deepEqual(result.pagination, {
     page: 2,
     pageSize: 3,

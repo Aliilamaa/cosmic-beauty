@@ -1,3 +1,4 @@
+import bcrypt from "bcryptjs";
 import { recordAudit } from "./auditService.js";
 import { AppError } from "../utils/appError.js";
 import { createId, createOpaqueToken, hashToken } from "../utils/authTokens.js";
@@ -5,6 +6,7 @@ import {
   normalizeEmail,
   validateEmail,
   validateName,
+  validatePassword,
   validateRole,
   validateUsername,
 } from "../utils/validation.js";
@@ -158,9 +160,7 @@ export function createAdminUserService({
                 delivery.updated_at
          FROM email_deliveries AS delivery
          WHERE delivery.admin_user_id = admin_user.id
-           AND delivery.message_type IN (
-             'admin_account_setup', 'admin_password_reset'
-           )
+           AND delivery.message_type = 'admin_password_reset'
          ORDER BY delivery.created_at DESC, delivery.id DESC
          LIMIT 1
        ) AS latest_email ON true
@@ -175,6 +175,7 @@ export function createAdminUserService({
     email,
     role,
     actorUserId,
+    bootstrap = false,
   }) {
     const user = {
       id: createId(),
@@ -185,6 +186,18 @@ export function createAdminUserService({
     };
     requireEmailDelivery();
     return withTransaction(async (client) => {
+      if (bootstrap) {
+        await client.query("SELECT pg_advisory_xact_lock($1)", [2026082201]);
+        const existing = await client.query(
+          "SELECT EXISTS(SELECT 1 FROM admin_users) value"
+        );
+        if (existing.rows[0].value)
+          throw new AppError(
+            409,
+            "Bootstrap is only available before the first Admin account exists",
+            "BOOTSTRAP_UNAVAILABLE"
+          );
+      }
       await client.query(
         `INSERT INTO admin_users (id, name, username, email, role, created_by)
          VALUES ($1, $2, $3, $4, $5, $6)`,
@@ -210,11 +223,64 @@ export function createAdminUserService({
   }
 
   async function createUser(input) {
-    return createUserRecord(input);
+    if (input?.role !== undefined && input.role !== "staff")
+      throw new AppError(
+        403,
+        "Additional Admin accounts cannot be created. Create a Staff account instead.",
+        "ADMIN_ROLE_RESERVED"
+      );
+    const password = validatePassword(input.password);
+    if (password !== input.confirmPassword) {
+      throw new AppError(
+        422,
+        "Password and confirmation must match",
+        "PASSWORD_CONFIRMATION_MISMATCH"
+      );
+    }
+    const user = {
+      id: createId(),
+      name: validateName(input.name),
+      username: validateUsername(input.username),
+      email: validateEmail(input.email),
+      role: "staff",
+    };
+    const passwordHash = await bcrypt.hash(password, authConfig.bcryptCost);
+    return withTransaction(async (client) => {
+      await client.query(
+        `INSERT INTO admin_users
+          (id, name, username, email, role, password_hash, password_set_at, created_by)
+         VALUES ($1, $2, $3, $4, 'staff', $5, now(), $6)`,
+        [
+          user.id,
+          user.name,
+          user.username,
+          user.email,
+          passwordHash,
+          input.actorUserId,
+        ]
+      );
+      await recordAudit(client, {
+        actorUserId: input.actorUserId,
+        action: "admin_user.created",
+        targetType: "admin_user",
+        targetId: user.id,
+        metadata: { role: "staff", passwordProvisioning: "direct" },
+      });
+      return {
+        user: { ...user, isActive: true, passwordSetAt: new Date() },
+        message: "Staff account created.",
+      };
+    });
   }
 
   async function createBootstrapUser(input) {
-    return createUserRecord(input);
+    if (input?.role !== "admin")
+      throw new AppError(
+        422,
+        "Bootstrap must create an Admin",
+        "VALIDATION_ERROR"
+      );
+    return createUserRecord({ ...input, bootstrap: true });
   }
 
   async function changeUsername({
@@ -265,34 +331,33 @@ export function createAdminUserService({
     });
   }
 
-  async function changeRole({ userId, role, actorUserId }) {
-    const nextRole = validateRole(role);
-    return withTransaction(async (client) => {
-      const result = await client.query(
-        `UPDATE admin_users SET role = $1, updated_at = now()
-         WHERE id = $2 RETURNING id, name, username, email, role, is_active, password_set_at`,
-        [nextRole, userId]
-      );
-      if (result.rowCount !== 1)
-        throw new AppError(404, "User not found", "NOT_FOUND");
-      await client.query(
-        `UPDATE admin_sessions SET revoked_at = now(), revoked_reason = 'role_changed'
-         WHERE user_id = $1 AND revoked_at IS NULL`,
-        [userId]
-      );
-      await recordAudit(client, {
-        actorUserId,
-        action: "admin_user.role_changed",
-        targetType: "admin_user",
-        targetId: userId,
-        metadata: { role: nextRole },
-      });
-      return result.rows[0];
-    });
+  async function changeRole({ role }) {
+    validateRole(role);
+    throw new AppError(
+      409,
+      "Admin and Staff roles cannot be changed.",
+      "USER_ROLE_IMMUTABLE"
+    );
   }
 
   async function setActive({ userId, isActive, actorUserId }) {
     return withTransaction(async (client) => {
+      const target = await client.query(
+        "SELECT role FROM admin_users WHERE id = $1 FOR UPDATE",
+        [userId]
+      );
+      if (target.rowCount !== 1)
+        throw new AppError(404, "User not found", "NOT_FOUND");
+      if (
+        target.rows[0].role === "admin" &&
+        !(actorUserId === null && isActive)
+      ) {
+        throw new AppError(
+          409,
+          "The Admin account cannot be deactivated or changed.",
+          "ADMIN_ACCOUNT_PROTECTED"
+        );
+      }
       const result = await client.query(
         `UPDATE admin_users SET is_active = $1,
            deactivated_at = CASE WHEN $1 THEN NULL ELSE now() END,
@@ -317,6 +382,90 @@ export function createAdminUserService({
         targetId: userId,
       });
       return result.rows[0];
+    });
+  }
+
+  async function setPendingStaffPassword({
+    userId,
+    password,
+    confirmPassword,
+    actorUserId,
+  }) {
+    const validatedPassword = validatePassword(password);
+    if (validatedPassword !== confirmPassword) {
+      throw new AppError(
+        422,
+        "Password and confirmation must match",
+        "PASSWORD_CONFIRMATION_MISMATCH"
+      );
+    }
+    const passwordHash = await bcrypt.hash(
+      validatedPassword,
+      authConfig.bcryptCost
+    );
+    return withTransaction(async (client) => {
+      const target = await client.query(
+        `SELECT id, role, password_hash FROM admin_users
+         WHERE id = $1 FOR UPDATE`,
+        [userId]
+      );
+      if (target.rowCount !== 1)
+        throw new AppError(404, "User not found", "NOT_FOUND");
+      if (target.rows[0].role !== "staff") {
+        throw new AppError(
+          409,
+          "A password can only be set for a pending Staff account.",
+          "ADMIN_ACCOUNT_PROTECTED"
+        );
+      }
+      if (target.rows[0].password_hash) {
+        throw new AppError(
+          409,
+          "This Staff account already has a password.",
+          "PASSWORD_ALREADY_SET"
+        );
+      }
+      const invalidated = await client.query(
+        `UPDATE admin_password_tokens SET invalidated_at = now()
+         WHERE user_id = $1 AND consumed_at IS NULL AND invalidated_at IS NULL
+         RETURNING id`,
+        [userId]
+      );
+      if (invalidated.rows.length > 0) {
+        await client.query(
+          `UPDATE email_deliveries
+           SET state='failed',terminal_at=now(),updated_at=now(),
+               payload_ciphertext=NULL,payload_iv=NULL,payload_auth_tag=NULL,
+               last_error_category='superseded',
+               last_error_code='password_set_by_admin'
+           WHERE password_token_id=ANY($1::uuid[])
+             AND state IN ('pending','retry_wait')`,
+          [invalidated.rows.map(({ id }) => id)]
+        );
+      }
+      const updated = await client.query(
+        `UPDATE admin_users
+         SET password_hash=$1,password_set_at=now(),is_active=true,
+             deactivated_at=NULL,deactivated_by=NULL,updated_at=now()
+         WHERE id=$2
+         RETURNING id,name,username,email,role,is_active,password_set_at`,
+        [passwordHash, userId]
+      );
+      await client.query(
+        `UPDATE admin_sessions SET revoked_at=now(),revoked_reason='password_set_by_admin'
+         WHERE user_id=$1 AND revoked_at IS NULL`,
+        [userId]
+      );
+      await recordAudit(client, {
+        actorUserId,
+        action: "admin_user.password_set_by_admin",
+        targetType: "admin_user",
+        targetId: userId,
+      });
+      return {
+        user: updated.rows[0],
+        message: "Staff password set and account activated.",
+      };
     });
   }
 
@@ -470,6 +619,7 @@ export function createAdminUserService({
     listUsers,
     requestPasswordReset,
     sendPasswordEmail,
+    setPendingStaffPassword,
     setActive,
   };
 }

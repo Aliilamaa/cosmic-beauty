@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import BrandEditor from "../components/BrandEditor.jsx";
 import {
   createBrand,
+  deleteBrand,
   listBrands,
   setBrandActive,
   updateBrand,
@@ -152,6 +153,22 @@ export default function AdminBrandsPage() {
     }
   }
 
+  async function remove(item) {
+    if (!beginMutation()) return { ok: false };
+    try {
+      await deleteBrand(item.id, item.version);
+      setBrands((current) => current.filter(({ id }) => id !== item.id));
+      setMessage(`${item.name} permanently deleted.`);
+      return { ok: true };
+    } catch (mutationError) {
+      setError(mutationError.message);
+      setErrorKind(isVersionConflict(mutationError) ? "conflict" : "mutation");
+      return { ok: false };
+    } finally {
+      finishMutation();
+    }
+  }
+
   return (
     <>
       <div
@@ -193,6 +210,7 @@ export default function AdminBrandsPage() {
           busy={busy}
           onSave={save}
           onToggle={toggle}
+          onDelete={remove}
         />
       ) : null}
     </>

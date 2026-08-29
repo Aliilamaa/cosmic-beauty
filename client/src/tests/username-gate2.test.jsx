@@ -28,7 +28,7 @@ vi.mock("../services/adminUsersApi.js", () => ({
   changeUserRole: vi.fn(),
   deactivateUser: vi.fn(),
   reactivateUser: vi.fn(),
-  sendSetupEmail: vi.fn(),
+  setStaffPassword: vi.fn(),
   sendResetEmail: vi.fn(),
 }));
 
@@ -114,6 +114,11 @@ async function fillCreateUser(user, username) {
   await user.type(screen.getByLabelText("Name"), "New Staff");
   await user.type(screen.getByLabelText("Email"), "new@example.test");
   await user.type(screen.getByLabelText("Username"), username);
+  await user.type(screen.getByLabelText("Password"), "ValidPassword123");
+  await user.type(
+    screen.getByLabelText("Confirm Password"),
+    "ValidPassword123"
+  );
 }
 
 beforeEach(() => {
@@ -411,7 +416,8 @@ describe("inline username management", () => {
       })
       .closest("tr");
     expect(row).toHaveAttribute("aria-busy", "true");
-    expect(within(row).getByRole("combobox")).toBeDisabled();
+    expect(within(row).queryByRole("combobox")).toBeNull();
+    expect(within(row).getByText("Staff")).toBeInTheDocument();
     expect(
       within(row).getByRole("button", { name: /Send reset email/ })
     ).toBeDisabled();
@@ -468,19 +474,18 @@ describe("username account creation", () => {
     const user = userEvent.setup();
     usersApi.createUser.mockResolvedValue({
       user: { id: "new-user" },
-      message: "Account created and setup email queued.",
+      message: "Staff account created.",
     });
     renderUsers();
     await fillCreateUser(user, "  New.Staff  ");
-    await user.click(
-      screen.getByRole("button", { name: "Create user and send setup email" })
-    );
+    await user.click(screen.getByRole("button", { name: "Create Staff" }));
     await waitFor(() =>
       expect(usersApi.createUser).toHaveBeenCalledWith({
         name: "New Staff",
         username: "new.staff",
         email: "new@example.test",
-        role: "staff",
+        password: "ValidPassword123",
+        confirmPassword: "ValidPassword123",
       })
     );
   });
@@ -492,9 +497,7 @@ describe("username account creation", () => {
     const user = userEvent.setup();
     renderUsers();
     await fillCreateUser(user, username);
-    await user.click(
-      screen.getByRole("button", { name: "Create user and send setup email" })
-    );
+    await user.click(screen.getByRole("button", { name: "Create Staff" }));
     expect(await screen.findByText(message)).toBeInTheDocument();
     expect(screen.getByLabelText("Username")).toHaveFocus();
     expect(usersApi.createUser).not.toHaveBeenCalled();
@@ -509,9 +512,7 @@ describe("username account creation", () => {
     );
     renderUsers();
     await fillCreateUser(user, "taken.name");
-    await user.click(
-      screen.getByRole("button", { name: "Create user and send setup email" })
-    );
+    await user.click(screen.getByRole("button", { name: "Create Staff" }));
     expect(
       await screen.findByText("A user with that username already exists")
     ).toBeInTheDocument();

@@ -197,3 +197,64 @@ test("a missing category parent is a controlled conflict", async () => {
     }
   );
 });
+
+test("category deletion checks products before children and preserves exact guidance", async () => {
+  const statements = [];
+  const client = {
+    async query(sql) {
+      statements.push(sql);
+      if (sql.includes("SELECT id,name,version,is_active"))
+        return {
+          rows: [{ id: ID, name: "Makeup", version: 2, is_active: false }],
+          rowCount: 1,
+        };
+      if (sql.includes("FROM catalog_products WHERE category_id"))
+        return { rows: [{ value: true }], rowCount: 1 };
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  await assert.rejects(
+    createCatalogCategoryService({
+      pool: { connect: async () => client },
+    }).deleteCategory(ID, { version: 2 }, ID),
+    (error) =>
+      error.code === "CATEGORY_DELETE_HAS_PRODUCTS" &&
+      error.message ===
+        "This Category can’t be deleted because products are assigned to it. Reassign or unassign those products first."
+  );
+  assert.equal(
+    statements.some((sql) =>
+      sql.includes("FROM catalog_categories WHERE parent_id")
+    ),
+    false
+  );
+  assert.ok(statements.some((sql) => sql.includes("pg_advisory_xact_lock")));
+  assert.ok(statements.includes("ROLLBACK"));
+});
+
+test("archived unused Brand deletion is versioned, audited, and transactional", async () => {
+  const statements = [];
+  const client = {
+    async query(sql) {
+      statements.push(sql);
+      if (sql.includes("SELECT id,name,version,is_active"))
+        return {
+          rows: [{ id: ID, name: "Cosmic", version: 3, is_active: false }],
+          rowCount: 1,
+        };
+      if (sql.includes("SELECT EXISTS"))
+        return { rows: [{ value: false }], rowCount: 1 };
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  await createCatalogBrandService({
+    pool: { connect: async () => client },
+  }).deleteBrand(ID, { version: 3 }, ID);
+  assert.ok(
+    statements.some((sql) => sql.startsWith("DELETE FROM catalog_brands"))
+  );
+  assert.ok(statements.some((sql) => sql.includes("INSERT INTO audit_events")));
+  assert.ok(statements.includes("COMMIT"));
+});

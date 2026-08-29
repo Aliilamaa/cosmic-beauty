@@ -47,6 +47,8 @@ const CompleteLookEditor = forwardRef(function CompleteLookEditor(
   const selected = controlledSelected ?? localSelected,
     setSelected = setControlledSelected ?? setLocalSelected,
     globallySaved = !onSave;
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
 
   function requestFocus(request) {
     pendingFocusRef.current = request;
@@ -74,15 +76,19 @@ const CompleteLookEditor = forwardRef(function CompleteLookEditor(
               item.id !== product.id &&
               String(item.status).toLowerCase() !== "archived"
           );
+          const selectedIds = new Set(selectedRef.current.map(({ id }) => id)),
+            availableCount = eligible.filter(
+              ({ id }) => !selectedIds.has(id)
+            ).length;
           setChoices(eligible);
           setCandidateError("");
           setCandidateLoading(false);
           setAnnouncement(
-            eligible.length === 0
+            availableCount === 0
               ? search.trim()
                 ? "Candidate status: No eligible products match your search."
                 : "Candidate status: No eligible products are available."
-              : `${eligible.length} eligible product${eligible.length === 1 ? "" : "s"} available.`
+              : `${availableCount} eligible product${availableCount === 1 ? "" : "s"} available.`
           );
         },
         () => {
@@ -248,6 +254,7 @@ const CompleteLookEditor = forwardRef(function CompleteLookEditor(
   }
 
   const selectedIds = new Set(selected.map((item) => item.id)),
+    eligibleChoices = choices.filter((item) => !selectedIds.has(item.id)),
     hasSearch = search.trim().length > 0;
   return (
     <section
@@ -390,20 +397,23 @@ const CompleteLookEditor = forwardRef(function CompleteLookEditor(
               </button>
             </div>
           ) : null}
-          {!candidateLoading && !candidateError && choices.length === 0 ? (
+          {!candidateLoading &&
+          !candidateError &&
+          eligibleChoices.length === 0 ? (
             <p>
               {hasSearch
                 ? "No eligible products match your search."
                 : "No eligible products are available."}
             </p>
           ) : null}
-          {!candidateLoading && !candidateError && choices.length > 0 ? (
+          {!candidateLoading &&
+          !candidateError &&
+          eligibleChoices.length > 0 ? (
             <ul
               className="choice-list complete-look-candidate-list"
               aria-labelledby="complete-look-candidates-heading"
             >
-              {choices.map((item) => {
-                const isSelected = selectedIds.has(item.id);
+              {eligibleChoices.map((item) => {
                 return (
                   <li key={item.id}>
                     <ProductThumbnail
@@ -417,20 +427,16 @@ const CompleteLookEditor = forwardRef(function CompleteLookEditor(
                       ref={(node) => setMappedRef(addButtonRefs, item.id, node)}
                       type="button"
                       className="secondary complete-look-candidate-action"
-                      disabled={isSelected || selected.length >= 12}
+                      disabled={selected.length >= 12}
                       aria-label={
-                        isSelected
-                          ? `${item.name} is selected`
-                          : globallySaved
-                            ? `Add ${item.name} to Complete the Look`
-                            : `Add ${item.name}`
+                        globallySaved
+                          ? `Add ${item.name} to Complete the Look`
+                          : `Add ${item.name}`
                       }
                       onClick={() => add(item)}
                     >
                       {globallySaved ? (
                         <span aria-hidden="true">+</span>
-                      ) : isSelected ? (
-                        "Selected"
                       ) : (
                         "Add"
                       )}

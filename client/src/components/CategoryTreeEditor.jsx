@@ -7,6 +7,7 @@ import {
   useState,
 } from "react";
 import FormField from "./FormField.jsx";
+import ConfirmActionDialog from "./ConfirmActionDialog.jsx";
 
 function ordered(items) {
   return [...items].sort(
@@ -22,7 +23,7 @@ function setMappedRef(map, key, node) {
 }
 
 const CategoryTreeEditor = forwardRef(function CategoryTreeEditor(
-  { categories, busy = false, onSave, onToggle, onMove },
+  { categories, busy = false, onSave, onToggle, onMove, onDelete },
   ref
 ) {
   const [editing, setEditing] = useState(null),
@@ -32,7 +33,8 @@ const CategoryTreeEditor = forwardRef(function CategoryTreeEditor(
       displayOrder: 0,
       version: null,
     }),
-    [focusRequest, setFocusRequest] = useState(0);
+    [focusRequest, setFocusRequest] = useState(0),
+    [deleting, setDeleting] = useState(null);
   const nameInputRef = useRef(null),
     addButtonRef = useRef(null),
     editorOriginRef = useRef(null),
@@ -159,6 +161,7 @@ const CategoryTreeEditor = forwardRef(function CategoryTreeEditor(
           onEdit={edit}
           onToggle={toggle}
           onMove={move}
+          onDelete={setDeleting}
           editButtonRefs={editButtonRefs}
           toggleButtonRefs={toggleButtonRefs}
           moveButtonRefs={moveButtonRefs}
@@ -259,6 +262,19 @@ const CategoryTreeEditor = forwardRef(function CategoryTreeEditor(
           </div>
         </form>
       ) : null}
+      {deleting ? (
+        <ConfirmActionDialog
+          title={`Delete ${deleting.name}?`}
+          message={`Permanently delete the Category “${deleting.name}”? This cannot be undone.`}
+          confirmLabel="Delete Category"
+          danger
+          onCancel={() => setDeleting(null)}
+          onConfirm={async () => {
+            const result = await onDelete(deleting);
+            if (result === true || result?.ok) setDeleting(null);
+          }}
+        />
+      ) : null}
     </div>
   );
 });
@@ -269,6 +285,7 @@ function Category({
   onEdit,
   onToggle,
   onMove,
+  onDelete,
   editButtonRefs,
   toggleButtonRefs,
   moveButtonRefs,
@@ -333,6 +350,17 @@ function Category({
         >
           {item.isActive ? "Archive" : "Reactivate"}
         </button>
+        {!item.isActive ? (
+          <button
+            type="button"
+            className="danger"
+            aria-label={`Delete ${item.name} permanently`}
+            disabled={busy}
+            onClick={() => onDelete(item)}
+          >
+            Delete
+          </button>
+        ) : null}
       </div>
     </div>
   );

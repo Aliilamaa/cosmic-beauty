@@ -23,12 +23,11 @@ const USERNAME_POLICY_HELP =
   "3–32 lowercase letters or numbers, with single ., _, or - separators.";
 
 function EmailDeliveryStatus({ delivery }) {
-  if (!delivery) return <span>No password email queued</span>;
-  const purpose = delivery.purpose === "setup" ? "Setup" : "Reset";
+  if (!delivery) return <span>No reset email queued</span>;
   return (
     <span className={`email-delivery-status status-${delivery.status}`}>
       <strong>
-        {purpose} email: {EMAIL_STATUS_LABELS[delivery.status] || "Unavailable"}
+        Reset email: {EMAIL_STATUS_LABELS[delivery.status] || "Unavailable"}
       </strong>
       <small>Updated {formatLebanonDate(delivery.updatedAt)}</small>
     </span>
@@ -43,15 +42,19 @@ export default function AdminUsersPage() {
     name: "",
     username: "",
     email: "",
-    role: "staff",
+    password: "",
+    confirmPassword: "",
   });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
   const [createUsernameError, setCreateUsernameError] = useState("");
+  const [createPasswordError, setCreatePasswordError] = useState("");
   const [createUsernameFocusRevision, setCreateUsernameFocusRevision] =
     useState(0);
   const [usernameEditor, setUsernameEditor] = useState(null);
+  const [passwordEditor, setPasswordEditor] = useState(null);
+  const [settingPasswordUserId, setSettingPasswordUserId] = useState(null);
   const [renamingUserId, setRenamingUserId] = useState(null);
   const [usernameFocusRevision, setUsernameFocusRevision] = useState(0);
   const [busyEmailActions, setBusyEmailActions] = useState(() => new Set());
@@ -81,7 +84,7 @@ export default function AdminUsersPage() {
         setUsers(result.users);
         setLoadError("");
         setRefreshError("");
-        if (announce) setStatus("Email statuses refreshed.");
+        if (announce) setStatus("Reset email statuses refreshed.");
         return true;
       } catch (requestError) {
         if (requestId !== requestSequence.current) return false;
@@ -150,6 +153,10 @@ export default function AdminUsersPage() {
       createUsernameRef.current?.focus();
       return;
     }
+    if (form.password !== form.confirmPassword) {
+      setCreatePasswordError("Password and confirmation must match");
+      return;
+    }
     setMutationError("");
     setRefreshError("");
     setStatus("");
@@ -160,23 +167,73 @@ export default function AdminUsersPage() {
         username: normalizeUsername(form.username),
       });
       setStatus(result.message);
-      setForm({ name: "", username: "", email: "", role: "staff" });
+      setForm({
+        name: "",
+        username: "",
+        email: "",
+        password: "",
+        confirmPassword: "",
+      });
       setCreateUsernameError("");
-      pendingFocusKey.current = `${result.user.id}:setup`;
+      setCreatePasswordError("");
       await load();
     } catch (requestError) {
       if (
         requestError.code === "USERNAME_CONFLICT" ||
-        requestError.code === "VALIDATION_ERROR"
+        (requestError.code === "VALIDATION_ERROR" &&
+          !requestError.message.toLowerCase().includes("password"))
       ) {
         setCreateUsernameError(requestError.message);
         setCreateUsernameFocusRevision((revision) => revision + 1);
+      } else if (
+        requestError.code === "PASSWORD_POLICY_ERROR" ||
+        requestError.code === "PASSWORD_CONFIRMATION_MISMATCH"
+      ) {
+        setCreatePasswordError(requestError.message);
       } else {
         setMutationError(requestError.message);
       }
     } finally {
       setCreating(false);
       setFocusRevision((revision) => revision + 1);
+    }
+  }
+
+  async function savePendingPassword(event, user) {
+    event.preventDefault();
+    if (settingPasswordUserId || passwordEditor?.userId !== user.id) return;
+    if (passwordEditor.password !== passwordEditor.confirmPassword) {
+      setPasswordEditor((editor) => ({
+        ...editor,
+        error: "Password and confirmation must match",
+      }));
+      return;
+    }
+    setMutationError("");
+    setStatus("");
+    setSettingPasswordUserId(user.id);
+    try {
+      const result = await usersApi.setStaffPassword(user.id, {
+        password: passwordEditor.password,
+        confirmPassword: passwordEditor.confirmPassword,
+      });
+      setPasswordEditor(null);
+      setStatus(result.message);
+      await load();
+    } catch (requestError) {
+      if (
+        requestError.code === "PASSWORD_POLICY_ERROR" ||
+        requestError.code === "PASSWORD_CONFIRMATION_MISMATCH"
+      ) {
+        setPasswordEditor((editor) => ({
+          ...editor,
+          error: requestError.message,
+        }));
+      } else {
+        setMutationError(requestError.message);
+      }
+    } finally {
+      setSettingPasswordUserId(null);
     }
   }
 
@@ -285,17 +342,15 @@ export default function AdminUsersPage() {
     }
   }
 
-  async function emailAction(user, purpose) {
-    const key = `${user.id}:${purpose}`;
+  async function emailAction(user) {
+    const key = `${user.id}:reset`;
     if (busyEmailActions.has(key)) return;
     setBusyEmailActions((current) => new Set(current).add(key));
     setMutationError("");
     setRefreshError("");
     setStatus("");
     try {
-      const result = await (purpose === "setup"
-        ? usersApi.sendSetupEmail(user.id)
-        : usersApi.sendResetEmail(user.id));
+      const result = await usersApi.sendResetEmail(user.id);
       setStatus(result.message);
       pendingFocusKey.current = key;
       await load();
@@ -322,7 +377,7 @@ export default function AdminUsersPage() {
   return (
     <div className="content-grid admin-users-page">
       <section className="panel" aria-busy={creating}>
-        <h2>Create user</h2>
+        <h2>Create Staff</h2>
         <form onSubmit={create} className="stack-form" noValidate>
           <FormField label="Name">
             <input
@@ -369,20 +424,44 @@ export default function AdminUsersPage() {
               }}
             />
           </FormField>
-          <FormField label="Role">
-            <select
-              value={form.role}
+          <FormField
+            label="Password"
+            error={createPasswordError}
+            errorId="create-password-error"
+          >
+            <input
+              type="password"
+              required
+              minLength={12}
+              autoComplete="new-password"
               disabled={creating}
-              onChange={(event) =>
-                setForm({ ...form, role: event.target.value })
+              aria-invalid={createPasswordError ? "true" : undefined}
+              aria-describedby={
+                createPasswordError ? "create-password-error" : undefined
               }
-            >
-              <option value="staff">Staff</option>
-              <option value="admin">Admin</option>
-            </select>
+              value={form.password}
+              onChange={(event) => {
+                setCreatePasswordError("");
+                setForm({ ...form, password: event.target.value });
+              }}
+            />
+          </FormField>
+          <FormField label="Confirm Password">
+            <input
+              type="password"
+              required
+              minLength={12}
+              autoComplete="new-password"
+              disabled={creating}
+              value={form.confirmPassword}
+              onChange={(event) => {
+                setCreatePasswordError("");
+                setForm({ ...form, confirmPassword: event.target.value });
+              }}
+            />
           </FormField>
           <button ref={createButtonRef} type="submit" disabled={creating}>
-            {creating ? "Creating user…" : "Create user and send setup email"}
+            {creating ? "Creating Staff…" : "Create Staff"}
           </button>
         </form>
       </section>
@@ -395,7 +474,7 @@ export default function AdminUsersPage() {
             disabled={loading || refreshing}
             onClick={() => void load({ announce: true })}
           >
-            {refreshing ? "Refreshing…" : "Refresh email status"}
+            {refreshing ? "Refreshing…" : "Refresh reset email status"}
           </button>
         </div>
         <p
@@ -435,23 +514,21 @@ export default function AdminUsersPage() {
           >
             <table>
               <caption className="visually-hidden">
-                Admin and Staff accounts with latest password-email delivery
-                status
+                Admin and Staff accounts with latest reset-email delivery status
               </caption>
               <thead>
                 <tr>
                   <th scope="col">User</th>
                   <th scope="col">Role</th>
                   <th scope="col">Status</th>
-                  <th scope="col">Latest password email</th>
+                  <th scope="col">Latest reset email</th>
                   <th scope="col">Created</th>
                   <th scope="col">Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {users.map((user) => {
-                  const emailPurpose = user.passwordSetAt ? "reset" : "setup";
-                  const emailKey = `${user.id}:${emailPurpose}`;
+                  const emailKey = `${user.id}:reset`;
                   const emailBusy = busyEmailActions.has(emailKey);
                   const usernameBusy = renamingUserId === user.id;
                   return (
@@ -545,29 +622,16 @@ export default function AdminUsersPage() {
                         <small>{user.email}</small>
                       </td>
                       <td>
-                        <select
-                          aria-label={`Role for ${user.name}`}
-                          value={user.role}
-                          disabled={usernameBusy}
-                          onChange={(event) =>
-                            action(() =>
-                              usersApi.changeUserRole(
-                                user.id,
-                                event.target.value
-                              )
-                            )
-                          }
-                        >
-                          <option value="admin">Admin</option>
-                          <option value="staff">Staff</option>
-                        </select>
+                        <span className="role-badge">
+                          {user.role === "admin" ? "Admin" : "Staff"}
+                        </span>
                       </td>
                       <td>
-                        {!user.isActive
-                          ? "Deactivated"
-                          : user.passwordSetAt
+                        {!user.passwordSetAt
+                          ? "Password required"
+                          : user.isActive
                             ? "Active"
-                            : "Pending setup"}
+                            : "Deactivated"}
                       </td>
                       <td>
                         <EmailDeliveryStatus
@@ -577,20 +641,85 @@ export default function AdminUsersPage() {
                       <td>{formatLebanonDate(user.createdAt)}</td>
                       <td>
                         <div className="action-list">
-                          {!user.passwordSetAt && user.isActive ? (
-                            <button
-                              ref={(element) =>
-                                setEmailActionRef(emailKey, element)
-                              }
-                              type="button"
-                              disabled={emailBusy || usernameBusy}
-                              aria-label={`Send setup email to ${user.name}`}
-                              onClick={() => void emailAction(user, "setup")}
-                            >
-                              {emailBusy
-                                ? "Queueing setup…"
-                                : "Send setup email"}
-                            </button>
+                          {user.role === "staff" && !user.passwordSetAt ? (
+                            passwordEditor?.userId === user.id ? (
+                              <form
+                                className="username-editor"
+                                aria-label={`Set password for ${user.name}`}
+                                onSubmit={(event) =>
+                                  void savePendingPassword(event, user)
+                                }
+                              >
+                                <input
+                                  type="password"
+                                  required
+                                  minLength={12}
+                                  autoComplete="new-password"
+                                  aria-label={`Password for ${user.name}`}
+                                  value={passwordEditor.password}
+                                  disabled={settingPasswordUserId === user.id}
+                                  onChange={(event) =>
+                                    setPasswordEditor((editor) => ({
+                                      ...editor,
+                                      password: event.target.value,
+                                      error: "",
+                                    }))
+                                  }
+                                />
+                                <input
+                                  type="password"
+                                  required
+                                  minLength={12}
+                                  autoComplete="new-password"
+                                  aria-label={`Confirm password for ${user.name}`}
+                                  value={passwordEditor.confirmPassword}
+                                  disabled={settingPasswordUserId === user.id}
+                                  onChange={(event) =>
+                                    setPasswordEditor((editor) => ({
+                                      ...editor,
+                                      confirmPassword: event.target.value,
+                                      error: "",
+                                    }))
+                                  }
+                                />
+                                {passwordEditor.error ? (
+                                  <small className="field-error" role="alert">
+                                    {passwordEditor.error}
+                                  </small>
+                                ) : null}
+                                <button
+                                  type="submit"
+                                  disabled={settingPasswordUserId === user.id}
+                                >
+                                  {settingPasswordUserId === user.id
+                                    ? "Setting password…"
+                                    : "Save password"}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="secondary"
+                                  disabled={settingPasswordUserId === user.id}
+                                  onClick={() => setPasswordEditor(null)}
+                                >
+                                  Cancel
+                                </button>
+                              </form>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={usernameBusy}
+                                onClick={() =>
+                                  setPasswordEditor({
+                                    userId: user.id,
+                                    password: "",
+                                    confirmPassword: "",
+                                    error: "",
+                                  })
+                                }
+                              >
+                                Set password
+                              </button>
+                            )
                           ) : null}
                           {user.passwordSetAt && user.isActive ? (
                             <button
@@ -600,14 +729,16 @@ export default function AdminUsersPage() {
                               type="button"
                               disabled={emailBusy || usernameBusy}
                               aria-label={`Send reset email to ${user.name}`}
-                              onClick={() => void emailAction(user, "reset")}
+                              onClick={() => void emailAction(user)}
                             >
                               {emailBusy
                                 ? "Queueing reset…"
                                 : "Send reset email"}
                             </button>
                           ) : null}
-                          {user.isActive ? (
+                          {user.role === "staff" &&
+                          user.passwordSetAt &&
+                          user.isActive ? (
                             <button
                               type="button"
                               className="danger"
@@ -618,7 +749,7 @@ export default function AdminUsersPage() {
                             >
                               Deactivate
                             </button>
-                          ) : (
+                          ) : user.role === "staff" && user.passwordSetAt ? (
                             <button
                               type="button"
                               disabled={usernameBusy}
@@ -628,7 +759,7 @@ export default function AdminUsersPage() {
                             >
                               Reactivate
                             </button>
-                          )}
+                          ) : null}
                         </div>
                       </td>
                     </tr>

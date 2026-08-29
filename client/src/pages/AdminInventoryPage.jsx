@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import CatalogFilters from "../components/CatalogFilters.jsx";
 import InventoryAdjustmentDialog from "../components/InventoryAdjustmentDialog.jsx";
 import InventoryHistoryDialog from "../components/InventoryHistoryDialog.jsx";
+import ProductThumbnail from "../components/ProductThumbnail.jsx";
 import {
   adjustInventory,
   getInventoryHistory,
@@ -57,6 +58,7 @@ export default function AdminInventoryPage() {
     [refreshError, setRefreshError] = useState(""),
     [announcement, setAnnouncement] = useState("Loading inventory…"),
     [focusRevision, setFocusRevision] = useState(0),
+    [actionMenu, setActionMenu] = useState(null),
     requestSequence = useRef(0),
     historyRequestSequence = useRef(0),
     loadedRef = useRef(loaded),
@@ -68,9 +70,8 @@ export default function AdminInventoryPage() {
     thresholdCustomRef = useRef(null),
     thresholdSaveRef = useRef(null),
     thresholdRecoveryRef = useRef(null),
-    thresholdEditRefs = useRef(new Map()),
-    adjustButtonRefs = useRef(new Map()),
-    historyButtonRefs = useRef(new Map());
+    actionMenuRefs = useRef(new Map()),
+    actionMenuRef = useRef(null);
 
   loadedRef.current = loaded;
 
@@ -168,12 +169,8 @@ export default function AdminInventoryPage() {
     if (request.kind === "threshold-save") target = thresholdSaveRef.current;
     if (request.kind === "threshold-recovery")
       target = thresholdRecoveryRef.current;
-    if (request.kind === "threshold-edit")
-      target = thresholdEditRefs.current.get(request.variantId);
-    if (request.kind === "adjust")
-      target = adjustButtonRefs.current.get(request.variantId);
-    if (request.kind === "history")
-      target = historyButtonRefs.current.get(request.variantId);
+    if (["threshold-edit", "adjust", "history"].includes(request.kind))
+      target = actionMenuRefs.current.get(request.variantId);
     target ||= headingRef.current;
     if (!target?.isConnected) return;
     target.focus();
@@ -186,6 +183,58 @@ export default function AdminInventoryPage() {
     thresholdBusy,
     thresholdEditor,
   ]);
+
+  useEffect(() => {
+    if (!actionMenu) return undefined;
+    function close(event) {
+      if (event.type === "keydown" && event.key !== "Escape") return;
+      if (
+        event.type === "pointerdown" &&
+        (actionMenuRef.current?.contains(event.target) ||
+          actionMenuRefs.current
+            .get(actionMenu.variantId)
+            ?.contains(event.target))
+      )
+        return;
+      setActionMenu(null);
+      if (event.type === "keydown")
+        actionMenuRefs.current.get(actionMenu.variantId)?.focus();
+    }
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", close);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      document.removeEventListener("pointerdown", close);
+      document.removeEventListener("keydown", close);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [actionMenu]);
+
+  function toggleActionMenu(event, item) {
+    if (actionMenu?.variantId === item.variantId) {
+      setActionMenu(null);
+      return;
+    }
+    const bounds = event.currentTarget.getBoundingClientRect(),
+      width = 180,
+      estimatedHeight = 176,
+      left = Math.max(
+        8,
+        Math.min(bounds.right - width, window.innerWidth - width - 8)
+      ),
+      top =
+        bounds.bottom + estimatedHeight <= window.innerHeight - 8
+          ? bounds.bottom + 4
+          : Math.max(8, bounds.top - estimatedHeight - 4);
+    setActionMenu({ variantId: item.variantId, item, left, top });
+  }
+
+  function chooseAction(callback) {
+    setActionMenu(null);
+    callback();
+  }
 
   async function refreshInventory({ announce = false } = {}) {
     return load({ preserve: true, announce });
@@ -538,13 +587,19 @@ export default function AdminInventoryPage() {
                       className={item.isLowStock ? "low-stock-row" : ""}
                     >
                       <td className="inventory-identity">
-                        {item.productName}
-                        {item.variantDescription ? (
-                          <small className="block-muted">
-                            {item.variantDescription}
-                          </small>
-                        ) : null}
-                        <small className="block-muted">SKU: {item.sku}</small>
+                        <ProductThumbnail
+                          image={item.primaryImage}
+                          productName={item.productName}
+                        />
+                        <span className="inventory-identity-text">
+                          {item.productName}
+                          {item.variantDescription ? (
+                            <small className="block-muted">
+                              {item.variantDescription}
+                            </small>
+                          ) : null}
+                          <small className="block-muted">SKU: {item.sku}</small>
+                        </span>
                       </td>
                       <td>{item.onHandQuantity}</td>
                       <td>{item.reservedQuantity}</td>
@@ -665,22 +720,6 @@ export default function AdminInventoryPage() {
                             <small className="block-muted">
                               Effective: {item.effectiveLowStockThreshold}
                             </small>
-                            <button
-                              ref={(node) =>
-                                setMappedRef(
-                                  thresholdEditRefs,
-                                  item.variantId,
-                                  node
-                                )
-                              }
-                              type="button"
-                              className="secondary"
-                              aria-label={`Edit low-stock threshold for ${accessibleLabel}`}
-                              disabled={thresholdBusy}
-                              onClick={() => beginThresholdEdit(item)}
-                            >
-                              Edit threshold
-                            </button>
                           </>
                         )}
                       </td>
@@ -690,40 +729,21 @@ export default function AdminInventoryPage() {
                         </span>
                       </td>
                       <td>
-                        <div className="action-list">
-                          <button
-                            ref={(node) =>
-                              setMappedRef(
-                                adjustButtonRefs,
-                                item.variantId,
-                                node
-                              )
-                            }
-                            type="button"
-                            aria-label={`Adjust inventory for ${accessibleLabel}`}
-                            onClick={() => {
-                              focusToken.current += 1;
-                              setAdjusting(item);
-                            }}
-                          >
-                            Adjust
-                          </button>
-                          <button
-                            ref={(node) =>
-                              setMappedRef(
-                                historyButtonRefs,
-                                item.variantId,
-                                node
-                              )
-                            }
-                            type="button"
-                            className="secondary"
-                            aria-label={`View inventory history for ${accessibleLabel}`}
-                            onClick={() => void loadHistory(item)}
-                          >
-                            History
-                          </button>
-                        </div>
+                        <button
+                          ref={(node) =>
+                            setMappedRef(actionMenuRefs, item.variantId, node)
+                          }
+                          type="button"
+                          className="secondary inventory-actions-trigger"
+                          aria-label={`Inventory actions for ${item.productName}`}
+                          aria-haspopup="menu"
+                          aria-expanded={
+                            actionMenu?.variantId === item.variantId
+                          }
+                          onClick={(event) => toggleActionMenu(event, item)}
+                        >
+                          <span aria-hidden="true">⋯</span>
+                        </button>
                       </td>
                     </tr>
                   );
@@ -764,6 +784,49 @@ export default function AdminInventoryPage() {
           </nav>
         ) : null}
       </div>
+      {actionMenu ? (
+        <div
+          ref={actionMenuRef}
+          className="inventory-actions-menu"
+          role="menu"
+          aria-label={`Inventory actions for ${actionMenu.item.productName}`}
+          style={{ left: actionMenu.left, top: actionMenu.top }}
+        >
+          <a
+            role="menuitem"
+            href={`/admin/products/${actionMenu.item.productId}`}
+          >
+            Edit
+          </a>
+          <button
+            role="menuitem"
+            onClick={() =>
+              chooseAction(() => beginThresholdEdit(actionMenu.item))
+            }
+          >
+            Threshold
+          </button>
+          <button
+            role="menuitem"
+            onClick={() =>
+              chooseAction(() => void loadHistory(actionMenu.item))
+            }
+          >
+            History
+          </button>
+          <button
+            role="menuitem"
+            onClick={() =>
+              chooseAction(() => {
+                focusToken.current += 1;
+                setAdjusting(actionMenu.item);
+              })
+            }
+          >
+            Adjust
+          </button>
+        </div>
+      ) : null}
       {adjusting ? (
         <InventoryAdjustmentDialog
           item={adjusting}

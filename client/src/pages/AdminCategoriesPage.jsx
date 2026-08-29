@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import CategoryTreeEditor from "../components/CategoryTreeEditor.jsx";
 import {
   createCategory,
+  deleteCategory,
   listCategories,
   reorderCategories,
   setCategoryActive,
@@ -200,6 +201,22 @@ export default function AdminCategoriesPage() {
     }
   }
 
+  async function remove(item) {
+    if (!beginMutation()) return { ok: false };
+    try {
+      await deleteCategory(item.id, item.version);
+      setCategories((current) => current.filter(({ id }) => id !== item.id));
+      setMessage(`${item.name} permanently deleted.`);
+      return { ok: true };
+    } catch (mutationError) {
+      setError(mutationError.message);
+      setErrorKind(isVersionConflict(mutationError) ? "conflict" : "mutation");
+      return { ok: false };
+    } finally {
+      finishMutation();
+    }
+  }
+
   return (
     <>
       <div
@@ -242,6 +259,7 @@ export default function AdminCategoriesPage() {
           onSave={save}
           onToggle={toggle}
           onMove={move}
+          onDelete={remove}
         />
       ) : null}
     </>

@@ -42,6 +42,13 @@ function publicInventory(row) {
     variantId: row.variant_id,
     productId: row.product_id,
     productName: row.product_name,
+    primaryImage: row.primary_image_id
+      ? {
+          id: row.primary_image_id,
+          altText: row.primary_image_alt_text,
+          version: row.primary_image_version,
+        }
+      : null,
     sku: row.sku,
     onHandQuantity: Number(row.on_hand_quantity),
     reservedQuantity: Number(row.reserved_quantity),
@@ -212,7 +219,16 @@ export function createInventoryService({ pool }) {
            FROM simple_inventory_levels level JOIN catalog_products product ON product.id=level.product_id
           WHERE product.sellable_mode='simple' AND product.set_type<>'custom'
        )
-       SELECT sellables.*,count(*) OVER()::integer total_count FROM sellables
+       SELECT sellables.*,image.id primary_image_id,
+              image.alt_text primary_image_alt_text,
+              image.version primary_image_version,
+              count(*) OVER()::integer total_count
+         FROM sellables
+         LEFT JOIN LATERAL (
+           SELECT id,alt_text,version FROM product_images
+            WHERE product_id=sellables.product_id AND archived_at IS NULL AND purged_at IS NULL
+            ORDER BY display_order,created_at,id LIMIT 1
+         ) image ON true
         WHERE ${where.join(" AND ")}
         ORDER BY lower(product_name),sku,sellable_id
         LIMIT $2 OFFSET $3`,

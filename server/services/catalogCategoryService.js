@@ -54,12 +54,25 @@ function translate(error) {
       "The category change conflicts with its hierarchy or Active products",
       "CATEGORY_INTEGRITY_CONFLICT"
     );
-  if (error.code === "23503")
+  if (error.code === "23503") {
+    if (error.constraint?.includes("parent_id"))
+      throw new AppError(
+        409,
+        "This Category can’t be deleted because it contains subcategories. Move or delete those subcategories first.",
+        "CATEGORY_DELETE_HAS_CHILDREN"
+      );
+    if (error.constraint?.includes("category_id"))
+      throw new AppError(
+        409,
+        "This Category can’t be deleted because products are assigned to it. Reassign or unassign those products first.",
+        "CATEGORY_DELETE_HAS_PRODUCTS"
+      );
     throw new AppError(
       409,
       "The selected parent category is unavailable",
       "CATEGORY_PARENT_CONFLICT"
     );
+  }
   throw error;
 }
 
@@ -309,11 +322,76 @@ export function createCatalogCategoryService({ pool }) {
     }
   }
 
+  async function deleteCategory(id, { version } = {}, actorUserId) {
+    validateUuid(id, "Category");
+    validateVersion(version);
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock($1)", [
+        CATEGORY_LOCK_ID,
+      ]);
+      const locked = await client.query(
+        "SELECT id,name,version,is_active FROM catalog_categories WHERE id=$1 FOR UPDATE",
+        [id]
+      );
+      if (!locked.rowCount)
+        throw new AppError(404, "Category not found", "CATEGORY_NOT_FOUND");
+      const category = locked.rows[0];
+      if (category.version !== version) throw versionConflict();
+      if (category.is_active)
+        throw new AppError(
+          409,
+          "Archive this Category before permanently deleting it.",
+          "CATEGORY_DELETE_REQUIRES_ARCHIVE"
+        );
+      const products = await client.query(
+        "SELECT EXISTS(SELECT 1 FROM catalog_products WHERE category_id=$1) value",
+        [id]
+      );
+      if (products.rows[0].value)
+        throw new AppError(
+          409,
+          "This Category can’t be deleted because products are assigned to it. Reassign or unassign those products first.",
+          "CATEGORY_DELETE_HAS_PRODUCTS"
+        );
+      const children = await client.query(
+        "SELECT EXISTS(SELECT 1 FROM catalog_categories WHERE parent_id=$1) value",
+        [id]
+      );
+      if (children.rows[0].value)
+        throw new AppError(
+          409,
+          "This Category can’t be deleted because it contains subcategories. Move or delete those subcategories first.",
+          "CATEGORY_DELETE_HAS_CHILDREN"
+        );
+      const removed = await client.query(
+        "DELETE FROM catalog_categories WHERE id=$1 AND version=$2",
+        [id, version]
+      );
+      if (!removed.rowCount) throw versionConflict();
+      await recordAudit(client, {
+        actorUserId,
+        action: "catalog.category.deleted",
+        targetType: "catalog_category",
+        targetId: id,
+        metadata: { name: category.name },
+      });
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      translate(error);
+    } finally {
+      client.release();
+    }
+  }
+
   return {
     listCategories,
     createCategory,
     updateCategory,
     reorderCategories,
     setCategoryActive,
+    deleteCategory,
   };
 }

@@ -899,6 +899,47 @@ td {
 .inventory-dialog p {
   overflow-wrap: anywhere;
 }
+.inventory-identity {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+.inventory-identity-text {
+  min-width: 0;
+}
+.inventory-actions-trigger {
+  min-width: 2.75rem;
+  font-size: 1.25rem;
+  line-height: 1;
+}
+.inventory-actions-menu {
+  position: fixed;
+  z-index: 1200;
+  display: grid;
+  width: 180px;
+  padding: 0.35rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--paper);
+  box-shadow: 0 0.5rem 1.5rem rgb(0 0 0 / 18%);
+}
+.inventory-actions-menu button,
+.inventory-actions-menu a {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+}
+.inventory-actions-menu a {
+  box-sizing: border-box;
+  border-radius: 8px;
+  padding: 0.7rem 1rem;
+  color: var(--ink);
+  text-decoration: none;
+}
+.inventory-actions-menu a:hover,
+.inventory-actions-menu a:focus-visible {
+  background: #eee8ef;
+}
 .inventory-threshold-editor {
   display: grid;
   gap: 0.6rem;

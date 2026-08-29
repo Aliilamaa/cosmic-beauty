@@ -9,6 +9,8 @@ import AdminCategoriesPage from "../pages/AdminCategoriesPage.jsx";
 import {
   createBrand,
   createCategory,
+  deleteBrand,
+  deleteCategory,
   listBrands,
   listCategories,
   reorderCategories,
@@ -27,6 +29,8 @@ vi.mock("../services/catalogApi.js", () => ({
   createBrand: vi.fn(),
   updateBrand: vi.fn(),
   setBrandActive: vi.fn(),
+  deleteBrand: vi.fn(),
+  deleteCategory: vi.fn(),
 }));
 
 const orderedCategories = [
@@ -145,6 +149,52 @@ beforeEach(() => {
   listCategories.mockResolvedValue({ categories: orderedCategories });
   listBrands.mockResolvedValue({ brands: existingBrands });
   reorderCategories.mockResolvedValue({});
+});
+
+it("permanently deletes an Archived Brand only after named confirmation", async () => {
+  const user = userEvent.setup(),
+    archived = { ...existingBrands[0], isActive: false, version: 4 };
+  listBrands.mockResolvedValueOnce({ brands: [archived] });
+  deleteBrand.mockResolvedValue({});
+  render(<AdminBrandsPage />);
+  await user.click(
+    await screen.findByRole("button", {
+      name: "Delete Brand Alpha permanently",
+    })
+  );
+  expect(
+    screen.getByRole("dialog", { name: "Delete Brand Alpha?" })
+  ).toHaveTextContent(
+    "Permanently delete the Brand “Brand Alpha”? This cannot be undone."
+  );
+  await user.click(screen.getByRole("button", { name: "Delete Brand" }));
+  expect(deleteBrand).toHaveBeenCalledWith("brand-alpha", 4);
+  expect(
+    await screen.findByText("Brand Alpha permanently deleted.")
+  ).toBeInTheDocument();
+});
+
+it("permanently deletes an Archived Category only after named confirmation", async () => {
+  const user = userEvent.setup(),
+    archived = { ...orderedCategories[0], isActive: false, version: 5 };
+  listCategories.mockResolvedValueOnce({ categories: [archived] });
+  deleteCategory.mockResolvedValue({});
+  render(<AdminCategoriesPage />);
+  await user.click(
+    await screen.findByRole("button", {
+      name: "Delete Alpha permanently",
+    })
+  );
+  expect(
+    screen.getByRole("dialog", { name: "Delete Alpha?" })
+  ).toHaveTextContent(
+    "Permanently delete the Category “Alpha”? This cannot be undone."
+  );
+  await user.click(screen.getByRole("button", { name: "Delete Category" }));
+  expect(deleteCategory).toHaveBeenCalledWith("alpha", 5);
+  expect(
+    await screen.findByText("Alpha permanently deleted.")
+  ).toBeInTheDocument();
 });
 
 it("shows category loading without flashing the empty state", async () => {

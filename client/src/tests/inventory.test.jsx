@@ -69,6 +69,15 @@ async function renderLoadedInventory(inventory = [item()]) {
   }
 }
 
+async function chooseInventoryAction(user, name) {
+  const trigger = screen.getByRole("button", {
+    name: "Inventory actions for Synthetic Serum",
+  });
+  await user.click(trigger);
+  await user.click(screen.getByRole("menuitem", { name }));
+  return trigger;
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   listInventory.mockResolvedValue(pageResponse([]));
@@ -246,11 +255,7 @@ describe("Low-stock threshold editing", () => {
     });
     await renderLoadedInventory([item()]);
 
-    await user.click(
-      screen.getByRole("button", {
-        name: `Edit low-stock threshold for ${syntheticLabel}`,
-      })
-    );
+    await chooseInventoryAction(user, "Threshold");
     await user.selectOptions(
       screen.getByLabelText("Threshold mode for SYN-SERUM-01"),
       "custom"
@@ -283,7 +288,7 @@ describe("Low-stock threshold editing", () => {
     await waitFor(() =>
       expect(
         screen.getByRole("button", {
-          name: `Edit low-stock threshold for ${syntheticLabel}`,
+          name: "Inventory actions for Synthetic Serum",
         })
       ).toHaveFocus()
     );
@@ -291,11 +296,7 @@ describe("Low-stock threshold editing", () => {
     updateLowStockThreshold.mockRejectedValueOnce(
       Object.assign(new Error("Synthetic conflict"), { status: 409 })
     );
-    await user.click(
-      screen.getByRole("button", {
-        name: `Edit low-stock threshold for ${syntheticLabel}`,
-      })
-    );
+    await chooseInventoryAction(user, "Threshold");
     await user.click(
       screen.getByRole("button", {
         name: `Save low-stock threshold for ${syntheticLabel}`,
@@ -320,11 +321,7 @@ describe("Low-stock threshold editing", () => {
       productVersion: 13,
     });
     await renderLoadedInventory([item()]);
-    await user.click(
-      screen.getByRole("button", {
-        name: `Edit low-stock threshold for ${syntheticLabel}`,
-      })
-    );
+    await chooseInventoryAction(user, "Threshold");
     await user.click(
       screen.getByRole("button", {
         name: `Save low-stock threshold for ${syntheticLabel}`,
@@ -344,11 +341,7 @@ describe("Low-stock threshold editing", () => {
   it("preserves custom input after validation and conflict failures", async () => {
     const user = userEvent.setup();
     await renderLoadedInventory([item()]);
-    await user.click(
-      screen.getByRole("button", {
-        name: `Edit low-stock threshold for ${syntheticLabel}`,
-      })
-    );
+    await chooseInventoryAction(user, "Threshold");
     await user.selectOptions(
       screen.getByLabelText("Threshold mode for SYN-SERUM-01"),
       "custom"
@@ -392,11 +385,7 @@ describe("Low-stock threshold editing", () => {
       new Error("Connection interrupted")
     );
     await renderLoadedInventory([item()]);
-    await user.click(
-      screen.getByRole("button", {
-        name: `Edit low-stock threshold for ${syntheticLabel}`,
-      })
-    );
+    await chooseInventoryAction(user, "Threshold");
     await user.click(
       screen.getByRole("button", {
         name: `Save low-stock threshold for ${syntheticLabel}`,
@@ -529,11 +518,7 @@ describe("Inventory adjustments", () => {
       availableQuantity: 8,
     });
     await renderLoadedInventory([item()]);
-    await user.click(
-      screen.getByRole("button", {
-        name: `Adjust inventory for ${syntheticLabel}`,
-      })
-    );
+    await chooseInventoryAction(user, "Adjust");
     await user.type(screen.getByLabelText("Signed quantity change"), "2");
     await user.click(screen.getByRole("button", { name: "Apply adjustment" }));
 
@@ -552,16 +537,12 @@ describe("Inventory adjustments", () => {
     await waitFor(() =>
       expect(
         screen.getByRole("button", {
-          name: `Adjust inventory for ${syntheticLabel}`,
+          name: "Inventory actions for Synthetic Serum",
         })
       ).toHaveFocus()
     );
 
-    await user.click(
-      screen.getByRole("button", {
-        name: `Adjust inventory for ${syntheticLabel}`,
-      })
-    );
+    await chooseInventoryAction(user, "Adjust");
     await user.type(screen.getByLabelText("Signed quantity change"), "1");
     await user.click(screen.getByRole("button", { name: "Apply adjustment" }));
     expect(adjustInventory.mock.calls[1][1]).toEqual(
@@ -579,11 +560,7 @@ describe("Inventory adjustments", () => {
         availableQuantity: 8,
       });
     await renderLoadedInventory([item()]);
-    await user.click(
-      screen.getByRole("button", {
-        name: `Adjust inventory for ${syntheticLabel}`,
-      })
-    );
+    await chooseInventoryAction(user, "Adjust");
     await user.type(screen.getByLabelText("Signed quantity change"), "2");
     await user.click(screen.getByRole("button", { name: "Apply adjustment" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
@@ -620,11 +597,7 @@ describe("Inventory history", () => {
       request = deferred();
     getInventoryHistory.mockReset().mockReturnValueOnce(request.promise);
     await renderLoadedInventory([item()]);
-    await user.click(
-      screen.getByRole("button", {
-        name: `View inventory history for ${syntheticLabel}`,
-      })
-    );
+    await chooseInventoryAction(user, "History");
     expect(screen.getByText(/Loading inventory history/)).toBeInTheDocument();
     expect(screen.queryByText(item().variantId)).not.toBeInTheDocument();
     await act(async () => request.resolve({ history: [], nextCursor: null }));
@@ -640,11 +613,7 @@ describe("Inventory history", () => {
       .mockRejectedValueOnce(new Error("History unavailable"))
       .mockResolvedValueOnce({ history: [historyRow()], nextCursor: null });
     await renderLoadedInventory([item()]);
-    await user.click(
-      screen.getByRole("button", {
-        name: `View inventory history for ${syntheticLabel}`,
-      })
-    );
+    await chooseInventoryAction(user, "History");
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "History unavailable"
     );
@@ -672,11 +641,7 @@ describe("Inventory history", () => {
       .mockResolvedValueOnce({ history: [historyRow()], nextCursor: "cursor" })
       .mockRejectedValueOnce(new Error("Older history unavailable"));
     await renderLoadedInventory([item()]);
-    await user.click(
-      screen.getByRole("button", {
-        name: `View inventory history for ${syntheticLabel}`,
-      })
-    );
+    await chooseInventoryAction(user, "History");
     expect(await screen.findByText("Synthetic receipt")).toBeInTheDocument();
     await user.click(
       screen.getByRole("button", {
@@ -731,7 +696,7 @@ describe("Inventory experience and accessibility", () => {
       expect(heading).toHaveAttribute("scope", "col");
     expect(
       screen.getByRole("button", {
-        name: `Adjust inventory for ${syntheticLabel}`,
+        name: "Inventory actions for Synthetic Serum",
       })
     ).toBeInTheDocument();
     expect(screen.getByText("In Stock")).toHaveClass("inventory-state");
@@ -740,10 +705,8 @@ describe("Inventory experience and accessibility", () => {
   it("restores threshold focus for edit, cancel, validation, and conflict", async () => {
     const user = userEvent.setup();
     await renderLoadedInventory([item()]);
-    const editName = `Edit low-stock threshold for ${syntheticLabel}`;
-    let editButton = screen.getByRole("button", { name: editName });
-
-    await user.click(editButton);
+    const editName = "Inventory actions for Synthetic Serum";
+    let editButton = await chooseInventoryAction(user, "Threshold");
     const mode = screen.getByLabelText("Threshold mode for SYN-SERUM-01");
     await waitFor(() => expect(mode).toHaveFocus());
     await user.click(
@@ -754,7 +717,7 @@ describe("Inventory experience and accessibility", () => {
     editButton = screen.getByRole("button", { name: editName });
     await waitFor(() => expect(editButton).toHaveFocus());
 
-    await user.click(editButton);
+    editButton = await chooseInventoryAction(user, "Threshold");
     await user.selectOptions(
       screen.getByLabelText("Threshold mode for SYN-SERUM-01"),
       "custom"
@@ -856,18 +819,12 @@ describe("Inventory experience and accessibility", () => {
       nextCursor: null,
     });
     await renderLoadedInventory([item()]);
-    const adjust = screen.getByRole("button", {
-      name: `Adjust inventory for ${syntheticLabel}`,
-    });
-    await user.click(adjust);
+    const adjust = await chooseInventoryAction(user, "Adjust");
     expect(screen.getByLabelText("Signed quantity change")).toHaveFocus();
     await user.keyboard("{Escape}");
     await waitFor(() => expect(adjust).toHaveFocus());
 
-    const historyAction = screen.getByRole("button", {
-      name: `View inventory history for ${syntheticLabel}`,
-    });
-    await user.click(historyAction);
+    const historyAction = await chooseInventoryAction(user, "History");
     const historyHeading = screen.getByRole("heading", {
       name: `Inventory history: ${syntheticLabel}`,
     });
@@ -906,11 +863,7 @@ describe("Inventory experience and accessibility", () => {
       .mockResolvedValueOnce({ history: [firstRow], nextCursor: "cursor" })
       .mockResolvedValueOnce({ history: [secondRow], nextCursor: null });
     await renderLoadedInventory([item()]);
-    await user.click(
-      screen.getByRole("button", {
-        name: `View inventory history for ${syntheticLabel}`,
-      })
-    );
+    await chooseInventoryAction(user, "History");
     const table = await screen.findByRole("table", {
       name: "Inventory movements, quantities, reasons, sources, and actors",
     });

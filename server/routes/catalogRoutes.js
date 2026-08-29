@@ -53,6 +53,7 @@ export function createCatalogRoutes({
   router.put("/categories/order", ...jsonMutation, categories.reorder);
   router.put("/categories/:id", ...jsonMutation, categories.update);
   router.post("/categories/:id/archive", ...jsonMutation, categories.archive);
+  router.delete("/categories/:id", ...adminDeleteMutation, categories.delete);
   router.post(
     "/categories/:id/reactivate",
     ...jsonMutation,
@@ -62,6 +63,7 @@ export function createCatalogRoutes({
   router.post("/brands", ...jsonMutation, brands.create);
   router.put("/brands/:id", ...jsonMutation, brands.update);
   router.post("/brands/:id/archive", ...jsonMutation, brands.archive);
+  router.delete("/brands/:id", ...adminDeleteMutation, brands.delete);
   router.post("/brands/:id/reactivate", ...jsonMutation, brands.reactivate);
   router.get("/products", products.list);
   router.post("/products", ...largeJsonMutation, products.create);

@@ -14,6 +14,7 @@ import { calculateVariantRegularPriceCents } from "../utils/pricing.js";
 import { recordAudit } from "./auditService.js";
 
 const PRODUCT_STATUSES = new Set(["draft", "active", "archived"]);
+const SET_TYPES = new Set(["none", "custom", "ready"]);
 const STOCK_STATES = new Set(["in_stock", "low_stock", "sold_out"]);
 const MAX_ACTIVE_VARIANTS = 500;
 const MAX_INVENTORY_QUANTITY = 2147483647;
@@ -38,6 +39,7 @@ function publicProduct(row) {
     warnings: row.warnings,
     basePriceCents: row.base_price_cents,
     sellableMode: row.sellable_mode,
+    setType: row.set_type,
     simpleSku: row.simple_sku,
     simpleSalePriceCents: row.simple_sale_price_cents,
     simpleLowStockThreshold: row.simple_low_stock_threshold,
@@ -598,6 +600,76 @@ async function insertVariantAssignments(client, variantId, assignments) {
 }
 
 export function createCatalogProductService({ pool }) {
+  async function lockSetComponentAvailability(client, components) {
+    const simpleIds = components
+        .filter((item) => item.product_id)
+        .map((item) => item.product_id)
+        .sort(),
+      variantIds = components
+        .filter((item) => item.variant_id)
+        .map((item) => item.variant_id)
+        .sort(),
+      simpleLevels = simpleIds.length
+        ? await client.query(
+            `SELECT product_id,available_quantity FROM simple_inventory_levels
+              WHERE product_id=ANY($1::uuid[]) ORDER BY product_id FOR SHARE`,
+            [simpleIds]
+          )
+        : { rows: [] },
+      variantLevels = variantIds.length
+        ? await client.query(
+            `SELECT variant_id,available_quantity FROM inventory_levels
+              WHERE variant_id=ANY($1::uuid[]) ORDER BY variant_id FOR SHARE`,
+            [variantIds]
+          )
+        : { rows: [] },
+      simpleAvailability = new Map(
+        simpleLevels.rows.map((row) => [
+          row.product_id,
+          Number(row.available_quantity ?? 0),
+        ])
+      ),
+      variantAvailability = new Map(
+        variantLevels.rows.map((row) => [
+          row.variant_id,
+          Number(row.available_quantity ?? 0),
+        ])
+      );
+    return components.map((component) => ({
+      ...component,
+      available_quantity: component.product_id
+        ? (simpleAvailability.get(component.product_id) ?? 0)
+        : (variantAvailability.get(component.variant_id) ?? 0),
+    }));
+  }
+
+  function insufficientSetComponent(component) {
+    return (
+      Number(component.available_quantity ?? 0) <
+      Number(component.required_quantity)
+    );
+  }
+
+  function setComponentStockMessage(component) {
+    return `${component.product_name || component.component_sku} does not have enough available stock for this Set.`;
+  }
+
+  async function activeSetUsing(client, { productId, variantId }) {
+    const result = await client.query(
+      `SELECT set_product.name,set_product.id
+         FROM product_set_components relation
+         JOIN catalog_skus registry ON registry.sku=relation.component_sku
+         LEFT JOIN product_variants component_variant ON component_variant.id=registry.variant_id
+         JOIN catalog_products set_product ON set_product.id=relation.set_product_id
+        WHERE set_product.status='active' AND set_product.set_type='custom'
+          AND ($1::uuid IS NOT NULL AND (registry.product_id=$1 OR component_variant.product_id=$1) OR
+               $2::uuid IS NOT NULL AND registry.variant_id=$2)
+        ORDER BY set_product.name LIMIT 1 FOR SHARE OF set_product`,
+      [productId ?? null, variantId ?? null]
+    );
+    return result.rows[0] ?? null;
+  }
+
   async function collectActivationErrors(queryable, product) {
     const errors = [];
     if (!product.base_price_cents)
@@ -693,8 +765,69 @@ export function createCatalogProductService({ pool }) {
         errors.push({
           field: "variants",
           message:
-            "Add at least one variant for the active Options, or archive the Options.",
+            product.set_type === "none"
+              ? "Add at least one variant for the active Options, or archive the Options."
+              : "Ready and Custom Sets require one Product SKU with no active Options or Variations.",
         });
+      if (product.set_type === "custom") {
+        const componentResult = await queryable.query(
+          `SELECT relation.component_sku,relation.required_quantity,
+                  registry.product_id,registry.variant_id,
+                  COALESCE(simple_product.name,variant_product.name) product_name,
+                  simple_product.status simple_status,simple_product.sellable_mode simple_mode,
+                  simple_product.set_type simple_set_type,
+                  variant.is_active variant_active,variant_product.status variant_product_status,
+                  variant_product.sellable_mode variant_product_mode,
+                  variant_product.set_type variant_set_type
+             FROM product_set_components relation
+             JOIN catalog_skus registry ON registry.sku=relation.component_sku
+             LEFT JOIN catalog_products simple_product ON simple_product.id=registry.product_id
+             LEFT JOIN product_variants variant ON variant.id=registry.variant_id
+             LEFT JOIN catalog_products variant_product ON variant_product.id=variant.product_id
+            WHERE relation.set_product_id=$1 FOR SHARE OF registry`,
+          [product.id]
+        );
+        const components = await lockSetComponentAvailability(
+          queryable,
+          componentResult.rows
+        );
+        if (components.length < 2)
+          errors.push({
+            field: "setComponents",
+            entity: "set",
+            message: "A Custom Set must contain at least 2 different items.",
+          });
+        const invalid = components.find(
+          (component) =>
+            component.product_id === product.id ||
+            (component.product_id
+              ? component.simple_status !== "active" ||
+                component.simple_mode !== "simple" ||
+                component.simple_set_type === "custom"
+              : component.variant_active !== true ||
+                component.variant_product_status !== "active" ||
+                component.variant_product_mode !== "configurable" ||
+                component.variant_set_type === "custom")
+        );
+        if (invalid)
+          errors.push({
+            field: "setComponents",
+            entity: "set",
+            message: `Set item SKU '${invalid.component_sku}' is no longer an active eligible sellable item.`,
+          });
+        const insufficient = components.find(insufficientSetComponent);
+        if (insufficient)
+          errors.push({
+            field: "setComponents",
+            entity: "setComponent",
+            entityId: insufficient.component_sku,
+            sku: insufficient.component_sku,
+            componentName: insufficient.product_name,
+            availableQuantity: insufficient.available_quantity,
+            requiredQuantity: insufficient.required_quantity,
+            message: setComponentStockMessage(insufficient),
+          });
+      }
       return errors;
     }
     if (activeTypeCount === 0) {
@@ -828,12 +961,36 @@ export function createCatalogProductService({ pool }) {
            SELECT 0::integer variant_count,
                   COALESCE(product.simple_sale_price_cents,product.base_price_cents) minimum_price_cents,
                   COALESCE(product.simple_sale_price_cents,product.base_price_cents) maximum_price_cents,
+                  0::integer on_hand_quantity,0::integer reserved_quantity,
+                  custom_level.available_quantity,
+                  custom_level.available_quantity>0 AND custom_level.available_quantity<=COALESCE(product.simple_low_stock_threshold,5) has_low_stock
+             FROM LATERAL (
+               SELECT COALESCE(min(CASE
+                 WHEN registry.product_id IS NOT NULL THEN
+                   CASE WHEN simple_product.status='active' AND simple_product.sellable_mode='simple' AND simple_product.set_type<>'custom'
+                        THEN COALESCE(simple_level.available_quantity,0)/relation.required_quantity ELSE 0 END
+                 ELSE CASE WHEN variant.is_active AND variant_product.status='active' AND variant_product.sellable_mode='configurable'
+                        THEN COALESCE(variant_level.available_quantity,0)/relation.required_quantity ELSE 0 END END),0)::integer available_quantity
+                 FROM product_set_components relation
+                 JOIN catalog_skus registry ON registry.sku=relation.component_sku
+                 LEFT JOIN catalog_products simple_product ON simple_product.id=registry.product_id
+                 LEFT JOIN simple_inventory_levels simple_level ON simple_level.product_id=simple_product.id
+                 LEFT JOIN product_variants variant ON variant.id=registry.variant_id
+                 LEFT JOIN catalog_products variant_product ON variant_product.id=variant.product_id
+                 LEFT JOIN inventory_levels variant_level ON variant_level.variant_id=variant.id
+                WHERE relation.set_product_id=product.id
+             ) custom_level
+            WHERE product.set_type='custom'
+           UNION ALL
+           SELECT 0::integer variant_count,
+                  COALESCE(product.simple_sale_price_cents,product.base_price_cents) minimum_price_cents,
+                  COALESCE(product.simple_sale_price_cents,product.base_price_cents) maximum_price_cents,
                   COALESCE(simple_level.on_hand_quantity,0)::integer on_hand_quantity,
                   COALESCE(simple_level.reserved_quantity,0)::integer reserved_quantity,
                   COALESCE(simple_level.available_quantity,0)::integer available_quantity,
                   COALESCE(simple_level.available_quantity>0 AND simple_level.available_quantity<=COALESCE(product.simple_low_stock_threshold,5),false) has_low_stock
              FROM simple_inventory_levels simple_level
-            WHERE simple_level.product_id=product.id AND product.sellable_mode='simple'
+            WHERE simple_level.product_id=product.id AND product.sellable_mode='simple' AND product.set_type<>'custom'
            UNION ALL
            SELECT count(*)::integer variant_count,
                   min(COALESCE(variant.sale_price_cents,variant.regular_price_cents)) minimum_price_cents,
@@ -858,10 +1015,29 @@ export function createCatalogProductService({ pool }) {
         `SELECT count(*)::integer total
            FROM catalog_products product
            LEFT JOIN LATERAL (
+             SELECT custom_level.available_quantity,
+                    custom_level.available_quantity>0 AND custom_level.available_quantity<=COALESCE(product.simple_low_stock_threshold,5) has_low_stock
+               FROM LATERAL (
+                 SELECT COALESCE(min(CASE
+                   WHEN registry.product_id IS NOT NULL THEN
+                     CASE WHEN simple_product.status='active' AND simple_product.sellable_mode='simple' AND simple_product.set_type<>'custom'
+                          THEN COALESCE(simple_level.available_quantity,0)/relation.required_quantity ELSE 0 END
+                   ELSE CASE WHEN variant.is_active AND variant_product.status='active' AND variant_product.sellable_mode='configurable'
+                          THEN COALESCE(variant_level.available_quantity,0)/relation.required_quantity ELSE 0 END END),0)::integer available_quantity
+                   FROM product_set_components relation
+                   JOIN catalog_skus registry ON registry.sku=relation.component_sku
+                   LEFT JOIN catalog_products simple_product ON simple_product.id=registry.product_id
+                   LEFT JOIN simple_inventory_levels simple_level ON simple_level.product_id=simple_product.id
+                   LEFT JOIN product_variants variant ON variant.id=registry.variant_id
+                   LEFT JOIN catalog_products variant_product ON variant_product.id=variant.product_id
+                   LEFT JOIN inventory_levels variant_level ON variant_level.variant_id=variant.id
+                  WHERE relation.set_product_id=product.id
+               ) custom_level WHERE product.set_type='custom'
+             UNION ALL
              SELECT COALESCE(simple_level.available_quantity,0)::integer available_quantity,
                     COALESCE(simple_level.available_quantity>0 AND simple_level.available_quantity<=COALESCE(product.simple_low_stock_threshold,5),false) has_low_stock
                FROM simple_inventory_levels simple_level
-              WHERE simple_level.product_id=product.id AND product.sellable_mode='simple'
+              WHERE simple_level.product_id=product.id AND product.sellable_mode='simple' AND product.set_type<>'custom'
              UNION ALL
              SELECT COALESCE(sum(level.available_quantity),0)::integer available_quantity,
                     COALESCE(bool_or(level.available_quantity>0 AND level.available_quantity<=COALESCE(variant.low_stock_threshold,5)),false) has_low_stock
@@ -907,6 +1083,7 @@ export function createCatalogProductService({ pool }) {
       images,
       completeLook,
       simpleInventory,
+      setComponents,
     ] = await Promise.all([
       pool.query(
         "SELECT id,label,value,display_order FROM product_quick_facts WHERE product_id=$1 ORDER BY display_order",
@@ -956,9 +1133,18 @@ export function createCatalogProductService({ pool }) {
         [id]
       ),
       pool.query(
-        `SELECT relation.related_product_id id,product.name,product.status,relation.display_order
+        `SELECT relation.related_product_id id,product.name,product.status,relation.display_order,
+                primary_image.id primary_image_id,primary_image.alt_text primary_image_alt_text,
+                primary_image.version primary_image_version
              FROM product_complete_look relation
              JOIN catalog_products product ON product.id=relation.related_product_id
+             LEFT JOIN LATERAL (
+               SELECT image.id,image.alt_text,image.version
+                 FROM product_images image
+                WHERE image.product_id=product.id AND image.archived_at IS NULL
+                  AND image.purged_at IS NULL
+                ORDER BY image.display_order,image.created_at LIMIT 1
+             ) primary_image ON true
             WHERE relation.product_id=$1
             ORDER BY relation.display_order`,
         [id]
@@ -968,10 +1154,72 @@ export function createCatalogProductService({ pool }) {
              FROM simple_inventory_levels WHERE product_id=$1`,
         [id]
       ),
+      pool.query(
+        `SELECT relation.component_sku sku,relation.required_quantity,relation.display_order,
+                registry.product_id component_product_id,registry.variant_id,
+                COALESCE(simple_product.id,variant_product.id) product_id,
+                COALESCE(simple_product.name,variant_product.name) product_name,
+                COALESCE(simple_product.status,variant_product.status) product_status,
+                COALESCE(simple_product.sellable_mode,variant_product.sellable_mode) component_sellable_mode,
+                variant.is_active variant_is_active,
+                CASE WHEN registry.product_id IS NOT NULL THEN simple_product.base_price_cents
+                     ELSE variant.regular_price_cents END regular_price_cents,
+                CASE WHEN registry.product_id IS NOT NULL THEN simple_level.available_quantity
+                     ELSE variant_level.available_quantity END available_quantity,
+                CASE WHEN registry.product_id IS NOT NULL THEN simple_product.set_type
+                     ELSE variant_product.set_type END component_set_type,
+                primary_image.id primary_image_id,primary_image.alt_text primary_image_alt_text,
+                primary_image.version primary_image_version
+           FROM product_set_components relation
+           JOIN catalog_skus registry ON registry.sku=relation.component_sku
+           LEFT JOIN catalog_products simple_product ON simple_product.id=registry.product_id
+           LEFT JOIN simple_inventory_levels simple_level ON simple_level.product_id=simple_product.id
+           LEFT JOIN product_variants variant ON variant.id=registry.variant_id
+           LEFT JOIN catalog_products variant_product ON variant_product.id=variant.product_id
+           LEFT JOIN inventory_levels variant_level ON variant_level.variant_id=variant.id
+           LEFT JOIN LATERAL (
+             SELECT image.id,image.alt_text,image.version FROM product_images image
+              WHERE image.product_id=COALESCE(simple_product.id,variant_product.id)
+                AND image.archived_at IS NULL AND image.purged_at IS NULL
+              ORDER BY image.display_order,image.created_at LIMIT 1
+           ) primary_image ON true
+          WHERE relation.set_product_id=$1 ORDER BY relation.display_order`,
+        [id]
+      ),
     ]);
+    const derivedSetAvailability = setComponents.rowCount
+      ? Math.min(
+          ...setComponents.rows.map((item) => {
+            const eligible = item.component_product_id
+              ? item.product_status === "active" &&
+                item.component_sellable_mode === "simple" &&
+                item.component_set_type !== "custom"
+              : item.product_status === "active" &&
+                item.component_sellable_mode === "configurable" &&
+                item.variant_is_active === true &&
+                item.component_set_type !== "custom";
+            return eligible
+              ? Math.floor(
+                  Number(item.available_quantity ?? 0) / item.required_quantity
+                )
+              : 0;
+          })
+        )
+      : 0;
     const productRow = {
       ...result.rows[0],
       ...(simpleInventory.rows[0] ?? {}),
+      ...(result.rows[0].set_type === "custom"
+        ? {
+            on_hand_quantity: 0,
+            reserved_quantity: 0,
+            available_quantity: derivedSetAvailability,
+            has_low_stock:
+              derivedSetAvailability > 0 &&
+              derivedSetAvailability <=
+                (result.rows[0].simple_low_stock_threshold ?? 5),
+          }
+        : {}),
     };
     return {
       ...publicProduct(productRow),
@@ -1024,7 +1272,39 @@ export function createCatalogProductService({ pool }) {
         createdAt: image.created_at,
         updatedAt: image.updated_at,
       })),
-      completeLook: completeLook.rows,
+      completeLook: completeLook.rows.map((item) => ({
+        id: item.id,
+        name: item.name,
+        status: item.status,
+        displayOrder: item.display_order,
+        primaryImage: item.primary_image_id
+          ? {
+              id: item.primary_image_id,
+              altText: item.primary_image_alt_text,
+              version: item.primary_image_version,
+            }
+          : null,
+      })),
+      setComponents: setComponents.rows.map((item) => ({
+        sku: item.sku,
+        requiredQuantity: item.required_quantity,
+        displayOrder: item.display_order,
+        productId: item.product_id,
+        variantId: item.variant_id,
+        productName: item.product_name,
+        productStatus: item.product_status,
+        variantIsActive: item.variant_is_active,
+        componentSetType: item.component_set_type,
+        availableQuantity: Number(item.available_quantity ?? 0),
+        regularPriceCents: item.regular_price_cents,
+        primaryImage: item.primary_image_id
+          ? {
+              id: item.primary_image_id,
+              altText: item.primary_image_alt_text,
+              version: item.primary_image_version,
+            }
+          : null,
+      })),
     };
   }
 
@@ -1047,9 +1327,9 @@ export function createCatalogProductService({ pool }) {
       const result = await client.query(
         `INSERT INTO catalog_products
           (id,name,slug,brand_id,category_id,description,ingredients,how_to_use,warnings,
-           is_featured,base_price_cents,sellable_mode,simple_sku,simple_sale_price_cents,
+           is_featured,base_price_cents,sellable_mode,set_type,simple_sku,simple_sale_price_cents,
            simple_low_stock_threshold,created_by_user_id,updated_by_user_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$16)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$17)
          RETURNING *`,
         [
           id,
@@ -1064,6 +1344,7 @@ export function createCatalogProductService({ pool }) {
           value.isFeatured,
           value.basePriceCents ?? null,
           value.sellableMode ?? "configurable",
+          value.setType ?? "none",
           value.simpleSku ?? null,
           value.simpleSalePriceCents ?? null,
           value.simpleLowStockThreshold ?? null,
@@ -1108,6 +1389,15 @@ export function createCatalogProductService({ pool }) {
         throw new AppError(404, "Product not found", "PRODUCT_NOT_FOUND");
       if (current.rows[0].version !== value.version)
         throw productVersionConflict();
+      if (
+        value.setType !== undefined &&
+        value.setType !== current.rows[0].set_type
+      )
+        throw new AppError(
+          409,
+          "Save Set & Bundles configuration with the Product Editor.",
+          "SET_CONFIGURATION_REQUIRED"
+        );
       const retainedVariants = await client.query(
         "SELECT count(*)::integer count FROM product_variants WHERE product_id=$1",
         [id]
@@ -1374,6 +1664,12 @@ export function createCatalogProductService({ pool }) {
       );
       if (!product.rowCount)
         throw new AppError(404, "Product not found", "PRODUCT_NOT_FOUND");
+      if ((product.rows[0].set_type ?? "none") !== "none")
+        throw new AppError(
+          409,
+          "Ready and Custom Sets cannot have active Options or Variations.",
+          "SET_CONFIGURATION_CONFLICT"
+        );
       if (product.rows[0].status !== "draft")
         throw new AppError(
           409,
@@ -1827,11 +2123,17 @@ export function createCatalogProductService({ pool }) {
     try {
       await client.query("BEGIN");
       const product = await client.query(
-        "SELECT status,version,base_price_cents,sellable_mode FROM catalog_products WHERE id=$1 FOR UPDATE",
+        "SELECT status,version,base_price_cents,sellable_mode,set_type FROM catalog_products WHERE id=$1 FOR UPDATE",
         [productId]
       );
       if (!product.rowCount)
         throw new AppError(404, "Product not found", "PRODUCT_NOT_FOUND");
+      if ((product.rows[0].set_type ?? "none") !== "none")
+        throw new AppError(
+          409,
+          "Ready and Custom Sets cannot have Variations.",
+          "SET_CONFIGURATION_CONFLICT"
+        );
       if (product.rows[0].status === "archived")
         throw new AppError(
           409,
@@ -2111,6 +2413,15 @@ export function createCatalogProductService({ pool }) {
       );
       if (!currentVariant.rowCount)
         throw new AppError(404, "Variant not found", "VARIANT_NOT_FOUND");
+      if (!active) {
+        const set = await activeSetUsing(client, { variantId });
+        if (set)
+          throw new AppError(
+            409,
+            `Variation SKU is required by Active Custom Set '${set.name}'. Return that Set to Draft or remove the item first.`,
+            "ACTIVE_SET_COMPONENT_CONFLICT"
+          );
+      }
       if (active && !currentVariant.rows[0].is_active) {
         const activeCount = await client.query(
           `SELECT count(*)::integer count FROM product_variants
@@ -2195,6 +2506,18 @@ export function createCatalogProductService({ pool }) {
         throw new AppError(404, "Product not found", "PRODUCT_NOT_FOUND");
       if (product.rows[0].version !== productVersion)
         throw productVersionConflict();
+      const referencedSet = await client.query(
+        `SELECT set_product.name FROM product_set_components relation
+          JOIN catalog_skus registry ON registry.sku=relation.component_sku
+          JOIN catalog_products set_product ON set_product.id=relation.set_product_id
+         WHERE registry.variant_id=$1 ORDER BY set_product.name LIMIT 1 FOR SHARE OF set_product`,
+        [variantId]
+      );
+      if (referencedSet.rowCount)
+        throw deleteBlocked(
+          "variation",
+          `This Variation is used by Custom Set '${referencedSet.rows[0].name}'. Remove it from the Set first.`
+        );
       const variant = await client.query(
         `SELECT * FROM product_variants
           WHERE id=$1 AND product_id=$2 FOR UPDATE`,
@@ -2546,6 +2869,20 @@ export function createCatalogProductService({ pool }) {
           "product",
           "Active products must be archived before permanent deletion."
         );
+      const referencedSet = await client.query(
+        `SELECT set_product.name FROM product_set_components relation
+          JOIN catalog_skus registry ON registry.sku=relation.component_sku
+          LEFT JOIN product_variants variant ON variant.id=registry.variant_id
+          JOIN catalog_products set_product ON set_product.id=relation.set_product_id
+         WHERE registry.product_id=$1 OR variant.product_id=$1
+         ORDER BY set_product.name LIMIT 1 FOR SHARE OF set_product`,
+        [id]
+      );
+      if (referencedSet.rowCount)
+        throw deleteBlocked(
+          "product",
+          `This product supplies Custom Set '${referencedSet.rows[0].name}'. Remove its SKU from the Set first.`
+        );
 
       const variants = await client.query(
         "SELECT * FROM product_variants WHERE product_id=$1 ORDER BY id FOR UPDATE",
@@ -2646,6 +2983,10 @@ export function createCatalogProductService({ pool }) {
       });
       await client.query(
         "DELETE FROM product_complete_look WHERE product_id=$1 OR related_product_id=$1",
+        [id]
+      );
+      await client.query(
+        "DELETE FROM product_set_components WHERE set_product_id=$1",
         [id]
       );
       await client.query(
@@ -3227,6 +3568,267 @@ export function createCatalogProductService({ pool }) {
     }
   }
 
+  async function searchSetComponentSkus(productId, filters = {}) {
+    validateUuid(productId, "Product");
+    const search = String(filters.search ?? "").trim();
+    if (!search) return { items: [] };
+    if (search.length > 64)
+      throw validationError("SKU search must be at most 64 characters");
+    const result = await pool.query(
+      `SELECT registry.sku,registry.product_id component_product_id,registry.variant_id,
+              COALESCE(simple_product.id,variant_product.id) product_id,
+              COALESCE(simple_product.name,variant_product.name) product_name,
+              CASE WHEN registry.product_id IS NOT NULL THEN simple_product.base_price_cents
+                   ELSE variant.regular_price_cents END regular_price_cents,
+              CASE WHEN registry.product_id IS NOT NULL THEN simple_level.available_quantity
+                   ELSE variant_level.available_quantity END available_quantity,
+              primary_image.id primary_image_id,primary_image.alt_text primary_image_alt_text,
+              primary_image.version primary_image_version
+         FROM catalog_skus registry
+         LEFT JOIN catalog_products simple_product ON simple_product.id=registry.product_id
+         LEFT JOIN simple_inventory_levels simple_level ON simple_level.product_id=simple_product.id
+         LEFT JOIN product_variants variant ON variant.id=registry.variant_id
+         LEFT JOIN inventory_levels variant_level ON variant_level.variant_id=variant.id
+         LEFT JOIN catalog_products variant_product ON variant_product.id=variant.product_id
+         LEFT JOIN LATERAL (
+           SELECT image.id,image.alt_text,image.version FROM product_images image
+            WHERE image.product_id=COALESCE(simple_product.id,variant_product.id)
+              AND image.archived_at IS NULL AND image.purged_at IS NULL
+            ORDER BY image.display_order,image.created_at LIMIT 1
+         ) primary_image ON true
+        WHERE registry.sku ILIKE '%' || $2 || '%'
+          AND COALESCE(simple_product.id,variant_product.id)<>$1
+          AND COALESCE(simple_product.set_type,variant_product.set_type)<>'custom'
+          AND CASE WHEN registry.product_id IS NOT NULL THEN
+            simple_product.status='active' AND simple_product.sellable_mode='simple'
+          ELSE variant.is_active AND variant_product.status='active' AND variant_product.sellable_mode='configurable' END
+        ORDER BY (upper(registry.sku)=upper($2)) DESC,registry.sku LIMIT 20`,
+      [productId, search]
+    );
+    return {
+      items: result.rows.map((item) => ({
+        sku: item.sku,
+        productId: item.product_id,
+        variantId: item.variant_id,
+        productName: item.product_name,
+        availableQuantity: Number(item.available_quantity ?? 0),
+        regularPriceCents: item.regular_price_cents,
+        primaryImage: item.primary_image_id
+          ? {
+              id: item.primary_image_id,
+              altText: item.primary_image_alt_text,
+              version: item.primary_image_version,
+            }
+          : null,
+      })),
+    };
+  }
+
+  async function replaceSetConfiguration(id, input, actorUserId) {
+    validateUuid(id, "Product");
+    validateVersion(input?.version);
+    const setType = String(input?.setType ?? "")
+      .trim()
+      .toLowerCase();
+    if (!SET_TYPES.has(setType))
+      throw validationError("Set & Bundles selection is invalid");
+    if (!Array.isArray(input?.components))
+      throw validationError("Set items must be an array");
+    const components = input.components.map((component, displayOrder) => ({
+      sku: validateSku(component?.sku, "Set item SKU"),
+      requiredQuantity: component?.requiredQuantity,
+      displayOrder,
+    }));
+    if (new Set(components.map((item) => item.sku)).size !== components.length)
+      throw validationError("Each Set item SKU may be selected only once");
+    if (
+      components.some(
+        (item) =>
+          !Number.isInteger(item.requiredQuantity) ||
+          item.requiredQuantity < 1 ||
+          item.requiredQuantity > MAX_INVENTORY_QUANTITY
+      )
+    )
+      throw validationError("Every Set item quantity must be at least 1");
+    if (setType === "custom" && components.length < 2) {
+      const message = "A Custom Set must contain at least 2 different items.";
+      throw fieldError(422, message, "CUSTOM_SET_MINIMUM_ITEMS", {
+        field: "setComponents",
+        entity: "set",
+        message,
+      });
+    }
+    if (setType !== "custom" && components.length)
+      throw validationError("Only a Custom Set can contain Set items");
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const product = await client.query(
+        "SELECT * FROM catalog_products WHERE id=$1 FOR UPDATE",
+        [id]
+      );
+      if (!product.rowCount)
+        throw new AppError(404, "Product not found", "PRODUCT_NOT_FOUND");
+      if (product.rows[0].version !== input.version)
+        throw productVersionConflict();
+      if (product.rows[0].status !== "draft")
+        throw new AppError(
+          409,
+          "Return the product to Draft before changing Set & Bundles.",
+          "SET_CONFIGURATION_DRAFT_ONLY"
+        );
+      if (setType !== "none" && product.rows[0].sellable_mode !== "simple")
+        throw fieldError(
+          409,
+          "Ready and Custom Sets require one Product SKU. Remove all Variations first.",
+          "SET_SINGLE_SKU_REQUIRED",
+          {
+            field: "setType",
+            entity: "product",
+            message: "Remove all Variations before selecting a Set type.",
+          }
+        );
+      if (setType !== "none") {
+        const activeConfiguration = await client.query(
+          `SELECT EXISTS(SELECT 1 FROM product_option_types WHERE product_id=$1 AND is_active) OR
+                  EXISTS(SELECT 1 FROM product_variants WHERE product_id=$1 AND is_active) invalid`,
+          [id]
+        );
+        if (activeConfiguration.rows[0].invalid)
+          throw fieldError(
+            409,
+            "Ready and Custom Sets cannot have active Options or Variations.",
+            "SET_CONFIGURATION_CONFLICT",
+            {
+              field: "setType",
+              entity: "product",
+              message: "Archive or remove active Options and Variations first.",
+            }
+          );
+      }
+      const inventory = await client.query(
+        "SELECT on_hand_quantity,reserved_quantity FROM simple_inventory_levels WHERE product_id=$1 FOR UPDATE",
+        [id]
+      );
+      if (
+        setType === "custom" &&
+        (inventory.rows[0]?.on_hand_quantity !== 0 ||
+          inventory.rows[0]?.reserved_quantity !== 0)
+      )
+        throw fieldError(
+          409,
+          "Custom Sets cannot have independent stock. Reduce Product inventory and reservations to zero first.",
+          "CUSTOM_SET_INVENTORY_CONFLICT",
+          {
+            field: "setType",
+            entity: "product",
+            message: "Product stock and reservations must both be zero.",
+          }
+        );
+      if (components.length) {
+        const found = await client.query(
+          `SELECT registry.sku component_sku,registry.product_id,registry.variant_id,
+                  COALESCE(simple_product.name,variant_product.name) product_name,
+                  COALESCE(simple_product.set_type,variant_product.set_type) component_set_type
+             FROM catalog_skus registry
+             LEFT JOIN catalog_products simple_product ON simple_product.id=registry.product_id
+             LEFT JOIN product_variants variant ON variant.id=registry.variant_id
+             LEFT JOIN catalog_products variant_product ON variant_product.id=variant.product_id
+            WHERE registry.sku=ANY($1::varchar[]) FOR SHARE OF registry`,
+          [components.map((item) => item.sku)]
+        );
+        if (found.rowCount !== components.length)
+          throw validationError(
+            "Every Set item must be an existing catalog SKU"
+          );
+        const resolved = found.rows.map((item) => ({
+            ...item,
+            required_quantity: components.find(
+              (component) => component.sku === item.component_sku
+            ).requiredQuantity,
+          })),
+          lockedComponents = await lockSetComponentAvailability(
+            client,
+            resolved
+          ),
+          invalid = lockedComponents.find(
+            (item) =>
+              item.product_id === id || item.component_set_type === "custom"
+          );
+        if (invalid)
+          throw fieldError(
+            422,
+            invalid.product_id === id
+              ? "A Custom Set cannot contain itself."
+              : "A Custom Set cannot contain another Custom Set.",
+            invalid.product_id === id
+              ? "CUSTOM_SET_SELF"
+              : "CUSTOM_SET_NESTING",
+            {
+              field: "setComponents",
+              entity: "set",
+              message:
+                invalid.product_id === id
+                  ? "Remove the Set's own SKU."
+                  : `Remove Custom Set SKU '${invalid.component_sku}'.`,
+            }
+          );
+        const insufficient = lockedComponents.find(insufficientSetComponent);
+        if (insufficient) {
+          const message = setComponentStockMessage(insufficient);
+          throw fieldError(422, message, "CUSTOM_SET_COMPONENT_STOCK", {
+            field: "setComponents",
+            entity: "setComponent",
+            entityId: insufficient.component_sku,
+            sku: insufficient.component_sku,
+            componentName: insufficient.product_name,
+            availableQuantity: insufficient.available_quantity,
+            requiredQuantity: insufficient.required_quantity,
+            message,
+          });
+        }
+      }
+      await client.query(
+        "DELETE FROM product_set_components WHERE set_product_id=$1",
+        [id]
+      );
+      for (const component of components)
+        await client.query(
+          `INSERT INTO product_set_components
+            (set_product_id,component_sku,required_quantity,display_order,created_by_user_id)
+           VALUES ($1,$2,$3,$4,$5)`,
+          [
+            id,
+            component.sku,
+            component.requiredQuantity,
+            component.displayOrder,
+            actorUserId,
+          ]
+        );
+      const updated = await client.query(
+        `UPDATE catalog_products SET set_type=$2,version=version+1,updated_at=now(),updated_by_user_id=$3
+          WHERE id=$1 AND version=$4 RETURNING version,set_type`,
+        [id, setType, actorUserId, input.version]
+      );
+      if (!updated.rowCount) throw productVersionConflict();
+      await client.query("SET CONSTRAINTS ALL IMMEDIATE");
+      await recordAudit(client, {
+        actorUserId,
+        action: "catalog.product.set_configuration_updated",
+        targetType: "catalog_product",
+        targetId: id,
+        metadata: { setType, componentCount: components.length },
+      });
+      await client.query("COMMIT");
+      return { version: updated.rows[0].version, setType };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      translate(error);
+    } finally {
+      client.release();
+    }
+  }
+
   async function replaceCompleteLook(id, input, actorUserId) {
     validateUuid(id, "Product");
     validateVersion(input?.version);
@@ -3319,6 +3921,15 @@ export function createCatalogProductService({ pool }) {
       if (!current.rowCount)
         throw new AppError(404, "Product not found", "PRODUCT_NOT_FOUND");
       if (current.rows[0].version !== version) throw productVersionConflict();
+      if (["archive", "draft"].includes(action)) {
+        const set = await activeSetUsing(client, { productId: id });
+        if (set)
+          throw new AppError(
+            409,
+            `This product is required by Active Custom Set '${set.name}'. Return that Set to Draft or remove the item first.`,
+            "ACTIVE_SET_COMPONENT_CONFLICT"
+          );
+      }
       let status;
       if (action === "activate") {
         if (current.rows[0].status !== "draft")
@@ -3415,6 +4026,8 @@ export function createCatalogProductService({ pool }) {
     deleteOptionValue,
     convertSellableMode,
     deleteProduct,
+    searchSetComponentSkus,
+    replaceSetConfiguration,
     replaceCompleteLook,
     transitionProduct,
   };

@@ -149,6 +149,11 @@ export function validateProduct(input) {
     !["simple", "configurable"].includes(input.sellableMode)
   )
     fail("Selling mode is invalid");
+  if (
+    input?.setType !== undefined &&
+    !["none", "custom", "ready"].includes(input.setType)
+  )
+    fail("Set & Bundles selection is invalid");
   return {
     name,
     slug: validateSlug(input?.slug || slugify(name)),
@@ -167,6 +172,7 @@ export function validateProduct(input) {
     isFeatured: input?.isFeatured ?? false,
     basePriceCents,
     sellableMode: input?.sellableMode,
+    setType: input?.setType,
     simpleSku: Object.prototype.hasOwnProperty.call(input ?? {}, "simpleSku")
       ? validateSku(input.simpleSku, "Product SKU", { optional: true })
       : undefined,

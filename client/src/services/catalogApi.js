@@ -98,6 +98,15 @@ export const saveCompleteLook = (id, body) =>
     method: "PUT",
     body,
   });
+export const searchSetComponentSkus = (id, search) =>
+  apiRequest(
+    `/api/admin/catalog/products/${id}/set-components/search?${new URLSearchParams({ search })}`
+  );
+export const saveSetConfiguration = (id, body) =>
+  apiRequest(`/api/admin/catalog/products/${id}/set-configuration`, {
+    method: "PUT",
+    body,
+  });
 export const transitionProduct = (id, action, version) =>
   apiRequest(`/api/admin/catalog/products/${id}/${action}`, {
     method: "POST",

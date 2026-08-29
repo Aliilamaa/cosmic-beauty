@@ -10,6 +10,7 @@ import {
 
 import { isVersionConflict } from "../services/api.js";
 import ConfirmActionDialog from "./ConfirmActionDialog.jsx";
+import SortableHandle from "./SortableHandle.jsx";
 import {
   archiveProductImage,
   productImageUrl,
@@ -50,7 +51,13 @@ function isAmbiguousFailure(error) {
 }
 
 const ProductImageManager = forwardRef(function ProductImageManager(
-  { product, onChanged, onConflict, successAnnouncement = null },
+  {
+    product,
+    onChanged,
+    onConflict,
+    onOrderDirtyChange,
+    successAnnouncement = null,
+  },
   ref
 ) {
   const [images, setImages] = useState(() => sortImages(product.images ?? []));
@@ -68,6 +75,7 @@ const ProductImageManager = forwardRef(function ProductImageManager(
   const [conflictPending, setConflictPending] = useState(false);
   const [focusRevision, setFocusRevision] = useState(0);
   const operationRef = useRef(false);
+  const orderDirtyRef = useRef(false);
   const pendingFocusRef = useRef(null);
   const fileInputRef = useRef(null);
   const uploadButtonRef = useRef(null);
@@ -98,6 +106,35 @@ const ProductImageManager = forwardRef(function ProductImageManager(
       setSuccessMessage(successAnnouncement.message);
     }
   }, [successAnnouncement?.message, successAnnouncement?.token]);
+  useEffect(() => {
+    setProductVersion(product.version);
+    setConflictPending(false);
+    setMutationError("");
+    setImages((current) => {
+      if (!orderDirtyRef.current) return sortImages(product.images ?? []);
+      const latest = new Map(
+          (product.images ?? []).map((image) => [image.id, image])
+        ),
+        retained = current
+          .filter(
+            (image) =>
+              !image.archivedAt &&
+              latest.get(image.id) &&
+              !latest.get(image.id).archivedAt
+          )
+          .map((image) => latest.get(image.id)),
+        retainedIds = new Set(retained.map((image) => image.id)),
+        added = (product.images ?? []).filter(
+          (image) => !image.archivedAt && !retainedIds.has(image.id)
+        ),
+        active = [...retained, ...added].map((image, displayOrder) => ({
+          ...image,
+          displayOrder,
+        })),
+        archived = (product.images ?? []).filter((image) => image.archivedAt);
+      return sortImages([...active, ...archived]);
+    });
+  }, [product.images, product.version]);
   const uploadBusy = operation?.type === "upload";
   const editBusy = operation?.type === "replace";
   const galleryBusy = ["archive", "restore", "reorder", "refresh"].includes(
@@ -224,7 +261,27 @@ const ProductImageManager = forwardRef(function ProductImageManager(
     setFocusRevision((current) => current + 1);
   }
 
-  useImperativeHandle(ref, () => ({ focusImageControl }), [focusImageControl]);
+  useImperativeHandle(
+    ref,
+    () => ({
+      focusImageControl,
+      isOrderDirty: () => orderDirtyRef.current,
+      async saveOrder(expectedVersion) {
+        if (!orderDirtyRef.current) return { productVersion: expectedVersion };
+        const result = await reorderProductImages(
+          product.id,
+          activeImages.map((image) => image.id),
+          expectedVersion
+        );
+        setProductVersion(result.productVersion);
+        orderDirtyRef.current = false;
+        onOrderDirtyChange?.(false);
+        setSuccessMessage("Gallery order saved.");
+        return result;
+      },
+    }),
+    [activeImages, focusImageControl, onOrderDirtyChange, product.id]
+  );
 
   useEffect(() => {
     if (!pendingFocusRef.current) return;
@@ -542,18 +599,39 @@ const ProductImageManager = forwardRef(function ProductImageManager(
     }
   }
 
-  async function moveImage(index, direction) {
-    const nextIndex = index + direction;
+  function moveImage(index, target) {
+    if (target < 0 || target >= activeImages.length || target === index) return;
+    const reordered = [...activeImages],
+      [moved] = reordered.splice(index, 1);
+    reordered.splice(target, 0, moved);
+    const localOrder = reordered.map((image, displayOrder) => ({
+      ...image,
+      displayOrder,
+    }));
+    setImages(sortImages([...localOrder, ...archivedImages]));
+    orderDirtyRef.current = true;
+    onOrderDirtyChange?.(true);
+    setSuccessMessage(
+      imageSummary(
+        localOrder,
+        "Gallery order changed. Use Save to persist it.",
+        index === 0 || target === 0
+      )
+    );
+  }
+
+  async function moveImageImmediately(index, direction) {
+    const target = index + direction;
     if (
-      nextIndex < 0 ||
-      nextIndex >= activeImages.length ||
+      target < 0 ||
+      target >= activeImages.length ||
       !beginOperation({ type: "reorder", imageId: activeImages[index].id })
     )
       return;
-    const movedImage = activeImages[index];
-    const reordered = [...activeImages];
-    [reordered[index], reordered[nextIndex]] = [
-      reordered[nextIndex],
+    const movedImage = activeImages[index],
+      reordered = [...activeImages];
+    [reordered[index], reordered[target]] = [
+      reordered[target],
       reordered[index],
     ];
     const localOrder = reordered.map((image, displayOrder) => ({
@@ -572,7 +650,7 @@ const ProductImageManager = forwardRef(function ProductImageManager(
         imageSummary(
           localOrder,
           "Gallery order updated successfully.",
-          index === 0 || nextIndex === 0
+          index === 0 || target === 0
         )
       );
       await refreshAfterSuccess({
@@ -623,7 +701,7 @@ const ProductImageManager = forwardRef(function ProductImageManager(
       </div>
       <p className="block-muted">
         Image uploads, edits, replacements, removals, and restores are saved
-        immediately; the Product basics button is not required.
+        immediately. Gallery ordering is saved with the global Save button.
       </p>
 
       <p
@@ -739,7 +817,13 @@ const ProductImageManager = forwardRef(function ProductImageManager(
             aria-describedby="product-images-count"
           >
             {activeImages.map((image, index) => (
-              <li key={image.id} className="image-card">
+              <li
+                key={image.id}
+                className="image-card"
+                data-sort-list="product-images"
+                data-sort-id={image.id}
+                data-index={index}
+              >
                 <article
                   aria-label={`Gallery image ${index + 1}: ${image.altText}`}
                 >
@@ -768,34 +852,62 @@ const ProductImageManager = forwardRef(function ProductImageManager(
                     <p>{image.altText}</p>
                     {product.status !== "archived" ? (
                       <div className="inline-actions product-image-actions">
-                        <button
-                          ref={(node) =>
-                            setMappedRef(moveButtonRefs, `${image.id}:-1`, node)
-                          }
-                          type="button"
-                          className="move-button"
-                          aria-label={`Move ${image.altText} up`}
-                          title="Move up"
-                          disabled={index === 0 || mutationBlocked}
-                          onClick={() => moveImage(index, -1)}
-                        >
-                          <span aria-hidden="true">↑</span>
-                        </button>
-                        <button
-                          ref={(node) =>
-                            setMappedRef(moveButtonRefs, `${image.id}:1`, node)
-                          }
-                          type="button"
-                          className="move-button"
-                          aria-label={`Move ${image.altText} down`}
-                          title="Move down"
-                          disabled={
-                            index === activeImages.length - 1 || mutationBlocked
-                          }
-                          onClick={() => moveImage(index, 1)}
-                        >
-                          <span aria-hidden="true">↓</span>
-                        </button>
+                        {onOrderDirtyChange ? (
+                          <SortableHandle
+                            ref={(node) =>
+                              setMappedRef(
+                                moveButtonRefs,
+                                `${image.id}:1`,
+                                node
+                              )
+                            }
+                            itemId={image.id}
+                            index={index}
+                            itemCount={activeImages.length}
+                            label={image.altText}
+                            listId="product-images"
+                            disabled={mutationBlocked}
+                            onMove={moveImage}
+                          />
+                        ) : (
+                          <>
+                            <button
+                              ref={(node) =>
+                                setMappedRef(
+                                  moveButtonRefs,
+                                  `${image.id}:-1`,
+                                  node
+                                )
+                              }
+                              type="button"
+                              className="move-button"
+                              aria-label={`Move ${image.altText} up`}
+                              disabled={index === 0 || mutationBlocked}
+                              onClick={() => moveImageImmediately(index, -1)}
+                            >
+                              ↑
+                            </button>
+                            <button
+                              ref={(node) =>
+                                setMappedRef(
+                                  moveButtonRefs,
+                                  `${image.id}:1`,
+                                  node
+                                )
+                              }
+                              type="button"
+                              className="move-button"
+                              aria-label={`Move ${image.altText} down`}
+                              disabled={
+                                index === activeImages.length - 1 ||
+                                mutationBlocked
+                              }
+                              onClick={() => moveImageImmediately(index, 1)}
+                            >
+                              ↓
+                            </button>
+                          </>
+                        )}
                         <button
                           ref={(node) =>
                             setMappedRef(editButtonRefs, image.id, node)

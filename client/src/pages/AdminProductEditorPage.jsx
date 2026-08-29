@@ -1,5 +1,12 @@
 import { useContext, useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import {
+  Link,
+  UNSAFE_DataRouterContext,
+  useBeforeUnload,
+  useBlocker,
+  useNavigate,
+  useParams,
+} from "react-router-dom";
 import CatalogStatusBadge from "../components/CatalogStatusBadge.jsx";
 import CompleteLookEditor from "../components/CompleteLookEditor.jsx";
 import ConfirmActionDialog from "../components/ConfirmActionDialog.jsx";
@@ -7,6 +14,7 @@ import CurrencyInput from "../components/CurrencyInput.jsx";
 import ProductBasicsForm from "../components/ProductBasicsForm.jsx";
 import ProductImageManager from "../components/ProductImageManager.jsx";
 import ProductOptionsEditor from "../components/ProductOptionsEditor.jsx";
+import ProductSetEditor from "../components/ProductSetEditor.jsx";
 import ProductThumbnail from "../components/ProductThumbnail.jsx";
 import ProductVariantEditor from "../components/ProductVariantEditor.jsx";
 import QuickFactsEditor from "../components/QuickFactsEditor.jsx";
@@ -24,6 +32,7 @@ import {
   saveCompleteLook,
   saveConfiguration,
   saveQuickFacts,
+  saveSetConfiguration,
   transitionProduct,
   updateProduct,
   updateProductVariant,
@@ -42,6 +51,63 @@ function configurationVariantPayload(variant) {
     : payload;
 }
 
+function variantEditablePayload(variant) {
+  return {
+    id: variant.id,
+    sku: variant.sku,
+    regularPriceCents: variant.regularPriceCents,
+    salePriceCents: variant.salePriceCents,
+    lowStockThreshold: variant.lowStockThreshold,
+    galleryImageId: variant.galleryImageId,
+    isDefault: variant.isDefault,
+    isActive: variant.isActive,
+    isRegularPriceOverridden: variant.isRegularPriceOverridden,
+    optionValueIds: variant.optionValueIds,
+  };
+}
+
+function configurationPayload(
+  product,
+  optionTypes,
+  variants,
+  stockAllocations
+) {
+  return {
+    optionTypes: optionTypes
+      .map((type, displayOrder) => ({
+        ...type,
+        displayOrder,
+        values: type.values
+          .map((value, valueOrder) => ({
+            ...value,
+            priceAdjustmentCents:
+              value.priceAdjustmentCents === "" ||
+              value.priceAdjustmentCents === null
+                ? 0
+                : value.priceAdjustmentCents,
+            displayOrder: valueOrder,
+          }))
+          .filter((value) => value.isActive !== false),
+      }))
+      .filter((type) => type.isActive !== false),
+    variants: variants
+      .filter((variant) => variant.isActive !== false)
+      .map(configurationVariantPayload),
+    ...(product.sellableMode === "simple" &&
+    product.variants.length === 0 &&
+    variants.some((variant) => variant.isActive !== false)
+      ? {
+          stockAllocations: variants
+            .filter((variant) => variant.isActive !== false)
+            .map((variant) => ({
+              variantId: variant.id,
+              quantity: Number(stockAllocations[variant.id] ?? 0),
+            })),
+        }
+      : {}),
+  };
+}
+
 function formFromProduct(product) {
   return {
     name: product.name,
@@ -53,11 +119,48 @@ function formFromProduct(product) {
     warnings: product.warnings || "",
     basePriceCents: product.basePriceCents ?? null,
     sellableMode: product.variants?.length ? "configurable" : "simple",
+    setType: product.setType ?? "none",
     simpleSku: product.simpleSku ?? "",
     simpleSalePriceCents: product.simpleSalePriceCents ?? null,
     simpleLowStockThreshold: product.simpleLowStockThreshold ?? null,
     isFeatured: product.isFeatured,
   };
+}
+
+function basicsPayload(form) {
+  const payload = { ...form };
+  delete payload.setType;
+  return payload;
+}
+
+function setConfigurationPayload(form, components) {
+  return {
+    setType: form.setType ?? "none",
+    components:
+      form.setType === "custom"
+        ? components.map((item) => ({
+            sku: item.sku,
+            requiredQuantity: item.requiredQuantity,
+          }))
+        : [],
+  };
+}
+
+function calculatedSetBasePrice(components) {
+  if (!components.length) return null;
+  let total = 0;
+  for (const component of components) {
+    if (
+      !Number.isInteger(component.regularPriceCents) ||
+      component.regularPriceCents <= 0 ||
+      !Number.isInteger(component.requiredQuantity) ||
+      component.requiredQuantity < 1
+    )
+      return null;
+    total += component.regularPriceCents * component.requiredQuantity;
+    if (!Number.isSafeInteger(total)) return null;
+  }
+  return total;
 }
 
 function mergeRetainedOptions(localTypes, latestTypes) {
@@ -127,6 +230,50 @@ function activationMessages(error) {
   return [error.message];
 }
 
+const snapshot = (value) => JSON.stringify(value);
+
+function initializeQuickFacts(facts) {
+  return facts.map((fact) => ({
+    ...fact,
+    clientId: fact.clientId || fact.id || crypto.randomUUID(),
+  }));
+}
+
+function prepareQuickFacts(facts) {
+  return facts.map((item, displayOrder) => {
+    const output = { ...item };
+    delete output.clientId;
+    return { ...output, displayOrder };
+  });
+}
+
+function DirtyRouteBlocker({ active, bypassRef }) {
+  const blocker = useBlocker(() => active && !bypassRef.current);
+  useEffect(() => {
+    if (blocker.state !== "blocked") return;
+    if (window.confirm("You have unsaved changes. Leave without saving?")) {
+      bypassRef.current = true;
+      blocker.proceed();
+    } else blocker.reset();
+  }, [blocker, bypassRef]);
+  return null;
+}
+
+function UnsavedChangesGuard({ active, bypassRef }) {
+  const dataRouter = useContext(UNSAFE_DataRouterContext);
+  useBeforeUnload(
+    (event) => {
+      if (!active || bypassRef.current) return;
+      event.preventDefault();
+      event.returnValue = "";
+    },
+    { capture: true }
+  );
+  return dataRouter ? (
+    <DirtyRouteBlocker active={active} bypassRef={bypassRef} />
+  ) : null;
+}
+
 export default function AdminProductEditorPage() {
   const { id } = useParams(),
     isNew = id === "new",
@@ -139,6 +286,10 @@ export default function AdminProductEditorPage() {
     [brands, setBrands] = useState([]),
     [optionTypes, setOptionTypes] = useState([]),
     [variants, setVariants] = useState([]),
+    [quickFacts, setQuickFacts] = useState([]),
+    [completeLook, setCompleteLook] = useState([]),
+    [setComponents, setSetComponents] = useState([]),
+    [imageOrderDirty, setImageOrderDirty] = useState(false),
     [similar, setSimilar] = useState([]),
     [error, setError] = useState(""),
     [errorDetails, setErrorDetails] = useState(null),
@@ -159,16 +310,26 @@ export default function AdminProductEditorPage() {
       productLowStockThreshold: null,
     }),
     [basicsSaving, setBasicsSaving] = useState(false),
+    [baselines, setBaselines] = useState({
+      basics: snapshot(basicsPayload(emptyProduct)),
+      facts: snapshot([]),
+      configuration: snapshot({ optionTypes: [], variants: [] }),
+      activeVariants: snapshot([]),
+      completeLook: snapshot([]),
+      setConfiguration: snapshot({ setType: "none", components: [] }),
+    }),
     [editorRevision, setEditorRevision] = useState(0),
     [initialLoading, setInitialLoading] = useState(!isNew),
     [initialLoadRevision, setInitialLoadRevision] = useState(0),
-    [completeLookFocusRequest, setCompleteLookFocusRequest] = useState(0),
+    [showBackToTop, setShowBackToTop] = useState(false),
     completeLookEditorRef = useRef(null),
     productImageManagerRef = useRef(null),
     conflictReloadButtonRef = useRef(null),
     conflictReloadTokenRef = useRef(0),
     productImageFocusTokenRef = useRef(0),
     productImageAnnouncementTokenRef = useRef(0);
+  const bypassNavigationRef = useRef(false);
+  const automaticSetPriceRef = useRef(true);
 
   function applyProduct(data, preserveEdits = false) {
     setProduct(data);
@@ -178,14 +339,37 @@ export default function AdminProductEditorPage() {
       );
       setVariants((current) => mergeRetainedVariants(current, data.variants));
     } else {
-      setForm(formFromProduct(data));
+      const nextForm = formFromProduct(data),
+        nextFacts = initializeQuickFacts(data.quickFacts),
+        nextLook = data.completeLook,
+        nextSetComponents = data.setComponents ?? [];
+      automaticSetPriceRef.current =
+        data.setType !== "custom" ||
+        data.basePriceCents === calculatedSetBasePrice(nextSetComponents);
+      setForm(nextForm);
       setOptionTypes(data.optionTypes);
       setVariants(data.variants);
+      setQuickFacts(nextFacts);
+      setCompleteLook(nextLook);
+      setSetComponents(nextSetComponents);
+      setImageOrderDirty(false);
       setStockAllocations({});
       setRemoveAllForm({
         productSku: data.simpleSku ?? "",
         productSalePriceCents: data.simpleSalePriceCents ?? null,
         productLowStockThreshold: data.simpleLowStockThreshold ?? null,
+      });
+      setBaselines({
+        basics: snapshot(basicsPayload(nextForm)),
+        facts: snapshot(prepareQuickFacts(nextFacts)),
+        configuration: snapshot(
+          configurationPayload(data, data.optionTypes, data.variants, {})
+        ),
+        activeVariants: snapshot(data.variants.map(variantEditablePayload)),
+        completeLook: snapshot(nextLook.map((item) => item.id)),
+        setConfiguration: snapshot(
+          setConfigurationPayload(nextForm, data.setComponents ?? [])
+        ),
       });
       setEditorRevision((current) => current + 1);
     }
@@ -266,9 +450,11 @@ export default function AdminProductEditorPage() {
   }, [id, isNew, initialLoadRevision]);
 
   useEffect(() => {
-    if (completeLookFocusRequest > 0)
-      completeLookEditorRef.current?.focusSave();
-  }, [completeLookFocusRequest]);
+    const updateVisibility = () => setShowBackToTop(window.scrollY > 480);
+    updateVisibility();
+    window.addEventListener("scroll", updateVisibility, { passive: true });
+    return () => window.removeEventListener("scroll", updateVisibility);
+  }, []);
 
   useEffect(() => {
     const request = conflictReloadFocusRequest;
@@ -330,54 +516,178 @@ export default function AdminProductEditorPage() {
     setErrorDetails(null);
     setConflict(false);
     setConflictOrigin(null);
+    let savedSections = 0;
+    let workingVersion = Number(product?.version);
+    let workingVariants = [...variants];
+    const workingBaselines = { ...baselines };
     try {
       if (isNew) {
         const created = (await createProduct(form)).product;
+        bypassNavigationRef.current = true;
         navigate(`/admin/products/${created.id}`, { replace: true });
-      } else {
-        await updateProduct(id, { ...form, version: product.version });
-        setMessage("Product basics saved.");
-        await load();
+        return;
       }
+      const basicFields = basicsPayload(form),
+        basicsDirty = snapshot(basicFields) !== workingBaselines.basics,
+        factsPayload = prepareQuickFacts(quickFacts),
+        factsDirty = snapshot(factsPayload) !== workingBaselines.facts,
+        configuration = configurationPayload(
+          product,
+          optionTypes,
+          variants,
+          stockAllocations
+        ),
+        configurationDirty =
+          product.status === "draft" &&
+          snapshot(configuration) !== workingBaselines.configuration,
+        activeVariantsDirty =
+          product.status === "active" &&
+          snapshot(variants.map(variantEditablePayload)) !==
+            workingBaselines.activeVariants,
+        completeLookIds = completeLook.map((item) => item.id),
+        completeLookDirty =
+          snapshot(completeLookIds) !== workingBaselines.completeLook,
+        setConfiguration = setConfigurationPayload(form, setComponents),
+        setConfigurationDirty =
+          product.status === "draft" &&
+          snapshot(setConfiguration) !== workingBaselines.setConfiguration;
+
+      if (basicsDirty) {
+        const response = await updateProduct(id, {
+          ...basicFields,
+          version: workingVersion,
+        });
+        workingVersion = response.product.version;
+        workingBaselines.basics = snapshot(basicFields);
+        setProduct((current) => ({ ...current, ...response.product }));
+        savedSections += 1;
+        if (variants.length) {
+          const refreshed = (await getProduct(id)).product;
+          workingVersion = refreshed.version;
+          workingVariants = mergeRetainedVariants(variants, refreshed.variants);
+          setVariants(workingVariants);
+        }
+      }
+      if (factsDirty) {
+        const response = await saveQuickFacts(id, {
+          version: workingVersion,
+          quickFacts: factsPayload,
+        });
+        workingVersion = response.version;
+        workingBaselines.facts = snapshot(factsPayload);
+        savedSections += 1;
+      }
+      if (configurationDirty) {
+        const latestConfiguration = configurationPayload(
+          product,
+          optionTypes,
+          workingVariants,
+          stockAllocations
+        );
+        const response = await saveConfiguration(id, {
+          version: workingVersion,
+          ...latestConfiguration,
+        });
+        workingVersion = response.version;
+        const refreshed = (await getProduct(id)).product;
+        workingVersion = refreshed.version;
+        workingVariants = mergeRetainedVariants(
+          workingVariants,
+          refreshed.variants
+        );
+        setOptionTypes(refreshed.optionTypes);
+        setVariants(workingVariants);
+        workingBaselines.configuration = snapshot(
+          configurationPayload(
+            refreshed,
+            refreshed.optionTypes,
+            workingVariants,
+            stockAllocations
+          )
+        );
+        workingBaselines.activeVariants = snapshot(
+          workingVariants.map(variantEditablePayload)
+        );
+        savedSections += 1;
+      }
+      if (activeVariantsDirty) {
+        const baselineVariants = new Map(
+          JSON.parse(workingBaselines.activeVariants).map((variant) => [
+            variant.id,
+            variant,
+          ])
+        );
+        for (const localVariant of workingVariants) {
+          const payload = configurationVariantPayload(localVariant),
+            editablePayload = variantEditablePayload(localVariant);
+          if (
+            snapshot(editablePayload) ===
+            snapshot(baselineVariants.get(payload.id))
+          )
+            continue;
+          const response = await updateProductVariant(id, localVariant.id, {
+            ...payload,
+            version: localVariant.version,
+            productVersion: workingVersion,
+          });
+          workingVersion = response.productVersion;
+          workingVariants = workingVariants.map((variant) =>
+            variant.id === localVariant.id
+              ? { ...variant, ...response.variant }
+              : variant
+          );
+          setVariants(workingVariants);
+          workingBaselines.activeVariants = snapshot(
+            workingVariants.map(variantEditablePayload)
+          );
+          savedSections += 1;
+        }
+      }
+      if (setConfigurationDirty) {
+        const response = await saveSetConfiguration(id, {
+          version: workingVersion,
+          ...setConfiguration,
+        });
+        workingVersion = response.version;
+        workingBaselines.setConfiguration = snapshot(setConfiguration);
+        setProduct((current) => ({
+          ...current,
+          setType: response.setType,
+          version: response.version,
+        }));
+        if (response.setType !== "custom") setSetComponents([]);
+        savedSections += 1;
+      }
+      if (imageOrderDirty) {
+        const response =
+          await productImageManagerRef.current.saveOrder(workingVersion);
+        workingVersion = response.productVersion;
+        savedSections += 1;
+      }
+      if (completeLookDirty) {
+        const response = await saveCompleteLook(id, {
+          version: workingVersion,
+          relatedProductIds: completeLookIds,
+        });
+        workingVersion = response.version;
+        workingBaselines.completeLook = snapshot(completeLookIds);
+        savedSections += 1;
+      }
+      setProduct((current) => ({ ...current, version: workingVersion }));
+      setBaselines(workingBaselines);
+      setMessage("All changes saved.");
     } catch (requestError) {
       handleError(requestError);
+      if (savedSections)
+        setProduct((current) => ({ ...current, version: workingVersion }));
+      if (savedSections)
+        setMessage(
+          "Some changes were saved. Fix the error below; remaining changes are still unsaved."
+        );
+      setBaselines(workingBaselines);
     } finally {
       setBasicsSaving(false);
     }
-  }
-
-  async function operation(callback, messageText, origin = null) {
-    let mutationCompleted = false;
-    invalidateConflictReloadFocus();
-    setError("");
-    setErrorDetails(null);
-    setConflict(false);
-    setConflictOrigin(null);
-    try {
-      await callback();
-      mutationCompleted = true;
-      setMessage(messageText);
-      await load();
-      return true;
-    } catch (requestError) {
-      handleError(requestError, false, mutationCompleted ? null : origin);
-      return false;
-    }
-  }
-
-  async function updateCompleteLook(ids) {
-    setMessage("");
-    const succeeded = await operation(
-      () =>
-        saveCompleteLook(id, {
-          version: product.version,
-          relatedProductIds: ids,
-        }),
-      "Complete the Look saved.",
-      "complete-look"
-    );
-    if (succeeded) setCompleteLookFocusRequest((current) => current + 1);
-    return succeeded;
   }
 
   function changeOptionTypes(nextTypes) {
@@ -405,46 +715,43 @@ export default function AdminProductEditorPage() {
     setOptionTypes(nextTypes);
   }
 
-  async function configure() {
-    await operation(
-      () =>
-        saveConfiguration(id, {
-          version: product.version,
-          optionTypes: optionTypes
-            .map((type, displayOrder) => ({
-              ...type,
-              displayOrder,
-              values: type.values
-                .map((value, valueOrder) => ({
-                  ...value,
-                  priceAdjustmentCents:
-                    value.priceAdjustmentCents === "" ||
-                    value.priceAdjustmentCents === null
-                      ? 0
-                      : value.priceAdjustmentCents,
-                  displayOrder: valueOrder,
-                }))
-                .filter((value) => value.isActive !== false),
-            }))
-            .filter((type) => type.isActive !== false),
-          variants: variants
-            .filter((variant) => variant.isActive !== false)
-            .map(configurationVariantPayload),
-          ...(product.sellableMode === "simple" &&
-          product.variants.length === 0 &&
-          variants.some((variant) => variant.isActive !== false)
-            ? {
-                stockAllocations: variants
-                  .filter((variant) => variant.isActive !== false)
-                  .map((variant) => ({
-                    variantId: variant.id,
-                    quantity: Number(stockAllocations[variant.id] ?? 0),
-                  })),
-              }
-            : {}),
-        }),
-      "Options and Variations saved."
-    );
+  function changeSetType(nextType) {
+    if (
+      form.setType === "custom" &&
+      nextType !== "custom" &&
+      setComponents.length &&
+      !window.confirm(
+        "Change Set & Bundles type? Saving this change will permanently remove the selected Items in this Set."
+      )
+    )
+      return;
+    if (form.setType !== "custom" && nextType === "custom") {
+      automaticSetPriceRef.current = true;
+      setForm((current) => ({
+        ...current,
+        setType: nextType,
+        basePriceCents: null,
+      }));
+      return;
+    }
+    setForm((current) => ({ ...current, setType: nextType }));
+  }
+
+  function changeSetComponents(update) {
+    setSetComponents((current) => {
+      const next = typeof update === "function" ? update(current) : update;
+      if (automaticSetPriceRef.current)
+        setForm((currentForm) => ({
+          ...currentForm,
+          basePriceCents: calculatedSetBasePrice(next),
+        }));
+      return next;
+    });
+  }
+
+  function changeBasePrice(basePriceCents) {
+    if (form.setType === "custom") automaticSetPriceRef.current = false;
+    setForm((current) => ({ ...current, basePriceCents }));
   }
 
   async function transition() {
@@ -484,6 +791,7 @@ export default function AdminProductEditorPage() {
           writeOffMessage = result.writtenOffInventoryQuantity
             ? ` ${result.writtenOffInventoryQuantity} unit(s) were written off.`
             : "";
+        bypassNavigationRef.current = true;
         navigate("/admin/products", {
           replace: true,
           state: {
@@ -559,19 +867,6 @@ export default function AdminProductEditorPage() {
     }
   }
 
-  async function saveVariant(variant) {
-    const payload = configurationVariantPayload(variant);
-    await operation(
-      () =>
-        updateProductVariant(id, variant.id, {
-          ...payload,
-          version: variant.version,
-          productVersion: product.version,
-        }),
-      `Variation ${variant.sku} saved.`
-    );
-  }
-
   async function removeAllVariants() {
     const result = await removeAllProductVariants(id, {
       version: product.version,
@@ -642,13 +937,42 @@ export default function AdminProductEditorPage() {
     configurationBasePriceMessage =
       hasActiveVariants &&
       (!Number.isInteger(form.basePriceCents) || form.basePriceCents <= 0)
-        ? "Enter and save a valid Base price in Product basics before saving Variations."
-        : hasActiveVariants && product?.basePriceCents !== form.basePriceCents
-          ? "Save the changed Base price in Product basics before saving Options and Variations."
-          : "";
+        ? "Enter a valid Base price before saving Variations."
+        : "";
   const validationIssues = Array.isArray(errorDetails?.fields)
     ? errorDetails.fields
     : [];
+  const basicsDirty = snapshot(basicsPayload(form)) !== baselines.basics,
+    factsDirty =
+      Boolean(product) &&
+      snapshot(prepareQuickFacts(quickFacts)) !== baselines.facts,
+    configurationDirty =
+      Boolean(product) &&
+      product.status === "draft" &&
+      snapshot(
+        configurationPayload(product, optionTypes, variants, stockAllocations)
+      ) !== baselines.configuration,
+    activeVariantsDirty =
+      Boolean(product) &&
+      product.status === "active" &&
+      snapshot(variants.map(variantEditablePayload)) !==
+        baselines.activeVariants,
+    completeLookDirty =
+      Boolean(product) &&
+      snapshot(completeLook.map((item) => item.id)) !== baselines.completeLook,
+    setConfigurationDirty =
+      Boolean(product) &&
+      product.status === "draft" &&
+      snapshot(setConfigurationPayload(form, setComponents)) !==
+        baselines.setConfiguration,
+    hasDirtyChanges =
+      basicsDirty ||
+      factsDirty ||
+      configurationDirty ||
+      activeVariantsDirty ||
+      setConfigurationDirty ||
+      completeLookDirty ||
+      imageOrderDirty;
 
   if (!isNew && !product)
     return (
@@ -675,7 +999,11 @@ export default function AdminProductEditorPage() {
 
   return (
     <div className="editor-stack">
-      <div className="section-heading">
+      <UnsavedChangesGuard
+        active={hasDirtyChanges}
+        bypassRef={bypassNavigationRef}
+      />
+      <div className="section-heading product-editor-header">
         <div className="product-editor-identity">
           <ProductThumbnail
             image={product?.images?.find((image) => !image.archivedAt)}
@@ -692,7 +1020,8 @@ export default function AdminProductEditorPage() {
           <button
             type="submit"
             form="product-basics-form"
-            disabled={basicsSaving}
+            disabled={basicsSaving || !hasDirtyChanges}
+            aria-busy={basicsSaving}
           >
             {basicsSaving ? "Saving…" : "Save"}
           </button>
@@ -711,9 +1040,6 @@ export default function AdminProductEditorPage() {
                   Return to Draft
                 </button>
               ) : null}
-              <Link className="button-link secondary" to="/admin/products">
-                ← Back to Products
-              </Link>
               {product.status !== "archived" ? (
                 <button
                   className="danger"
@@ -734,10 +1060,13 @@ export default function AdminProductEditorPage() {
                   Delete product
                 </button>
               ) : null}
+              <Link className="button-link secondary" to="/admin/products">
+                Back to Products →
+              </Link>
             </>
           ) : (
             <Link className="button-link secondary" to="/admin/products">
-              ← Back to Products
+              Back to Products →
             </Link>
           )}
         </div>
@@ -782,178 +1111,176 @@ export default function AdminProductEditorPage() {
         categories={categories}
         brands={brands}
         onSubmit={basics}
-        submitLabel={isNew ? "Create Draft product" : "Save basics"}
         showProductInventory={showProductInventory}
-        submitting={basicsSaving}
+        setTypeLocked={Boolean(product && product.status !== "draft")}
+        onSetTypeChange={changeSetType}
+        onBasePriceChange={changeBasePrice}
         issues={validationIssues}
       />
       {product ? (
         <>
+          {form.setType === "custom" ? (
+            <ProductSetEditor
+              productId={product.id}
+              items={setComponents}
+              setItems={changeSetComponents}
+              issues={validationIssues}
+              readOnly={product.status !== "draft"}
+            />
+          ) : null}
           <QuickFactsEditor
             key={`facts-${editorRevision}`}
-            facts={product.quickFacts}
-            onSave={(facts) =>
-              operation(
-                () =>
-                  saveQuickFacts(id, {
-                    version: product.version,
-                    quickFacts: facts,
-                  }),
-                "Quick Facts saved."
-              )
-            }
+            items={quickFacts}
+            setItems={setQuickFacts}
           />
-          <section className="panel">
-            <h2>Options and Variations</h2>
-            {product.status !== "draft" ? (
-              <p>
-                Variation prices, SKU, sale price, threshold, image, and
-                selections can be edited while Active. Return to Draft to add,
-                archive, or reactivate Options and Variations.
-              </p>
-            ) : null}
-            <ProductOptionsEditor
-              optionTypes={optionTypes}
-              setOptionTypes={changeOptionTypes}
-              readOnly={product.status !== "draft"}
-              canDelete={user?.role === "admin"}
-              onRequestDeleteType={(type, typeIndex) =>
-                setPendingDelete({ kind: "optionType", type, typeIndex })
-              }
-              onRequestDeleteValue={(type, value, typeIndex, valueIndex) =>
-                setPendingDelete({
-                  kind: "optionValue",
-                  type,
-                  value,
-                  typeIndex,
-                  valueIndex,
-                })
-              }
-              issues={validationIssues}
-            />
-            <ProductVariantEditor
-              optionTypes={optionTypes}
-              variants={variants}
-              images={product.images}
-              setVariants={setVariants}
-              basePriceCents={form.basePriceCents}
-              structureReadOnly={product.status !== "draft"}
-              readOnly={product.status === "archived"}
-              onSaveVariant={product.status === "active" ? saveVariant : null}
-              canDelete={
-                user?.role === "admin" &&
-                (product.status !== "active" ||
-                  variants.some((variant) => variant.isActive === false))
-              }
-              onRequestDelete={(variant, index) =>
-                setPendingDelete({ kind: "variant", variant, index })
-              }
-              stockAllocations={needsStockAllocation ? stockAllocations : null}
-              onStockAllocationChange={(variantId, quantity) =>
-                setStockAllocations((current) => ({
-                  ...current,
-                  [variantId]: quantity,
-                }))
-              }
-              sourceStockQuantity={product.onHandQuantity ?? 0}
-              issues={validationIssues}
-            />
-            {product.status === "draft" && hasRetainedVariants ? (
-              <section aria-labelledby="remove-all-variants-heading">
-                <h3 id="remove-all-variants-heading">Remove all Variations</h3>
+          {form.setType === "none" ? (
+            <section className="panel">
+              <h2>Options and Variations</h2>
+              {product.status !== "draft" ? (
                 <p>
-                  Use this when the product should no longer have Variations.
-                  Existing Options will remain.
+                  Variation prices, SKU, sale price, threshold, image, and
+                  selections can be edited while Active. Return to Draft to add,
+                  archive, or reactivate Options and Variations.
                 </p>
-                <div className="form-columns">
-                  <label>
-                    Product SKU
-                    <input
-                      required
-                      maxLength="64"
-                      value={removeAllForm.productSku}
-                      onChange={(event) =>
-                        setRemoveAllForm((current) => ({
-                          ...current,
-                          productSku: event.target.value,
-                        }))
-                      }
-                    />
-                  </label>
-                  <label>
-                    Product sale price (USD, optional)
-                    <CurrencyInput
-                      label="Product sale price (USD, optional)"
-                      optional
-                      value={removeAllForm.productSalePriceCents}
-                      onChange={(productSalePriceCents) =>
-                        setRemoveAllForm((current) => ({
-                          ...current,
-                          productSalePriceCents,
-                        }))
-                      }
-                    />
-                  </label>
-                  <label>
-                    Low-stock threshold (optional)
-                    <input
-                      type="number"
-                      min="0"
-                      value={removeAllForm.productLowStockThreshold ?? ""}
-                      onChange={(event) =>
-                        setRemoveAllForm((current) => ({
-                          ...current,
-                          productLowStockThreshold:
-                            event.target.value === ""
-                              ? null
-                              : Number(event.target.value),
-                        }))
-                      }
-                    />
-                  </label>
-                </div>
-                <button
-                  type="button"
-                  className="danger"
-                  disabled={!removeAllForm.productSku.trim()}
-                  onClick={() =>
-                    setPendingDelete({ kind: "removeAllVariants" })
-                  }
-                >
-                  Remove all Variations
-                </button>
-              </section>
-            ) : null}
-            {product.status === "draft" ? (
-              <>
-                {configurationBasePriceMessage || stockAllocationIncomplete ? (
-                  <p id="configuration-help" role="status">
-                    {configurationBasePriceMessage ||
-                      `Assign all ${product.onHandQuantity ?? 0} units across the new Variations before saving.`}
+              ) : null}
+              <ProductOptionsEditor
+                optionTypes={optionTypes}
+                setOptionTypes={changeOptionTypes}
+                readOnly={product.status !== "draft"}
+                canDelete={user?.role === "admin"}
+                onRequestDeleteType={(type, typeIndex) =>
+                  setPendingDelete({ kind: "optionType", type, typeIndex })
+                }
+                onRequestDeleteValue={(type, value, typeIndex, valueIndex) =>
+                  setPendingDelete({
+                    kind: "optionValue",
+                    type,
+                    value,
+                    typeIndex,
+                    valueIndex,
+                  })
+                }
+                issues={validationIssues}
+              />
+              <ProductVariantEditor
+                optionTypes={optionTypes}
+                variants={variants}
+                images={product.images}
+                setVariants={setVariants}
+                basePriceCents={form.basePriceCents}
+                structureReadOnly={product.status !== "draft"}
+                readOnly={product.status === "archived"}
+                canDelete={
+                  user?.role === "admin" &&
+                  (product.status !== "active" ||
+                    variants.some((variant) => variant.isActive === false))
+                }
+                onRequestDelete={(variant, index) =>
+                  setPendingDelete({ kind: "variant", variant, index })
+                }
+                stockAllocations={
+                  needsStockAllocation ? stockAllocations : null
+                }
+                onStockAllocationChange={(variantId, quantity) =>
+                  setStockAllocations((current) => ({
+                    ...current,
+                    [variantId]: quantity,
+                  }))
+                }
+                sourceStockQuantity={product.onHandQuantity ?? 0}
+                issues={validationIssues}
+              />
+              {product.status === "draft" && hasRetainedVariants ? (
+                <section aria-labelledby="remove-all-variants-heading">
+                  <h3 id="remove-all-variants-heading">
+                    Remove all Variations
+                  </h3>
+                  <p>
+                    Use this when the product should no longer have Variations.
+                    Existing Options will remain.
                   </p>
-                ) : null}
-                <button
-                  onClick={configure}
-                  aria-describedby={
-                    configurationBasePriceMessage || stockAllocationIncomplete
-                      ? "configuration-help"
-                      : undefined
-                  }
-                  disabled={
-                    Boolean(configurationBasePriceMessage) ||
-                    stockAllocationIncomplete
-                  }
-                >
-                  Save Options and Variations
-                </button>
-              </>
-            ) : null}
-          </section>
+                  <div className="form-columns">
+                    <label>
+                      Product SKU
+                      <input
+                        required
+                        maxLength="64"
+                        value={removeAllForm.productSku}
+                        onChange={(event) =>
+                          setRemoveAllForm((current) => ({
+                            ...current,
+                            productSku: event.target.value,
+                          }))
+                        }
+                      />
+                    </label>
+                    <label>
+                      Product sale price (USD, optional)
+                      <CurrencyInput
+                        label="Product sale price (USD, optional)"
+                        optional
+                        value={removeAllForm.productSalePriceCents}
+                        onChange={(productSalePriceCents) =>
+                          setRemoveAllForm((current) => ({
+                            ...current,
+                            productSalePriceCents,
+                          }))
+                        }
+                      />
+                    </label>
+                    <label>
+                      Low-stock threshold (optional)
+                      <input
+                        type="number"
+                        min="0"
+                        value={removeAllForm.productLowStockThreshold ?? ""}
+                        onChange={(event) =>
+                          setRemoveAllForm((current) => ({
+                            ...current,
+                            productLowStockThreshold:
+                              event.target.value === ""
+                                ? null
+                                : Number(event.target.value),
+                          }))
+                        }
+                      />
+                    </label>
+                  </div>
+                  <button
+                    type="button"
+                    className="danger"
+                    disabled={!removeAllForm.productSku.trim()}
+                    onClick={() =>
+                      setPendingDelete({ kind: "removeAllVariants" })
+                    }
+                  >
+                    Remove all Variations
+                  </button>
+                </section>
+              ) : null}
+              {product.status === "draft" &&
+              (configurationBasePriceMessage || stockAllocationIncomplete) ? (
+                <p id="configuration-help" role="status">
+                  {configurationBasePriceMessage ||
+                    `Assign all ${product.onHandQuantity ?? 0} units across the new Variations before saving.`}
+                </p>
+              ) : null}
+            </section>
+          ) : (
+            <section className="panel">
+              <h2>Options and Variations</h2>
+              <p>
+                Ready and Custom Sets use one Product SKU and cannot have active
+                Options or Variations.
+              </p>
+            </section>
+          )}
           <ProductImageManager
             ref={productImageManagerRef}
-            key={`${product.id}-${product.version}`}
+            key={product.id}
             product={product}
             onChanged={reloadProductImages}
+            onOrderDirtyChange={setImageOrderDirty}
             successAnnouncement={productImageAnnouncement}
             onConflict={(requestError, focusRequest) =>
               handleError(requestError, false, {
@@ -966,7 +1293,8 @@ export default function AdminProductEditorPage() {
             ref={completeLookEditorRef}
             key={`look-${editorRevision}`}
             product={product}
-            onSave={updateCompleteLook}
+            selected={completeLook}
+            setSelected={setCompleteLook}
           />
           <section className="panel">
             <h2>Similar Products preview</h2>
@@ -1000,6 +1328,16 @@ export default function AdminProductEditorPage() {
           onConfirm={transition}
           onCancel={() => setPendingAction(null)}
         />
+      ) : null}
+      {showBackToTop ? (
+        <button
+          type="button"
+          className="product-editor-back-to-top"
+          aria-label="Back to top"
+          onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+        >
+          <span aria-hidden="true">↑</span>
+        </button>
       ) : null}
       {pendingDelete ? (
         <ConfirmActionDialog

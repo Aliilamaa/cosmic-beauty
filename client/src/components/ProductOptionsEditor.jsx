@@ -1,4 +1,5 @@
 import CurrencyInput from "./CurrencyInput.jsx";
+import SortableHandle from "./SortableHandle.jsx";
 
 function createOptionType() {
   return {
@@ -20,10 +21,10 @@ function createOptionValue() {
   };
 }
 
-function moveItem(items, index, direction) {
+function moveItem(items, index, target) {
   const next = [...items],
-    target = index + direction;
-  [next[index], next[target]] = [next[target], next[index]];
+    [item] = next.splice(index, 1);
+  next.splice(target, 0, item);
   return next.map((item, displayOrder) => ({ ...item, displayOrder }));
 }
 
@@ -64,7 +65,9 @@ export default function ProductOptionsEditor({
           Options <small>({activeTypeCount}/5 active)</small>
         </h3>
         <button
-          className="secondary"
+          type="button"
+          className="secondary compact-add-button"
+          aria-label="Add option"
           disabled={readOnly || activeTypeCount >= 5}
           onClick={() =>
             setOptionTypes([
@@ -73,7 +76,7 @@ export default function ProductOptionsEditor({
             ])
           }
         >
-          Add Option
+          <span aria-hidden="true">+</span>
         </button>
       </div>
       {activeTypeCount === 0 ? (
@@ -98,6 +101,9 @@ export default function ProductOptionsEditor({
           <fieldset
             className={`option-card${typeIssue ? " invalid-card" : ""}`}
             key={type.id}
+            data-sort-list="options"
+            data-sort-id={type.id}
+            data-index={typeIndex}
           >
             <legend>
               {typeLabel} {type.isActive !== false ? "" : "(Archived)"}
@@ -127,17 +133,17 @@ export default function ProductOptionsEditor({
               ) : null}
             </div>
             <div className="action-list">
-              <button
-                className="secondary move-button"
-                aria-label={`Move ${typeLabel} up`}
-                title="Move up"
-                disabled={readOnly || typeIndex === 0}
-                onClick={() =>
-                  setOptionTypes(moveItem(optionTypes, typeIndex, -1))
+              <SortableHandle
+                itemId={type.id}
+                index={typeIndex}
+                itemCount={optionTypes.length}
+                label={typeLabel}
+                listId="options"
+                disabled={readOnly}
+                onMove={(from, to) =>
+                  setOptionTypes(moveItem(optionTypes, from, to))
                 }
-              >
-                <span aria-hidden="true">↑</span>
-              </button>
+              />
               {canDelete &&
               ((!type.createdAt && !readOnly) || Boolean(type.archivedAt)) ? (
                 <button
@@ -148,17 +154,6 @@ export default function ProductOptionsEditor({
                   {type.createdAt ? "Delete option" : "Remove option"}
                 </button>
               ) : null}
-              <button
-                className="secondary move-button"
-                aria-label={`Move ${typeLabel} down`}
-                title="Move down"
-                disabled={readOnly || typeIndex === optionTypes.length - 1}
-                onClick={() =>
-                  setOptionTypes(moveItem(optionTypes, typeIndex, 1))
-                }
-              >
-                <span aria-hidden="true">↓</span>
-              </button>
               <button
                 className="secondary"
                 disabled={
@@ -200,7 +195,9 @@ export default function ProductOptionsEditor({
                   </p>
                 </div>
                 <button
-                  className="secondary"
+                  type="button"
+                  className="secondary compact-add-button"
+                  aria-label="Add option value"
                   disabled={
                     readOnly ||
                     type.isActive === false ||
@@ -218,7 +215,7 @@ export default function ProductOptionsEditor({
                     })
                   }
                 >
-                  Add value
+                  <span aria-hidden="true">+</span>
                 </button>
               </div>
               {type.values.map((value, valueIndex) => {
@@ -231,7 +228,13 @@ export default function ProductOptionsEditor({
                       issue.field === "value"
                   );
                 return (
-                  <div className="repeat-row option-value-row" key={value.id}>
+                  <div
+                    className="repeat-row option-value-row"
+                    key={value.id}
+                    data-sort-list={`option-values-${type.id}`}
+                    data-sort-id={value.id}
+                    data-index={valueIndex}
+                  >
                     <label className="option-value-field">
                       {(type.name || "").trim()
                         ? `${type.name.trim()} value`
@@ -287,19 +290,19 @@ export default function ProductOptionsEditor({
                       {value.isActive !== false ? "Active" : "Archived"}
                     </span>
                     <div className="action-list">
-                      <button
-                        className="secondary move-button"
-                        aria-label={`Move ${valueLabel} up within ${typeLabel}`}
-                        title="Move up"
-                        disabled={readOnly || valueIndex === 0}
-                        onClick={() =>
+                      <SortableHandle
+                        itemId={value.id}
+                        index={valueIndex}
+                        itemCount={type.values.length}
+                        label={`${valueLabel} within ${typeLabel}`}
+                        listId={`option-values-${type.id}`}
+                        disabled={readOnly || type.isActive === false}
+                        onMove={(from, to) =>
                           updateType(typeIndex, {
-                            values: moveItem(type.values, valueIndex, -1),
+                            values: moveItem(type.values, from, to),
                           })
                         }
-                      >
-                        <span aria-hidden="true">↑</span>
-                      </button>
+                      />
                       {canDelete &&
                       ((!value.createdAt && !readOnly) ||
                         Boolean(value.archivedAt)) ? (
@@ -318,21 +321,6 @@ export default function ProductOptionsEditor({
                           {value.createdAt ? "Delete value" : "Remove value"}
                         </button>
                       ) : null}
-                      <button
-                        className="secondary move-button"
-                        aria-label={`Move ${valueLabel} down within ${typeLabel}`}
-                        title="Move down"
-                        disabled={
-                          readOnly || valueIndex === type.values.length - 1
-                        }
-                        onClick={() =>
-                          updateType(typeIndex, {
-                            values: moveItem(type.values, valueIndex, 1),
-                          })
-                        }
-                      >
-                        <span aria-hidden="true">↓</span>
-                      </button>
                       <button
                         className="secondary"
                         disabled={

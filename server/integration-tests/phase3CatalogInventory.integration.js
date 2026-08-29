@@ -78,6 +78,7 @@ async function getMigrationCounts() {
     deletionAmendment: numbered(9, 9).length,
     deletionCorrection: numbered(10, 10).length,
     simpleProductAmendment: numbered(11, 11).length,
+    setsAmendment: numbered(12, 12).length,
   };
 }
 
@@ -629,6 +630,7 @@ test(
             "009_safe_variant_deletion.js",
             "010_permanent_catalog_deletion_correction.js",
             "011_simple_product_inventory.js",
+            "012_sets_and_bundles.js",
           ]);
           assert.equal(migrationCounts.phaseOneTwo, 2);
           assert.equal(migrationCounts.phaseThree, 3);
@@ -638,6 +640,7 @@ test(
           assert.equal(migrationCounts.deletionAmendment, 1);
           assert.equal(migrationCounts.deletionCorrection, 1);
           assert.equal(migrationCounts.simpleProductAmendment, 1);
+          assert.equal(migrationCounts.setsAmendment, 1);
           await migrate("down", migrationCounts.total);
           await migrate("up", migrationCounts.phaseOneTwo);
           const migrationActorId = createId();
@@ -993,6 +996,28 @@ test(
             fullyAppliedMigrations.rows.map(({ name }) => `${name}.js`),
             migrationCounts.names
           );
+          const setsSchema = await pool.query(
+            `SELECT to_regclass('public.product_set_components') components,
+                    EXISTS(SELECT 1 FROM information_schema.columns
+                      WHERE table_name='catalog_products' AND column_name='set_type') set_type,
+                    to_regprocedure('validate_set_integrity_for(uuid)') validator`
+          );
+          assert.deepEqual(setsSchema.rows[0], {
+            components: "product_set_components",
+            set_type: true,
+            validator: "validate_set_integrity_for(uuid)",
+          });
+          await migrate("down", 1);
+          const setsRolledBack = await pool.query(
+            `SELECT to_regclass('public.product_set_components') components,
+                    EXISTS(SELECT 1 FROM information_schema.columns
+                      WHERE table_name='catalog_products' AND column_name='set_type') set_type`
+          );
+          assert.deepEqual(setsRolledBack.rows[0], {
+            components: null,
+            set_type: false,
+          });
+          await migrate("up", 1);
         }
       );
 
@@ -1420,11 +1445,10 @@ test(
             context.adminId
           );
           assert.equal(boundary.name.length, 160);
-          assert.equal(boundary.slug.length, 200);
+          assert.equal(boundary.slug.length, 160);
           assert.equal(boundary.description.length, 10_000);
           for (const invalid of [
             { name: "N".repeat(161), slug: "product-name-too-long" },
-            { name: "Slug too long", slug: "s".repeat(201) },
             {
               name: "Description too long",
               slug: "description-too-long",
@@ -1619,7 +1643,405 @@ test(
       );
 
       await t.test(
-        "preserves public slug history through Active, Archived, and restored Draft changes",
+        "supports Custom and Ready Set configuration, derived stock, SKU renames, and lifecycle protection",
+        async () => {
+          const componentA = await createActiveProduct({
+            productService: context.productService,
+            actorUserId: context.adminId,
+            brandId: context.apiBrand.id,
+            categoryId: context.apiCategory.id,
+            imageStorage,
+            name: "Set Component A",
+            slug: "set-component-a",
+            sku: "SET-COMP-A",
+          });
+          const componentB = await createActiveProduct({
+            productService: context.productService,
+            actorUserId: context.adminId,
+            brandId: context.apiBrand.id,
+            categoryId: context.apiCategory.id,
+            imageStorage,
+            name: "Set Component B",
+            slug: "set-component-b",
+            sku: "SET-COMP-B",
+          });
+          await context.inventoryService.adjustInventory(
+            componentA.variants[0].id,
+            {
+              requestId: createId(),
+              quantityChange: 10,
+              reason: "new_stock_received",
+            },
+            context.adminId
+          );
+          await context.inventoryService.adjustInventory(
+            componentB.variants[0].id,
+            {
+              requestId: createId(),
+              quantityChange: 5,
+              reason: "new_stock_received",
+            },
+            context.adminId
+          );
+          let custom = await context.productService.createProduct(
+            {
+              name: "Custom Integration Set",
+              brandId: context.apiBrand.id,
+              categoryId: context.apiCategory.id,
+              description: "A Custom Set fixture.",
+              basePriceCents: 5000,
+              sellableMode: "simple",
+              setType: "custom",
+              simpleSku: "CUSTOM-INTEGRATION-SET",
+            },
+            context.adminId
+          );
+          await insertImage({
+            productId: custom.id,
+            actorUserId: context.adminId,
+            imageStorage,
+          });
+          await assert.rejects(
+            context.productService.transitionProduct(
+              custom.id,
+              "activate",
+              custom.version,
+              context.adminId
+            ),
+            (error) =>
+              error.code === "PRODUCT_ACTIVATION_INCOMPLETE" &&
+              error.details.fields.some(
+                (field) => field.field === "setComponents"
+              )
+          );
+          await pool.query(
+            `INSERT INTO product_set_components
+              (set_product_id,component_sku,required_quantity,display_order,created_by_user_id)
+             VALUES ($1,'SET-COMP-A',1,0,$2)`,
+            [custom.id, context.adminId]
+          );
+          await assert.rejects(
+            context.productService.transitionProduct(
+              custom.id,
+              "activate",
+              custom.version,
+              context.adminId
+            ),
+            (error) =>
+              error.code === "PRODUCT_ACTIVATION_INCOMPLETE" &&
+              error.details.fields.some(
+                (field) =>
+                  field.field === "setComponents" &&
+                  field.entity === "set" &&
+                  field.message ===
+                    "A Custom Set must contain at least 2 different items."
+              )
+          );
+          await pool.query(
+            "DELETE FROM product_set_components WHERE set_product_id=$1",
+            [custom.id]
+          );
+          for (const requiredQuantity of [1, 2])
+            await assert.rejects(
+              context.productService.replaceSetConfiguration(
+                custom.id,
+                {
+                  version: custom.version,
+                  setType: "custom",
+                  components: [{ sku: "SET-COMP-A", requiredQuantity }],
+                },
+                context.adminId
+              ),
+              (error) =>
+                error.code === "CUSTOM_SET_MINIMUM_ITEMS" &&
+                error.message ===
+                  "A Custom Set must contain at least 2 different items." &&
+                error.details.fields[0].field === "setComponents" &&
+                error.details.fields[0].entity === "set"
+            );
+          await assert.rejects(
+            context.productService.replaceSetConfiguration(
+              custom.id,
+              {
+                version: custom.version,
+                setType: "custom",
+                components: [
+                  { sku: "CUSTOM-INTEGRATION-SET", requiredQuantity: 1 },
+                  { sku: "SET-COMP-A", requiredQuantity: 1 },
+                ],
+              },
+              context.adminId
+            ),
+            (error) => error.code === "CUSTOM_SET_SELF"
+          );
+          await context.inventoryService.adjustInventory(
+            componentB.variants[0].id,
+            {
+              requestId: createId(),
+              quantityChange: -5,
+              reason: "damaged_item",
+            },
+            context.adminId
+          );
+          await assert.rejects(
+            context.productService.replaceSetConfiguration(
+              custom.id,
+              {
+                version: custom.version,
+                setType: "custom",
+                components: [
+                  { sku: "SET-COMP-A", requiredQuantity: 2 },
+                  { sku: "SET-COMP-B", requiredQuantity: 1 },
+                ],
+              },
+              context.adminId
+            ),
+            (error) =>
+              error.code === "CUSTOM_SET_COMPONENT_STOCK" &&
+              error.details.fields[0].sku === "SET-COMP-B" &&
+              error.details.fields[0].availableQuantity === 0 &&
+              error.details.fields[0].requiredQuantity === 1
+          );
+          assert.equal(
+            (
+              await pool.query(
+                "SELECT count(*)::integer count FROM product_set_components WHERE set_product_id=$1",
+                [custom.id]
+              )
+            ).rows[0].count,
+            0
+          );
+          await context.inventoryService.adjustInventory(
+            componentB.variants[0].id,
+            {
+              requestId: createId(),
+              quantityChange: 5,
+              reason: "new_stock_received",
+            },
+            context.adminId
+          );
+          await assert.rejects(
+            context.productService.replaceSetConfiguration(
+              custom.id,
+              {
+                version: custom.version,
+                setType: "custom",
+                components: [
+                  { sku: "SET-COMP-A", requiredQuantity: 2 },
+                  { sku: "SET-COMP-B", requiredQuantity: 6 },
+                ],
+              },
+              context.adminId
+            ),
+            (error) => error.code === "CUSTOM_SET_COMPONENT_STOCK"
+          );
+          const configured =
+            await context.productService.replaceSetConfiguration(
+              custom.id,
+              {
+                version: custom.version,
+                setType: "custom",
+                components: [
+                  { sku: "SET-COMP-A", requiredQuantity: 2 },
+                  { sku: "SET-COMP-B", requiredQuantity: 1 },
+                ],
+              },
+              context.adminId
+            );
+          custom = await context.productService.getProduct(custom.id);
+          assert.equal(custom.version, configured.version);
+          assert.equal(custom.availableQuantity, 5);
+          assert.deepEqual(
+            custom.setComponents.map((item) => item.regularPriceCents),
+            [2500, 2500]
+          );
+          await assert.rejects(
+            context.productService.replaceSetConfiguration(
+              custom.id,
+              {
+                version: custom.version - 1,
+                setType: "custom",
+                components: [
+                  { sku: "SET-COMP-A", requiredQuantity: 2 },
+                  { sku: "SET-COMP-B", requiredQuantity: 1 },
+                ],
+              },
+              context.adminId
+            ),
+            (error) => error.code === "PRODUCT_VERSION_CONFLICT"
+          );
+          await context.inventoryService.adjustInventory(
+            componentB.variants[0].id,
+            {
+              requestId: createId(),
+              quantityChange: -5,
+              reason: "damaged_item",
+            },
+            context.adminId
+          );
+          await assert.rejects(
+            context.productService.transitionProduct(
+              custom.id,
+              "activate",
+              custom.version,
+              context.adminId
+            ),
+            (error) =>
+              error.code === "PRODUCT_ACTIVATION_INCOMPLETE" &&
+              error.details.fields.some(
+                (field) =>
+                  field.sku === "SET-COMP-B" && field.availableQuantity === 0
+              )
+          );
+          await context.inventoryService.adjustInventory(
+            componentB.variants[0].id,
+            {
+              requestId: createId(),
+              quantityChange: 5,
+              reason: "new_stock_received",
+            },
+            context.adminId
+          );
+          custom = await context.productService.transitionProduct(
+            custom.id,
+            "activate",
+            custom.version,
+            context.adminId
+          );
+          await assert.rejects(
+            context.inventoryService.adjustInventory(
+              custom.id,
+              {
+                requestId: createId(),
+                quantityChange: 1,
+                reason: "new_stock_received",
+              },
+              context.adminId
+            ),
+            (error) => error.code === "CUSTOM_SET_DERIVED_INVENTORY"
+          );
+          const renamed = await context.productService.updateVariantSku(
+            componentA.id,
+            componentA.variants[0].id,
+            {
+              sku: "SET-COMP-A-RENAMED",
+              version: componentA.variants[0].version,
+              productVersion: componentA.version,
+            },
+            context.adminId
+          );
+          const relation = await pool.query(
+            "SELECT component_sku FROM product_set_components WHERE set_product_id=$1 ORDER BY display_order",
+            [custom.id]
+          );
+          assert.equal(relation.rows[0].component_sku, "SET-COMP-A-RENAMED");
+          await assert.rejects(
+            context.productService.transitionProduct(
+              componentA.id,
+              "archive",
+              renamed.productVersion,
+              context.adminId
+            ),
+            (error) => error.code === "ACTIVE_SET_COMPONENT_CONFLICT"
+          );
+          const search = await context.productService.searchSetComponentSkus(
+            custom.id,
+            { search: "SET-COMP-B" }
+          );
+          assert.equal(search.items[0].sku, "SET-COMP-B");
+          assert.equal(search.items[0].regularPriceCents, 2500);
+          await context.inventoryService.adjustInventory(
+            componentB.variants[0].id,
+            {
+              requestId: createId(),
+              quantityChange: -5,
+              reason: "damaged_item",
+            },
+            context.adminId
+          );
+          const soldOutCustom = await context.productService.getProduct(
+            custom.id
+          );
+          assert.equal(soldOutCustom.status, "active");
+          assert.equal(soldOutCustom.availableQuantity, 0);
+          await context.inventoryService.adjustInventory(
+            componentB.variants[0].id,
+            {
+              requestId: createId(),
+              quantityChange: 5,
+              reason: "new_stock_received",
+            },
+            context.adminId
+          );
+          const recoveredCustom = await context.productService.getProduct(
+            custom.id
+          );
+          assert.equal(recoveredCustom.status, "active");
+          assert.equal(recoveredCustom.availableQuantity, 5);
+          const nested = await context.productService.createProduct(
+            {
+              name: "Nested Custom Set",
+              sellableMode: "simple",
+              setType: "custom",
+              simpleSku: "NESTED-CUSTOM-SET",
+            },
+            context.adminId
+          );
+          await assert.rejects(
+            context.productService.replaceSetConfiguration(
+              nested.id,
+              {
+                version: nested.version,
+                setType: "custom",
+                components: [
+                  { sku: "CUSTOM-INTEGRATION-SET", requiredQuantity: 1 },
+                  { sku: "SET-COMP-B", requiredQuantity: 1 },
+                ],
+              },
+              context.adminId
+            ),
+            (error) => error.code === "CUSTOM_SET_NESTING"
+          );
+          let ready = await context.productService.createProduct(
+            {
+              name: "Ready Integration Set",
+              brandId: context.apiBrand.id,
+              categoryId: context.apiCategory.id,
+              description: "A stocked Ready Set fixture.",
+              basePriceCents: 4000,
+              sellableMode: "simple",
+              setType: "ready",
+              simpleSku: "READY-INTEGRATION-SET",
+            },
+            context.adminId
+          );
+          await insertImage({
+            productId: ready.id,
+            actorUserId: context.adminId,
+            imageStorage,
+          });
+          ready = await context.productService.transitionProduct(
+            ready.id,
+            "activate",
+            ready.version,
+            context.adminId
+          );
+          const readyStock = await context.inventoryService.adjustInventory(
+            ready.id,
+            {
+              requestId: createId(),
+              quantityChange: 3,
+              reason: "new_stock_received",
+            },
+            context.adminId
+          );
+          assert.equal(readyStock.availableQuantity, 3);
+          context.customSet = custom;
+        }
+      );
+
+      await t.test(
+        "keeps generated public slugs stable through product edits and lifecycle changes",
         async () => {
           let product = await createActiveProduct({
             productService: context.productService,
@@ -1658,40 +2080,17 @@ test(
             productUpdate(product, { slug: "public-slug-restored" }),
             context.staffId
           );
-          const history = await pool.query(
-            `SELECT slug,replaced_by_user_id FROM product_slug_history
-              WHERE product_id=$1 ORDER BY replaced_at,id`,
-            [product.id]
-          );
-          assert.deepEqual(
-            history.rows.map((row) => row.slug),
-            [
-              "public-slug-original",
-              "public-slug-active",
-              "public-slug-archived",
-            ]
-          );
-          assert.ok(
-            history.rows.every(
-              (row) => row.replaced_by_user_id === context.staffId
-            )
-          );
-          for (const slug of history.rows.map((row) => row.slug)) {
-            await assert.rejects(
-              context.productService.createProduct(
-                { name: `Reuse ${slug}`, slug },
-                context.adminId
-              ),
-              (error) => error.code === "PRODUCT_CONFLICT"
-            );
-          }
-          await expectTransactionFailure(
-            (client) =>
-              client.query(
-                "UPDATE product_slug_history SET slug='mutated' WHERE product_id=$1",
-                [product.id]
-              ),
-            /immutable/i
+          assert.equal(product.slug, "public-slug-product");
+          assert.equal(
+            Number(
+              (
+                await pool.query(
+                  "SELECT count(*) FROM product_slug_history WHERE product_id=$1",
+                  [product.id]
+                )
+              ).rows[0].count
+            ),
+            0
           );
           let draft = await context.productService.createProduct(
             { name: "Draft Slug", slug: "draft-slug" },
@@ -1712,63 +2111,6 @@ test(
               ).rows[0].count
             ),
             0
-          );
-          const contenderA = await createActiveProduct({
-            productService: context.productService,
-            actorUserId: context.adminId,
-            brandId: context.apiBrand.id,
-            categoryId: context.apiCategory.id,
-            imageStorage,
-            name: "Public Slug Contender A",
-            slug: "public-slug-contender-a",
-            sku: "PUBLIC-SLUG-A",
-          });
-          const contenderB = await createActiveProduct({
-            productService: context.productService,
-            actorUserId: context.staffId,
-            brandId: context.apiBrand.id,
-            categoryId: context.apiCategory.id,
-            imageStorage,
-            name: "Public Slug Contender B",
-            slug: "public-slug-contender-b",
-            sku: "PUBLIC-SLUG-B",
-          });
-          const outcomes = await Promise.allSettled([
-            context.productService.updateProduct(
-              contenderA.id,
-              productUpdate(contenderA, { slug: "concurrent-slug" }),
-              context.adminId
-            ),
-            context.productService.updateProduct(
-              contenderB.id,
-              productUpdate(contenderB, { slug: "concurrent-slug" }),
-              context.staffId
-            ),
-          ]);
-          assert.equal(
-            outcomes.filter((outcome) => outcome.status === "fulfilled").length,
-            1
-          );
-          assert.equal(
-            outcomes.filter((outcome) => outcome.status === "rejected").length,
-            1
-          );
-          assert.equal(
-            outcomes.find((outcome) => outcome.status === "rejected").reason
-              .code,
-            "PRODUCT_CONFLICT"
-          );
-          assert.equal(
-            Number(
-              (
-                await pool.query(
-                  `SELECT count(*) FROM product_slug_history
-                    WHERE product_id=ANY($1::uuid[])`,
-                  [[contenderA.id, contenderB.id]]
-                )
-              ).rows[0].count
-            ),
-            1
           );
           context.slugProduct = product;
         }
@@ -1876,8 +2218,8 @@ test(
           const incompleteRed = createId();
           const incompleteSize = createId();
           const incompleteSmall = createId();
-          const incompleteConfiguration =
-            await context.productService.replaceConfiguration(
+          await assert.rejects(
+            context.productService.replaceConfiguration(
               incompleteOptions.id,
               {
                 version: incompleteOptions.version,
@@ -1902,22 +2244,8 @@ test(
                 ],
               },
               context.staffId
-            );
-          await insertImage({
-            productId: incompleteOptions.id,
-            actorUserId: context.staffId,
-            imageStorage,
-          });
-          await assert.rejects(
-            context.productService.transitionProduct(
-              incompleteOptions.id,
-              "activate",
-              incompleteConfiguration.version,
-              context.staffId
             ),
-            (error) =>
-              error.code === "PRODUCT_ACTIVATION_INCOMPLETE" &&
-              error.details.fields.some((item) => item.field === "variants")
+            (error) => error.code === "VARIATION_SELECTION_REQUIRED"
           );
           incompleteOptions = await context.productService.getProduct(
             incompleteOptions.id
@@ -2311,7 +2639,11 @@ test(
                 productVersion: retained.version,
                 optionValueIds: [matteValueId],
               }),
-              (error) => error.code === "CATALOG_VALIDATION_ERROR"
+              (error) =>
+                error.code ===
+                (invalidVariant.sku === "SALE-EQUAL"
+                  ? "SALE_PRICE_INVALID"
+                  : "CATALOG_VALIDATION_ERROR")
             );
           }
 
@@ -2360,7 +2692,7 @@ test(
               },
               context.staffId
             ),
-            (error) => error.code === "PRODUCT_CONFLICT"
+            (error) => error.code === "SKU_CONFLICT"
           );
           await assert.rejects(
             context.imageService.archiveImage(

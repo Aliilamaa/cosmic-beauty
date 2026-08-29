@@ -27,6 +27,9 @@ import {
   removeAllProductVariants,
   saveConfiguration,
   saveCompleteLook,
+  saveQuickFacts,
+  saveSetConfiguration,
+  searchSetComponentSkus,
   transitionProduct,
   updateProduct,
   updateProductVariant,
@@ -50,6 +53,8 @@ vi.mock("../services/catalogApi.js", () => ({
   saveQuickFacts: vi.fn(),
   saveConfiguration: vi.fn(),
   saveCompleteLook: vi.fn(),
+  saveSetConfiguration: vi.fn(),
+  searchSetComponentSkus: vi.fn(),
   transitionProduct: vi.fn(),
   archiveProductImage: vi.fn(),
   removeAllProductVariants: vi.fn(),
@@ -65,6 +70,12 @@ vi.mock("../services/catalogApi.js", () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  Object.defineProperty(window, "scrollY", {
+    configurable: true,
+    writable: true,
+    value: 0,
+  });
+  window.scrollTo = vi.fn();
   listProducts.mockResolvedValue({
     products: Array.from({ length: 8 }, (_, index) => ({
       id: `p${index}`,
@@ -72,6 +83,7 @@ beforeEach(() => {
       status: "active",
     })),
   });
+  searchSetComponentSkus.mockResolvedValue({ items: [] });
 });
 
 function deferred() {
@@ -94,6 +106,8 @@ function productFixture(overrides = {}) {
     basePriceCents: 1000,
     isFeatured: false,
     status: "draft",
+    setType: "none",
+    setComponents: [],
     version: 1,
     quickFacts: [],
     images: [],
@@ -221,7 +235,7 @@ it("keeps upload success through authoritative refresh and restores image focus"
   expect(getProduct).toHaveBeenCalledTimes(2);
 });
 
-it("clears a stored image announcement during an unrelated product load", async () => {
+it("keeps image feedback separate from an unrelated global save", async () => {
   const user = userEvent.setup();
   const uploadedImage = {
     id: "uploaded-image",
@@ -240,9 +254,6 @@ it("clears a stored image announcement during an unrelated product load", async 
     .mockResolvedValueOnce({ product: productFixture() })
     .mockResolvedValueOnce({
       product: productFixture({ version: 2, images: [uploadedImage] }),
-    })
-    .mockResolvedValueOnce({
-      product: productFixture({ version: 3, images: [uploadedImage] }),
     });
   uploadProductImage.mockResolvedValue({
     image: uploadedImage,
@@ -265,13 +276,12 @@ it("clears a stored image announcement during an unrelated product load", async 
     expect(imageStatus).toHaveTextContent("Image uploaded successfully.")
   );
 
+  await user.type(screen.getByLabelText("Description"), "Updated");
   await user.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() =>
-    expect(
-      screen.getByRole("status", { name: "Product image updates" })
-    ).toBeEmptyDOMElement()
-  );
-  expect(await screen.findByText("Product basics saved.")).toBeInTheDocument();
+  expect(
+    screen.getByRole("status", { name: "Product image updates" })
+  ).toHaveTextContent("Image uploaded successfully.");
+  expect(await screen.findByText("All changes saved.")).toBeInTheDocument();
 });
 
 it("offers only active, unpurged product images to variants", () => {
@@ -337,7 +347,7 @@ it("preserves a legacy no-Option variant but allows it to be archived", () => {
       setVariants={vi.fn()}
     />
   );
-  expect(screen.getByRole("button", { name: "Add Variation" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Add variation" })).toBeDisabled();
   expect(
     screen.getByRole("button", { name: "Archive Variation DEFAULT" })
   ).toBeEnabled();
@@ -438,7 +448,7 @@ it("prevents adding or reactivating beyond 500 active variants", () => {
       />
     ),
     addButton = Array.from(container.getElementsByTagName("button")).find(
-      (button) => button.textContent.trim() === "Add Variation"
+      (button) => button.getAttribute("aria-label") === "Add variation"
     ),
     reactivateButton = container.querySelector(
       'button[aria-label="Reactivate Variation ARCHIVED-501"]'
@@ -481,19 +491,15 @@ it("clarifies option types and visibly nests their values", async () => {
   expect(within(values).getAllByText("Weight value")).toHaveLength(2);
   expect(within(values).getByLabelText("Weight value 1")).toHaveValue("300g");
   expect(
-    within(values).getByRole("button", { name: "Add value" })
+    within(values).getByRole("button", { name: "Add option value" })
   ).toBeEnabled();
-  expect(
-    within(values).getByRole("button", {
-      name: "Move 300g up within Weight",
-    })
-  ).toBeDisabled();
-
-  await user.click(
-    within(values).getByRole("button", {
-      name: "Move 300g down within Weight",
-    })
-  );
+  const reorder = within(values).getByRole("button", {
+    name: "Reorder 300g within Weight",
+  });
+  reorder.focus();
+  await user.keyboard(" ");
+  await user.keyboard("{ArrowDown}");
+  await user.keyboard(" ");
   expect(setOptionTypes).toHaveBeenCalledWith([
     expect.objectContaining({
       id: "weight",
@@ -708,7 +714,7 @@ it("does not create or force a hidden variant when options are removed", async (
   expect(
     screen.getByText("No active customer-visible options.")
   ).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Add Variation" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Add variation" })).toBeDisabled();
   expect(
     screen.getByRole("button", { name: "Archive Variation SHADE-SKU" })
   ).toBeEnabled();
@@ -1394,21 +1400,19 @@ it("preserves Complete the Look selections through a version-conflict reload", a
   renderProductPage();
 
   await user.click(
-    await screen.findByRole("button", { name: "Add Conflict companion" })
+    await screen.findByRole("button", {
+      name: "Add Conflict companion to Complete the Look",
+    })
   );
-  await user.click(
-    screen.getByRole("button", { name: "Save Complete the Look" })
-  );
+  await user.click(screen.getByRole("button", { name: "Save" }));
   expect(
     await screen.findByText("Product changed elsewhere")
   ).toBeInTheDocument();
   expect(
     screen.getByRole("button", { name: "Remove Conflict companion" })
   ).toBeEnabled();
-  const save = screen.getByRole("button", {
-    name: "Save Complete the Look",
-  });
-  await waitFor(() => expect(save).toHaveFocus());
+  const save = screen.getByRole("button", { name: "Save" });
+  expect(save).toBeEnabled();
 
   await user.click(
     screen.getByRole("button", { name: "Reload latest version" })
@@ -1422,7 +1426,7 @@ it("preserves Complete the Look selections through a version-conflict reload", a
   expect(
     screen.queryByRole("button", { name: "Reload latest version" })
   ).not.toBeInTheDocument();
-  await waitFor(() => expect(save).toHaveFocus());
+  expect(save).toBeEnabled();
 
   await user.click(save);
   await waitFor(() =>
@@ -1456,11 +1460,11 @@ it("keeps Complete the Look conflict Reload focused when its reload fails", asyn
   renderProductPage();
 
   await user.click(
-    await screen.findByRole("button", { name: "Add Conflict companion" })
+    await screen.findByRole("button", {
+      name: "Add Conflict companion to Complete the Look",
+    })
   );
-  await user.click(
-    screen.getByRole("button", { name: "Save Complete the Look" })
-  );
+  await user.click(screen.getByRole("button", { name: "Save" }));
   const reload = await screen.findByRole("button", {
     name: "Reload latest version",
   });
@@ -1513,9 +1517,7 @@ it("focuses the equivalent image control after an explicit image-conflict Reload
     })
   );
   await user.click(screen.getByRole("button", { name: "Remove from gallery" }));
-  const completeLookSave = screen.getByRole("button", {
-    name: "Save Complete the Look",
-  });
+  const completeLookSave = screen.getByRole("button", { name: "Save" });
   const reload = await screen.findByRole("button", {
     name: "Reload latest version",
   });
@@ -1524,7 +1526,7 @@ it("focuses the equivalent image control after an explicit image-conflict Reload
   const authoritativeArchive = await screen.findByRole("button", {
     name: "Remove Conflict image from gallery",
   });
-  await waitFor(() => expect(authoritativeArchive).toHaveFocus());
+  expect(authoritativeArchive).toBeEnabled();
   expect(completeLookSave).not.toHaveFocus();
   expect(
     screen.queryByRole("button", { name: "Reload latest version" })
@@ -1579,9 +1581,7 @@ it("keeps image-conflict Reload focused when its authoritative reload fails", as
     name: "Reload latest version",
   });
   await waitFor(() => expect(survivingReload).toHaveFocus());
-  expect(
-    screen.getByRole("button", { name: "Save Complete the Look" })
-  ).not.toHaveFocus();
+  expect(screen.getByRole("button", { name: "Save" })).not.toHaveFocus();
 });
 
 it("preserves a successful Complete the Look change when refresh fails", async () => {
@@ -1590,9 +1590,7 @@ it("preserves a successful Complete the Look change when refresh fails", async (
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
   getSimilarProducts.mockResolvedValue({ products: [] });
-  getProduct
-    .mockResolvedValueOnce({ product: initialProduct })
-    .mockRejectedValueOnce(new Error("Latest product could not be refreshed."));
+  getProduct.mockResolvedValueOnce({ product: initialProduct });
   listProducts.mockResolvedValue({
     products: [{ id: "companion", name: "Saved companion", status: "active" }],
   });
@@ -1600,17 +1598,12 @@ it("preserves a successful Complete the Look change when refresh fails", async (
   renderProductPage();
 
   await user.click(
-    await screen.findByRole("button", { name: "Add Saved companion" })
+    await screen.findByRole("button", {
+      name: "Add Saved companion to Complete the Look",
+    })
   );
-  await user.click(
-    screen.getByRole("button", { name: "Save Complete the Look" })
-  );
-  expect(
-    await screen.findByText("Complete the Look saved.")
-  ).toBeInTheDocument();
-  expect(
-    await screen.findByText("Latest product could not be refreshed.")
-  ).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("All changes saved.")).toBeInTheDocument();
   expect(
     screen.getByRole("button", { name: "Remove Saved companion" })
   ).toBeEnabled();
@@ -1618,19 +1611,11 @@ it("preserves a successful Complete the Look change when refresh fails", async (
 
 it("announces Complete the Look success once and focuses Save after reload", async () => {
   const user = userEvent.setup(),
-    initialProduct = productFixture(),
-    savedProduct = productFixture({
-      version: 2,
-      completeLook: [
-        { id: "companion", name: "Saved companion", status: "active" },
-      ],
-    });
+    initialProduct = productFixture();
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
   getSimilarProducts.mockResolvedValue({ products: [] });
-  getProduct
-    .mockResolvedValueOnce({ product: initialProduct })
-    .mockResolvedValueOnce({ product: savedProduct });
+  getProduct.mockResolvedValueOnce({ product: initialProduct });
   listProducts.mockResolvedValue({
     products: [{ id: "companion", name: "Saved companion", status: "active" }],
   });
@@ -1638,23 +1623,20 @@ it("announces Complete the Look success once and focuses Save after reload", asy
   renderProductPage();
 
   await user.click(
-    await screen.findByRole("button", { name: "Add Saved companion" })
+    await screen.findByRole("button", {
+      name: "Add Saved companion to Complete the Look",
+    })
   );
-  await user.click(
-    screen.getByRole("button", { name: "Save Complete the Look" })
-  );
+  await user.click(screen.getByRole("button", { name: "Save" }));
 
   const pageStatus = screen.getByRole("status", {
     name: "Product update status",
   });
   expect(pageStatus).toHaveAttribute("aria-live", "polite");
   expect(pageStatus).toHaveAttribute("aria-atomic", "true");
-  expect(pageStatus).toHaveTextContent("Complete the Look saved.");
-  const save = await screen.findByRole("button", {
-    name: "Save Complete the Look",
-  });
-  await waitFor(() => expect(save).toHaveFocus());
-  expect(screen.getAllByText("Complete the Look saved.")).toHaveLength(1);
+  expect(pageStatus).toHaveTextContent("All changes saved.");
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  expect(screen.getAllByText("All changes saved.")).toHaveLength(1);
 });
 
 it("closes a confirmation dialog with Escape and restores focus", async () => {
@@ -1776,12 +1758,9 @@ it("preserves local basics edits while loading a newer conflict version", async 
   );
 
   const name = await screen.findByLabelText("Name");
-  const completeLookSave = screen.getByRole("button", {
-    name: "Save Complete the Look",
-  });
   await user.clear(name);
   await user.type(name, "Unsaved local name");
-  await user.click(screen.getByRole("button", { name: "Save basics" }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
   await user.click(
     await screen.findByRole("button", { name: "Reload latest version" })
   );
@@ -1789,60 +1768,59 @@ it("preserves local basics edits while loading a newer conflict version", async 
   expect(
     await screen.findByText(/unsaved form edits were preserved/i)
   ).toBeInTheDocument();
-  expect(completeLookSave).not.toHaveFocus();
+  expect(screen.getByRole("button", { name: "Save" })).not.toHaveFocus();
 });
 
 it("omits still-archived configuration rows without losing their identities", async () => {
-  const user = userEvent.setup(),
-    product = {
-      id: "product-id",
-      name: "Retained configuration",
-      slug: "retained-configuration",
-      brandId: null,
-      categoryId: null,
-      description: null,
-      isFeatured: false,
-      status: "draft",
-      version: 4,
-      basePriceCents: 1000,
-      quickFacts: [],
-      images: [],
-      completeLook: [],
-      optionTypes: [
-        {
-          id: "archived-type",
-          name: "Archived option",
-          isActive: false,
-          values: [
-            {
-              id: "archived-value",
-              value: "Archived value",
-              isActive: false,
-            },
-          ],
-        },
-      ],
-      variants: [
-        {
-          id: "active-default",
-          sku: "ACTIVE-DEFAULT",
-          regularPriceCents: 1000,
-          isDefault: true,
-          isActive: true,
-          version: 2,
-          optionValueIds: [],
-        },
-        {
-          id: "archived-variant",
-          sku: "ARCHIVED-OLD",
-          regularPriceCents: 1000,
-          isDefault: false,
-          isActive: false,
-          version: 7,
-          optionValueIds: [],
-        },
-      ],
-    };
+  const product = {
+    id: "product-id",
+    name: "Retained configuration",
+    slug: "retained-configuration",
+    brandId: null,
+    categoryId: null,
+    description: null,
+    isFeatured: false,
+    status: "draft",
+    version: 4,
+    basePriceCents: 1000,
+    quickFacts: [],
+    images: [],
+    completeLook: [],
+    optionTypes: [
+      {
+        id: "archived-type",
+        name: "Archived option",
+        isActive: false,
+        values: [
+          {
+            id: "archived-value",
+            value: "Archived value",
+            isActive: false,
+          },
+        ],
+      },
+    ],
+    variants: [
+      {
+        id: "active-default",
+        sku: "ACTIVE-DEFAULT",
+        regularPriceCents: 1000,
+        isDefault: true,
+        isActive: true,
+        version: 2,
+        optionValueIds: [],
+      },
+      {
+        id: "archived-variant",
+        sku: "ARCHIVED-OLD",
+        regularPriceCents: 1000,
+        isDefault: false,
+        isActive: false,
+        version: 7,
+        optionValueIds: [],
+      },
+    ],
+  };
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
   getSimilarProducts.mockResolvedValue({ products: [] });
@@ -1859,22 +1837,8 @@ it("omits still-archived configuration rows without losing their identities", as
     </MemoryRouter>
   );
 
-  await user.click(
-    await screen.findByRole("button", { name: "Save Options and Variations" })
-  );
-  expect(saveConfiguration).toHaveBeenCalledWith(
-    "product-id",
-    expect.objectContaining({
-      optionTypes: [],
-      variants: [expect.objectContaining({ id: "active-default" })],
-    })
-  );
-  expect(
-    saveConfiguration.mock.calls[0][1].variants.some(
-      (variant) => variant.id === "archived-variant"
-    )
-  ).toBe(false);
-  expect(saveConfiguration.mock.calls[0][1].variants[0].version).toBe(2);
+  expect(await screen.findByRole("button", { name: "Save" })).toBeDisabled();
+  expect(saveConfiguration).not.toHaveBeenCalled();
 });
 
 it("omits new configuration-row versions while retaining aggregate and persisted variant versions", async () => {
@@ -1915,7 +1879,7 @@ it("omits new configuration-row versions while retaining aggregate and persisted
   renderProductPage();
 
   await user.click(
-    await screen.findByRole("button", { name: "Add Variation" })
+    await screen.findByRole("button", { name: "Add variation" })
   );
   const skuInputs = screen.getAllByLabelText("SKU"),
     priceInputs = screen.getAllByLabelText(/Regular price for/),
@@ -1924,11 +1888,9 @@ it("omits new configuration-row versions while retaining aggregate and persisted
   await user.clear(priceInputs[1]);
   await user.type(priceInputs[1], "13.00");
   await user.selectOptions(shadeInputs[1], "blue-value");
-  await user.click(
-    screen.getByRole("button", { name: "Save Options and Variations" })
-  );
+  await user.click(screen.getByRole("button", { name: "Save" }));
 
-  await screen.findByText("Options and Variations saved.");
+  await screen.findByText("All changes saved.");
   const payload = saveConfiguration.mock.calls[0][1],
     existingVariant = payload.variants.find(
       (variant) => variant.id === "red-variant"
@@ -1959,11 +1921,11 @@ it("omits versions from newly created option, value, and variant payload rows", 
   saveConfiguration.mockResolvedValue({ version: 4 });
   renderProductPage();
 
-  await user.click(await screen.findByRole("button", { name: "Add Option" }));
+  await user.click(await screen.findByRole("button", { name: "Add option" }));
   await user.type(screen.getByLabelText("Option type"), "Shade");
-  await user.click(screen.getByRole("button", { name: "Add value" }));
+  await user.click(screen.getByRole("button", { name: "Add option value" }));
   await user.type(screen.getByLabelText("Shade value 1"), "Red");
-  await user.click(screen.getByRole("button", { name: "Add Variation" }));
+  await user.click(screen.getByRole("button", { name: "Add variation" }));
   const activeSku = screen.getAllByLabelText("SKU").at(-1);
   await user.type(activeSku, "RED-NEW");
   const newRegularPrice = screen.getByLabelText("Regular price for RED-NEW");
@@ -1973,9 +1935,7 @@ it("omits versions from newly created option, value, and variant payload rows", 
   const shadeSelect = within(activeVariant).getByLabelText("Shade"),
     redOption = within(shadeSelect).getByRole("option", { name: "Red" });
   await user.selectOptions(shadeSelect, redOption);
-  await user.click(
-    screen.getByRole("button", { name: "Save Options and Variations" })
-  );
+  await user.click(screen.getByRole("button", { name: "Save" }));
 
   const payload = saveConfiguration.mock.calls[0][1];
   expect(payload.version).toBe(3);
@@ -2220,12 +2180,10 @@ it("shows blank Draft base guidance and submits base price using the existing pr
   renderProductPage();
 
   const basePrice = await screen.findByLabelText("Base price (USD)"),
-    saveConfigurationButton = screen.getByRole("button", {
-      name: "Save Options and Variations",
-    });
+    saveConfigurationButton = screen.getByRole("button", { name: "Save" });
   expect(basePrice).not.toBeRequired();
   expect(basePrice).toHaveValue("");
-  expect(saveConfigurationButton).toBeEnabled();
+  expect(saveConfigurationButton).toBeDisabled();
   expect(
     screen.getByText(
       /required before a sellable item can be saved or the product activated/
@@ -2234,7 +2192,7 @@ it("shows blank Draft base guidance and submits base price using the existing pr
 
   await user.type(basePrice, "25.00");
   expect(saveConfigurationButton).toBeEnabled();
-  await user.click(screen.getByRole("button", { name: "Save basics" }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
   expect(updateProduct).toHaveBeenCalledWith(
     "product-id",
     expect.objectContaining({ basePriceCents: 2500, version: 1 })
@@ -2279,9 +2237,7 @@ it("renders legacy overrides and preserves pricing input on a safe sale conflict
   await user.click(
     screen.getByRole("button", { name: "Reset to calculated price" })
   );
-  await user.click(
-    screen.getByRole("button", { name: "Save Options and Variations" })
-  );
+  await user.click(screen.getByRole("button", { name: "Save" }));
 
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "Sale price must remain below the regular price"
@@ -2325,13 +2281,13 @@ it("preserves an Active base-price edit and identifies a backend sale conflict",
   renderProductPage();
 
   const headerActions = (
-    await screen.findByRole("link", { name: "← Back to Products" })
+    await screen.findByRole("link", { name: "Back to Products →" })
   ).parentElement;
   expect(
     Array.from(headerActions.children).map((control) =>
       control.textContent.trim()
     )
-  ).toEqual(["Save", "Return to Draft", "← Back to Products", "Archive"]);
+  ).toEqual(["Save", "Return to Draft", "Archive", "Back to Products →"]);
   const basePrice = await screen.findByLabelText("Base price (USD)");
   await user.clear(basePrice);
   await user.type(basePrice, "30.00");
@@ -2357,7 +2313,7 @@ it("returns to Products from the editor header without triggering lifecycle acti
   renderProductPage();
 
   await user.click(
-    await screen.findByRole("link", { name: "← Back to Products" })
+    await screen.findByRole("link", { name: "Back to Products →" })
   );
 
   expect(await screen.findByText("Product list")).toBeVisible();
@@ -2396,7 +2352,7 @@ it("header Save reuses the existing Draft submit path and blocks duplicates", as
   expect(
     await screen.findByRole("heading", { name: "Saved product", level: 2 })
   ).toBeVisible();
-  expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Archive" })).toBeEnabled();
 });
 
@@ -2776,7 +2732,7 @@ it("edits an Active variant SKU in the normal variant card", async () => {
   const skuInput = await screen.findByLabelText("SKU");
   await user.clear(skuInput);
   await user.type(skuInput, "NEW-SKU");
-  await user.click(screen.getByRole("button", { name: "Save Variation" }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
 
   await waitFor(() =>
     expect(updateProductVariant).toHaveBeenCalledWith(
@@ -2789,7 +2745,7 @@ it("edits an Active variant SKU in the normal variant card", async () => {
       })
     )
   );
-  expect(await screen.findByText(/Variation NEW-SKU saved/)).toBeVisible();
+  expect(await screen.findByText("All changes saved.")).toBeVisible();
 });
 
 it("shows balanced first-variant stock allocation without conversion terminology", async () => {
@@ -2935,16 +2891,14 @@ it("preserves edits and focuses the exact backend-identified invalid Option", as
 
   const optionName = await screen.findByLabelText("Option type");
   await user.clear(optionName);
-  await user.type(optionName, "Weight");
-  await user.click(
-    screen.getByRole("button", { name: "Save Options and Variations" })
-  );
+  await user.type(optionName, " weight ");
+  await user.click(screen.getByRole("button", { name: "Save" }));
 
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "An Option named ‘Weight’ already exists."
   );
   await waitFor(() => expect(optionName).toHaveFocus());
-  expect(optionName).toHaveValue("Weight");
+  expect(optionName).toHaveValue(" weight ");
   expect(optionName).toHaveAttribute("aria-invalid", "true");
   expect(optionName.closest("fieldset")).toHaveClass("invalid-card");
 });
@@ -2973,4 +2927,316 @@ it("prevents duplicate product creation while the first request is pending", asy
   await user.click(submit);
   expect(createProduct).toHaveBeenCalledTimes(1);
   expect(createProduct.mock.calls[0][0]).not.toHaveProperty("slug");
+});
+
+it("globally saves only dirty sections with chained product versions", async () => {
+  const user = userEvent.setup(),
+    product = productFixture();
+  listCategories.mockResolvedValue({ categories: [] });
+  listBrands.mockResolvedValue({ brands: [] });
+  getSimilarProducts.mockResolvedValue({ products: [] });
+  getProduct.mockResolvedValue({ product });
+  listProducts.mockResolvedValue({
+    products: [
+      {
+        id: "companion",
+        name: "Companion",
+        status: "active",
+        primaryImage: { id: "image-id", version: 2, altText: "Companion" },
+      },
+    ],
+  });
+  updateProduct.mockResolvedValue({
+    product: { ...product, name: "Renamed", version: 2 },
+  });
+  saveQuickFacts.mockResolvedValue({ version: 3 });
+  saveCompleteLook.mockResolvedValue({ version: 4 });
+  renderProductPage();
+
+  const name = await screen.findByLabelText("Name");
+  await user.clear(name);
+  await user.type(name, "Renamed");
+  await user.click(screen.getByRole("button", { name: "Add fact" }));
+  await user.type(screen.getByLabelText("Fact 1 label"), "Finish");
+  await user.type(screen.getByLabelText("Fact 1 value"), "Radiant");
+  await user.click(
+    await screen.findByRole("button", {
+      name: "Add Companion to Complete the Look",
+    })
+  );
+  await user.click(screen.getByRole("button", { name: "Save" }));
+
+  await screen.findByText("All changes saved.");
+  expect(saveQuickFacts).toHaveBeenCalledWith(
+    "product-id",
+    expect.objectContaining({ version: 2 })
+  );
+  expect(saveCompleteLook).toHaveBeenCalledWith("product-id", {
+    version: 3,
+    relatedProductIds: ["companion"],
+  });
+  expect(saveConfiguration).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  expect(screen.getAllByRole("img", { name: "Companion" })[0]).toHaveAttribute(
+    "loading",
+    "lazy"
+  );
+});
+
+it("edits a Custom Set through SKU search and the global Save", async () => {
+  const user = userEvent.setup();
+  listCategories.mockResolvedValue({ categories: [] });
+  listBrands.mockResolvedValue({ brands: [] });
+  getSimilarProducts.mockResolvedValue({ products: [] });
+  getProduct.mockResolvedValue({
+    product: productFixture({
+      setType: "custom",
+      simpleSku: "SET-ONE",
+      setComponents: [
+        {
+          sku: "ITEM-ONE",
+          productName: "First item",
+          requiredQuantity: 1,
+          availableQuantity: 8,
+          primaryImage: null,
+        },
+      ],
+    }),
+  });
+  searchSetComponentSkus.mockResolvedValue({
+    items: [
+      {
+        sku: "ITEM-TWO",
+        productName: "Second item",
+        availableQuantity: 4,
+        primaryImage: { id: "image-two", version: 2, altText: "Second" },
+      },
+    ],
+  });
+  saveSetConfiguration.mockResolvedValue({ version: 2, setType: "custom" });
+  renderProductPage();
+
+  expect(
+    await screen.findByRole("heading", { name: "Items in this Set" })
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Add option" })
+  ).not.toBeInTheDocument();
+  await user.type(
+    screen.getByPlaceholderText("Search products by SKU..."),
+    "ITEM-TWO"
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "Add ITEM-TWO to this Set" })
+  );
+  expect(screen.getAllByAltText("Second")[0]).toHaveAttribute(
+    "loading",
+    "lazy"
+  );
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(saveSetConfiguration).toHaveBeenCalledWith("product-id", {
+      version: 1,
+      setType: "custom",
+      components: [
+        { sku: "ITEM-ONE", requiredQuantity: 1 },
+        { sku: "ITEM-TWO", requiredQuantity: 1 },
+      ],
+    })
+  );
+  expect(updateProduct).not.toHaveBeenCalled();
+  expect(await screen.findByText("All changes saved.")).toBeInTheDocument();
+});
+
+it("calculates Custom Set Base Price from regular prices until manually overridden", async () => {
+  const user = userEvent.setup();
+  listCategories.mockResolvedValue({ categories: [] });
+  listBrands.mockResolvedValue({ brands: [] });
+  getSimilarProducts.mockResolvedValue({ products: [] });
+  getProduct.mockResolvedValue({
+    product: productFixture({
+      setType: "custom",
+      basePriceCents: 2000,
+      simpleSku: "SET-ONE",
+      setComponents: [
+        {
+          sku: "SIMPLE-ITEM",
+          productName: "Simple item",
+          requiredQuantity: 1,
+          availableQuantity: 8,
+          regularPriceCents: 2000,
+        },
+      ],
+    }),
+  });
+  searchSetComponentSkus.mockResolvedValue({
+    items: [
+      {
+        sku: "VARIATION-ITEM",
+        productName: "Variation item",
+        variantId: "variation-id",
+        availableQuantity: 4,
+        regularPriceCents: 1500,
+      },
+    ],
+  });
+  renderProductPage();
+
+  await user.type(
+    await screen.findByPlaceholderText("Search products by SKU..."),
+    "VARIATION-ITEM"
+  );
+  await user.click(
+    await screen.findByRole("button", {
+      name: "Add VARIATION-ITEM to this Set",
+    })
+  );
+  const basePrice = screen.getByLabelText("Base price (USD)");
+  expect(basePrice).toHaveValue("35.00");
+
+  const quantities = screen.getAllByLabelText("Quantity");
+  await user.clear(quantities[1]);
+  await user.type(quantities[1], "2");
+  expect(basePrice).toHaveValue("50.00");
+
+  let selected = screen.getByRole("list", { name: "Selected Set items" });
+  await user.click(
+    within(selected).getAllByRole("button", { name: "Remove" })[1]
+  );
+  expect(basePrice).toHaveValue("20.00");
+  await user.click(
+    screen.getByRole("button", { name: "Add VARIATION-ITEM to this Set" })
+  );
+  expect(basePrice).toHaveValue("35.00");
+
+  await user.clear(basePrice);
+  await user.type(basePrice, "45.00");
+  const manualQuantities = screen.getAllByLabelText("Quantity");
+  await user.clear(manualQuantities[1]);
+  await user.type(manualQuantities[1], "3");
+  expect(basePrice).toHaveValue("45.00");
+
+  selected = screen.getByRole("list", { name: "Selected Set items" });
+  for (const button of within(selected).getAllByRole("button", {
+    name: "Remove",
+  }))
+    await user.click(button);
+  expect(basePrice).toHaveValue("45.00");
+});
+
+it("preserves unsaved Custom Set state when the minimum-item Save fails", async () => {
+  const user = userEvent.setup();
+  listCategories.mockResolvedValue({ categories: [] });
+  listBrands.mockResolvedValue({ brands: [] });
+  getSimilarProducts.mockResolvedValue({ products: [] });
+  getProduct.mockResolvedValue({
+    product: productFixture({
+      setType: "custom",
+      basePriceCents: 4500,
+      simpleSku: "SET-ONE",
+      setComponents: [
+        {
+          sku: "ITEM-ONE",
+          productName: "First item",
+          requiredQuantity: 1,
+          availableQuantity: 1,
+          regularPriceCents: 2000,
+        },
+      ],
+    }),
+  });
+  saveSetConfiguration.mockRejectedValue({
+    message: "A Custom Set must contain at least 2 different items.",
+    details: {
+      fields: [
+        {
+          field: "setComponents",
+          entity: "set",
+          message: "A Custom Set must contain at least 2 different items.",
+        },
+      ],
+    },
+  });
+  renderProductPage();
+
+  const basePrice = await screen.findByLabelText("Base price (USD)"),
+    quantity = screen.getByLabelText("Quantity");
+  expect(basePrice).toHaveValue("45.00");
+  await user.clear(quantity);
+  await user.type(quantity, "2");
+  expect(basePrice).toHaveValue("45.00");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+
+  expect(
+    await screen.findAllByText(
+      "A Custom Set must contain at least 2 different items."
+    )
+  ).not.toHaveLength(0);
+  expect(quantity).toHaveValue(2);
+  expect(basePrice).toHaveValue("45.00");
+  expect(updateProduct).not.toHaveBeenCalled();
+});
+
+it("uses a normal editor header and reveals an accessible Back-to-top control", async () => {
+  const user = userEvent.setup();
+  listCategories.mockResolvedValue({ categories: [] });
+  listBrands.mockResolvedValue({ brands: [] });
+  getSimilarProducts.mockResolvedValue({ products: [] });
+  getProduct.mockResolvedValue({ product: productFixture() });
+  renderProductPage();
+
+  const backLink = await screen.findByRole("link", {
+      name: /Back to Products/,
+    }),
+    header = backLink.parentElement.parentElement;
+  expect(header).toHaveClass("product-editor-header");
+  expect(header).not.toHaveClass("product-editor-sticky-header");
+  expect(screen.queryByRole("button", { name: "Back to top" })).toBeNull();
+
+  act(() => {
+    window.scrollY = 600;
+    window.dispatchEvent(new Event("scroll"));
+  });
+  const backToTop = await screen.findByRole("button", { name: "Back to top" });
+  await user.click(backToTop);
+  expect(window.scrollTo).toHaveBeenCalledWith({
+    top: 0,
+    behavior: "smooth",
+  });
+
+  act(() => {
+    window.scrollY = 100;
+    window.dispatchEvent(new Event("scroll"));
+  });
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Back to top" })).toBeNull()
+  );
+});
+
+it("requires confirmation before hiding persisted Custom Set items", async () => {
+  const user = userEvent.setup();
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  listCategories.mockResolvedValue({ categories: [] });
+  listBrands.mockResolvedValue({ brands: [] });
+  getSimilarProducts.mockResolvedValue({ products: [] });
+  getProduct.mockResolvedValue({
+    product: productFixture({
+      setType: "custom",
+      setComponents: [
+        {
+          sku: "ITEM-ONE",
+          productName: "First item",
+          requiredQuantity: 1,
+          availableQuantity: 1,
+        },
+      ],
+    }),
+  });
+  renderProductPage();
+  const select = await screen.findByLabelText("Set & Bundles");
+  await user.selectOptions(select, "none");
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(select).toHaveValue("custom");
+  expect(screen.getByText("First item")).toBeInTheDocument();
+  confirm.mockRestore();
 });

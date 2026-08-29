@@ -169,7 +169,7 @@ test(
     try {
       await verifyTarget();
       targetVerified = true;
-      assert.equal(total, 11);
+      assert.equal(total, 12);
       await pool.query("TRUNCATE catalog_products CASCADE");
       await pool.query("TRUNCATE inventory_history CASCADE");
       await migrate("down", total);
@@ -320,7 +320,7 @@ test(
         directUnsafe.release();
       }
 
-      await migrate("up", 1);
+      await migrate("up", 2);
 
       await productService.createVariant(
         rollbackProduct.id,
@@ -421,12 +421,12 @@ test(
         historicalApi.history[0].variantIdSnapshot,
         rollbackVariant.id
       );
-      await migrate("down", 1);
+      await migrate("down", 2);
       await assert.rejects(
         migrate("down", 1),
         /rollback would risk inventory history loss/i
       );
-      await migrate("up", 1);
+      await migrate("up", 2);
       const reused = await productService.createVariant(
         rollbackProduct.id,
         {
@@ -1194,7 +1194,7 @@ test(
           },
           actorUserId
         ),
-        /exactly equal current product stock/i
+        /Variation stock must total 10 units\. Currently assigned: 9\./i
       );
       const allocationRollback = await pool.query(
         `SELECT level.on_hand_quantity,
@@ -1581,13 +1581,17 @@ test(
       );
       assert.equal(
         skuRace.filter((outcome) => outcome.status === "fulfilled").length,
-        1
+        1,
+        skuRace
+          .filter((outcome) => outcome.status === "rejected")
+          .map((outcome) => `${outcome.reason.code}: ${outcome.reason.message}`)
+          .join("; ")
       );
       assert.equal(
         skuRace.filter(
           (outcome) =>
             outcome.status === "rejected" &&
-            outcome.reason.code === "PRODUCT_CONFLICT"
+            outcome.reason.code === "SKU_CONFLICT"
         ).length,
         1
       );
@@ -1600,7 +1604,7 @@ test(
         1
       );
       await assert.rejects(
-        migrate("down", 1),
+        migrate("down", 2),
         /rollback would lose or misrepresent Simple-product inventory history/i
       );
 

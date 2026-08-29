@@ -180,14 +180,37 @@ export function createInventoryService({ pool }) {
                 product.version product_version,product.name product_name,product.status product_status
            FROM inventory_levels level JOIN product_variants variant ON variant.id=level.variant_id
            JOIN catalog_products product ON product.id=variant.product_id
-          WHERE variant.is_active AND product.sellable_mode='configurable'
+         WHERE variant.is_active AND product.sellable_mode='configurable'
+         UNION ALL
+         SELECT product.id,'custom_set'::text,NULL::uuid,product.id,product.simple_sku,
+                product.simple_low_stock_threshold,COALESCE(product.simple_low_stock_threshold,5),
+                0::integer,0::integer,custom_stock.available_quantity,
+                level.version,product.updated_at,NULL::integer,product.version,product.name,product.status
+           FROM catalog_products product
+           JOIN simple_inventory_levels level ON level.product_id=product.id
+           CROSS JOIN LATERAL (
+             SELECT COALESCE(min(CASE WHEN registry.product_id IS NOT NULL
+               THEN CASE WHEN simple_product.status='active' AND simple_product.sellable_mode='simple' AND simple_product.set_type<>'custom'
+                    THEN COALESCE(simple_level.available_quantity,0)/relation.required_quantity ELSE 0 END
+               ELSE CASE WHEN variant.is_active AND variant_product.status='active' AND variant_product.sellable_mode='configurable'
+                    THEN COALESCE(variant_level.available_quantity,0)/relation.required_quantity ELSE 0 END END),0)::integer available_quantity
+               FROM product_set_components relation
+               JOIN catalog_skus registry ON registry.sku=relation.component_sku
+               LEFT JOIN catalog_products simple_product ON simple_product.id=registry.product_id
+               LEFT JOIN simple_inventory_levels simple_level ON simple_level.product_id=registry.product_id
+               LEFT JOIN product_variants variant ON variant.id=registry.variant_id
+               LEFT JOIN catalog_products variant_product ON variant_product.id=variant.product_id
+               LEFT JOIN inventory_levels variant_level ON variant_level.variant_id=registry.variant_id
+              WHERE relation.set_product_id=product.id
+           ) custom_stock
+          WHERE product.sellable_mode='simple' AND product.set_type='custom'
          UNION ALL
          SELECT product.id,'simple'::text,NULL::uuid,product.id,product.simple_sku,
                 product.simple_low_stock_threshold,COALESCE(product.simple_low_stock_threshold,5),
                 level.on_hand_quantity,level.reserved_quantity,level.available_quantity,
                 level.version,level.updated_at,NULL::integer,product.version,product.name,product.status
            FROM simple_inventory_levels level JOIN catalog_products product ON product.id=level.product_id
-          WHERE product.sellable_mode='simple'
+          WHERE product.sellable_mode='simple' AND product.set_type<>'custom'
        )
        SELECT sellables.*,count(*) OVER()::integer total_count FROM sellables
         WHERE ${where.join(" AND ")}
@@ -204,12 +227,32 @@ export function createInventoryService({ pool }) {
                   product.name product_name,product.status product_status
              FROM inventory_levels level JOIN product_variants variant ON variant.id=level.variant_id
              JOIN catalog_products product ON product.id=variant.product_id
-            WHERE variant.is_active AND product.sellable_mode='configurable'
+           WHERE variant.is_active AND product.sellable_mode='configurable'
+           UNION ALL
+           SELECT product.id,product.simple_sku,custom_stock.available_quantity,
+                  COALESCE(product.simple_low_stock_threshold,5),product.name,product.status
+             FROM catalog_products product
+             CROSS JOIN LATERAL (
+               SELECT COALESCE(min(CASE WHEN registry.product_id IS NOT NULL
+                 THEN CASE WHEN simple_product.status='active' AND simple_product.sellable_mode='simple' AND simple_product.set_type<>'custom'
+                      THEN COALESCE(simple_level.available_quantity,0)/relation.required_quantity ELSE 0 END
+                 ELSE CASE WHEN variant.is_active AND variant_product.status='active' AND variant_product.sellable_mode='configurable'
+                      THEN COALESCE(variant_level.available_quantity,0)/relation.required_quantity ELSE 0 END END),0)::integer available_quantity
+                 FROM product_set_components relation
+                 JOIN catalog_skus registry ON registry.sku=relation.component_sku
+                 LEFT JOIN catalog_products simple_product ON simple_product.id=registry.product_id
+                 LEFT JOIN simple_inventory_levels simple_level ON simple_level.product_id=registry.product_id
+                 LEFT JOIN product_variants variant ON variant.id=registry.variant_id
+                 LEFT JOIN catalog_products variant_product ON variant_product.id=variant.product_id
+                 LEFT JOIN inventory_levels variant_level ON variant_level.variant_id=registry.variant_id
+                WHERE relation.set_product_id=product.id
+             ) custom_stock
+            WHERE product.sellable_mode='simple' AND product.set_type='custom'
            UNION ALL
            SELECT product.id,product.simple_sku,level.available_quantity,
                   COALESCE(product.simple_low_stock_threshold,5),product.name,product.status
              FROM simple_inventory_levels level JOIN catalog_products product ON product.id=level.product_id
-            WHERE product.sellable_mode='simple'
+            WHERE product.sellable_mode='simple' AND product.set_type<>'custom'
          ) SELECT count(*)::integer total FROM sellables
           WHERE ${where.join(" AND ")}`,
         values.slice(0, -2)
@@ -319,7 +362,7 @@ export function createInventoryService({ pool }) {
         };
       else {
         const simpleIdentity = await client.query(
-          "SELECT id product_id FROM catalog_products WHERE id=$1 AND sellable_mode='simple'",
+          "SELECT id product_id,set_type FROM catalog_products WHERE id=$1 AND sellable_mode='simple'",
           [sellableId]
         );
         identity = {
@@ -334,6 +377,12 @@ export function createInventoryService({ pool }) {
           "INVENTORY_NOT_FOUND"
         );
       const { product_id: productId, kind } = identity.rows[0];
+      if (identity.rows[0].set_type === "custom")
+        throw new AppError(
+          409,
+          "Custom Set inventory is derived from its component SKUs and cannot be adjusted directly.",
+          "CUSTOM_SET_DERIVED_INVENTORY"
+        );
       const product = await client.query(
         "SELECT status FROM catalog_products WHERE id=$1 FOR UPDATE",
         [productId]

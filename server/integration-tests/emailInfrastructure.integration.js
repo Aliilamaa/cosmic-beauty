@@ -264,7 +264,7 @@ async function finalCleanState(expectedNames) {
 
 test("Email Gates 1-4 pass the disposable PostgreSQL assurance lifecycle", async (t) => {
   const expectedNames = await migrationNames();
-  assert.equal(expectedNames.length, 11);
+  assert.equal(expectedNames.length, 12);
   let providerSequence = 0;
   let sendImplementation = async () => ({
     providerMessageId: `synthetic-provider-${++providerSequence}`,
@@ -301,14 +301,14 @@ test("Email Gates 1-4 pass the disposable PostgreSQL assurance lifecycle", async
           "validate_email_delivery_password_token()"
         );
         await verifyTarget();
-        await migrate("down", 5);
+        await migrate("down", 6);
         const removed = await pool.query(
           `SELECT to_regclass('public.email_deliveries') deliveries,
                 to_regclass('public.admin_users') users`
         );
         assert.equal(removed.rows[0].deliveries, null);
         assert.equal(removed.rows[0].users, "admin_users");
-        await migrate("up", 5);
+        await migrate("up", 6);
         await verifyMigrations(expectedNames);
       }
     );

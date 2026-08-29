@@ -14,7 +14,6 @@ export default function ProductVariantEditor({
   onRequestDelete,
   structureReadOnly = false,
   readOnly = false,
-  onSaveVariant = null,
   stockAllocations = null,
   onStockAllocationChange = null,
   sourceStockQuantity = 0,
@@ -59,7 +58,9 @@ export default function ProductVariantEditor({
       <div className="section-heading">
         <h3>Variations</h3>
         <button
-          className="secondary"
+          type="button"
+          className="secondary compact-add-button"
+          aria-label="Add variation"
           disabled={
             readOnly ||
             structureReadOnly ||
@@ -69,7 +70,7 @@ export default function ProductVariantEditor({
           }
           onClick={add}
         >
-          Add Variation
+          <span aria-hidden="true">+</span>
         </button>
       </div>
       {activeTypes.length === 0 && !variants.length ? (
@@ -342,15 +343,6 @@ export default function ProductVariantEditor({
                 onClick={() => onRequestDelete(variant, index)}
               >
                 Delete Variation
-              </button>
-            ) : null}
-            {onSaveVariant && Number.isInteger(variant.version) && !disabled ? (
-              <button
-                type="button"
-                disabled={readOnly}
-                onClick={() => onSaveVariant(variant)}
-              >
-                Save Variation
               </button>
             ) : null}
           </fieldset>

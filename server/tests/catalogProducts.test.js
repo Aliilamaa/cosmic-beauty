@@ -679,6 +679,9 @@ test("product aggregate keeps Archived Complete-the-Look relations visible for r
               name: "Archived Companion",
               status: "archived",
               display_order: 0,
+              primary_image_id: "00000000-0000-4000-8000-000000000008",
+              primary_image_alt_text: "Companion thumbnail",
+              primary_image_version: 3,
             },
           ],
         };
@@ -704,6 +707,12 @@ test("product aggregate keeps Archived Complete-the-Look relations visible for r
     PRODUCT_ID
   );
   assert.equal(aggregate.completeLook[0].status, "archived");
+  assert.deepEqual(aggregate.completeLook[0].primaryImage, {
+    id: "00000000-0000-4000-8000-000000000008",
+    altText: "Companion thumbnail",
+    version: 3,
+  });
+  assert.match(completeLookStatement, /LEFT JOIN LATERAL/);
   assert.doesNotMatch(completeLookStatement, /status<>'archived'/);
 });
 
@@ -896,4 +905,133 @@ test("variant creation and reactivation fail cleanly at 500 active variants", as
       return true;
     }
   );
+});
+
+test("Set SKU search resolves simple and Variation identities with thumbnails", async () => {
+  let captured;
+  const service = createCatalogProductService({
+    pool: {
+      query: async (sql, values) => {
+        captured = { sql, values };
+        return {
+          rows: [
+            {
+              sku: "READY-ONE",
+              product_id: "product-ready",
+              product_name: "Ready One",
+              available_quantity: 7,
+              regular_price_cents: 2400,
+              primary_image_id: "image-id",
+              primary_image_alt_text: "Ready",
+              primary_image_version: 3,
+            },
+            {
+              sku: "VAR-ONE",
+              product_id: "product-variant",
+              variant_id: "variant-id",
+              product_name: "Variation owner",
+              available_quantity: 4,
+              regular_price_cents: 1800,
+            },
+          ],
+        };
+      },
+    },
+  });
+  const result = await service.searchSetComponentSkus(PRODUCT_ID, {
+    search: "one",
+  });
+  assert.equal(captured.values[0], PRODUCT_ID);
+  assert.equal(captured.values[1], "one");
+  assert.match(captured.sql, /catalog_skus/);
+  assert.deepEqual(
+    result.items.map((item) => item.sku),
+    ["READY-ONE", "VAR-ONE"]
+  );
+  assert.deepEqual(
+    result.items.map((item) => item.regularPriceCents),
+    [2400, 1800]
+  );
+  assert.deepEqual(result.items[0].primaryImage, {
+    id: "image-id",
+    altText: "Ready",
+    version: 3,
+  });
+});
+
+test("Set configuration rejects duplicate SKUs and invalid quantities before database access", async () => {
+  let connected = false;
+  const service = createCatalogProductService({
+    pool: {
+      connect: async () => {
+        connected = true;
+        throw new Error("must not connect");
+      },
+    },
+  });
+  await assert.rejects(
+    service.replaceSetConfiguration(
+      PRODUCT_ID,
+      {
+        version: 1,
+        setType: "custom",
+        components: [
+          { sku: "SKU-ONE", requiredQuantity: 1 },
+          { sku: "sku-one", requiredQuantity: 2 },
+        ],
+      },
+      PRODUCT_ID
+    ),
+    /selected only once/i
+  );
+  await assert.rejects(
+    service.replaceSetConfiguration(
+      PRODUCT_ID,
+      {
+        version: 1,
+        setType: "custom",
+        components: [{ sku: "SKU-ONE", requiredQuantity: 0 }],
+      },
+      PRODUCT_ID
+    ),
+    /at least 1/i
+  );
+  assert.equal(connected, false);
+});
+
+test("Custom Set Save requires two distinct component SKUs before database access", async () => {
+  const service = createCatalogProductService({
+    pool: {
+      connect: async () => {
+        throw new Error("must not connect");
+      },
+    },
+  });
+  for (const requiredQuantity of [1, 2])
+    await assert.rejects(
+      service.replaceSetConfiguration(
+        PRODUCT_ID,
+        {
+          version: 1,
+          setType: "custom",
+          components: [{ sku: "SKU-ONE", requiredQuantity }],
+        },
+        PRODUCT_ID
+      ),
+      (error) => {
+        assert.equal(error.code, "CUSTOM_SET_MINIMUM_ITEMS");
+        assert.equal(
+          error.message,
+          "A Custom Set must contain at least 2 different items."
+        );
+        assert.deepEqual(error.details.fields, [
+          {
+            field: "setComponents",
+            entity: "set",
+            message: "A Custom Set must contain at least 2 different items.",
+          },
+        ]);
+        return true;
+      }
+    );
 });

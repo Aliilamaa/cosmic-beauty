@@ -128,6 +128,15 @@ export function createCatalogRoutes({
     ...jsonMutation,
     products.completeLook
   );
+  router.get(
+    "/products/:id/set-components/search",
+    products.searchSetComponents
+  );
+  router.put(
+    "/products/:id/set-configuration",
+    ...jsonMutation,
+    products.setConfiguration
+  );
   router.get("/products/:id/similar", products.similar);
   router.delete(
     "/products/:id",

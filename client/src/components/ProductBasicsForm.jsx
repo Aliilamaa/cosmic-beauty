@@ -6,9 +6,10 @@ export default function ProductBasicsForm({
   categories,
   brands,
   onSubmit,
-  submitLabel = "Save basics",
   showProductInventory = true,
-  submitting = false,
+  setTypeLocked = false,
+  onSetTypeChange,
+  onBasePriceChange,
   issues = [],
 }) {
   const categoryNames = new Map(
@@ -78,21 +79,8 @@ export default function ProductBasicsForm({
           </select>
         </FormField>
       </div>
-      <FormField label="Base price (USD)">
-        <CurrencyInput
-          label="Base price (USD)"
-          describedBy="base-price-help"
-          optional
-          value={form.basePriceCents}
-          onChange={(basePriceCents) => setForm({ ...form, basePriceCents })}
-        />
-        <small id="base-price-help" className="block-muted">
-          A skeletal Draft may leave this blank. A positive base price is
-          required before a sellable item can be saved or the product activated.
-        </small>
-      </FormField>
-      {showProductInventory ? (
-        <div className="form-columns">
+      <div className="form-columns">
+        {showProductInventory ? (
           <FormField
             label="Product SKU"
             error={issue("simpleSku")?.message}
@@ -104,6 +92,55 @@ export default function ProductBasicsForm({
               {...inputErrorProps("simpleSku")}
             />
           </FormField>
+        ) : null}
+        <FormField label="Base price (USD)">
+          <CurrencyInput
+            label="Base price (USD)"
+            describedBy="base-price-help"
+            optional
+            value={form.basePriceCents}
+            onChange={(basePriceCents) => {
+              if (onBasePriceChange) onBasePriceChange(basePriceCents);
+              else setForm({ ...form, basePriceCents });
+            }}
+          />
+          <small id="base-price-help" className="block-muted">
+            A skeletal Draft may leave this blank. A positive base price is
+            required before a sellable item can be saved or the product
+            activated.
+          </small>
+        </FormField>
+        <FormField
+          label="Set & Bundles"
+          error={issue("setType")?.message}
+          errorId="product-setType-error"
+        >
+          <select
+            value={form.setType ?? "none"}
+            disabled={setTypeLocked}
+            aria-invalid={Boolean(issue("setType"))}
+            aria-describedby={
+              issue("setType") ? "product-setType-error" : undefined
+            }
+            data-error-key="product::setType"
+            onChange={(event) => {
+              if (onSetTypeChange) onSetTypeChange(event.target.value);
+              else setForm({ ...form, setType: event.target.value });
+            }}
+          >
+            <option value="none">Not a Set</option>
+            <option value="custom">Custom Set</option>
+            <option value="ready">Ready Set</option>
+          </select>
+          {setTypeLocked ? (
+            <small className="block-muted">
+              Return to Draft to change this.
+            </small>
+          ) : null}
+        </FormField>
+      </div>
+      {showProductInventory ? (
+        <div className="form-columns">
           <FormField
             label="Sale price (USD, optional)"
             error={issue("simpleSalePriceCents")?.message}
@@ -164,9 +201,6 @@ export default function ProductBasicsForm({
         />{" "}
         Featured product
       </label>
-      <button disabled={submitting}>
-        {submitting ? "Saving…" : submitLabel}
-      </button>
     </form>
   );
 }

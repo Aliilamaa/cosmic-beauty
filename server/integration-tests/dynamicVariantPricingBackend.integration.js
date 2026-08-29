@@ -142,7 +142,7 @@ test(
     try {
       await verifyTarget();
       targetVerified = true;
-      assert.equal(total, 11);
+      assert.equal(total, 12);
       await migrate("down", total);
       await migrate("up");
 
@@ -410,9 +410,7 @@ test(
           }),
           actorId
         ),
-        (error) =>
-          error.code === "VARIANT_SALE_PRICE_CONFLICT" &&
-          error.details.variants[0].sku === manual.sku
+        (error) => error.code === "SALE_PRICE_INVALID"
       );
       product = await service.getProduct(product.id);
       manual = product.variants.find(({ id }) => id === manualId);
@@ -462,8 +460,8 @@ test(
           actorId
         ),
         (error) =>
-          error.code === "VARIANT_SALE_PRICE_CONFLICT" &&
-          error.details.variants[0].sku === "GENERIC-AUTO"
+          error.code === "SALE_PRICE_INVALID" &&
+          error.details.fields[0].sku === "GENERIC-AUTO"
       );
       product = await service.getProduct(product.id);
       automatic = product.variants.find(({ id }) => id === automaticId);

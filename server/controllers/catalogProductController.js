@@ -217,6 +217,28 @@ export function createCatalogProductController({
         n(e);
       }
     },
+    searchSetComponents: async (q, r, n) => {
+      try {
+        r.json(
+          await productService.searchSetComponentSkus(q.params.id, q.query)
+        );
+      } catch (e) {
+        n(e);
+      }
+    },
+    setConfiguration: async (q, r, n) => {
+      try {
+        r.json(
+          await productService.replaceSetConfiguration(
+            q.params.id,
+            q.body,
+            q.adminUser.id
+          )
+        );
+      } catch (e) {
+        n(e);
+      }
+    },
     transition: async (q, r, n) => {
       try {
         r.json({

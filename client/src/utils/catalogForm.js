@@ -8,6 +8,7 @@ export const emptyProduct = {
   warnings: "",
   basePriceCents: null,
   sellableMode: "simple",
+  setType: "none",
   simpleSku: "",
   simpleSalePriceCents: null,
   simpleLowStockThreshold: null,

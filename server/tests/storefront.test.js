@@ -114,10 +114,16 @@ function landingPool() {
 
 function shopPool() {
   const queries = [];
-  return {
+  const lifecycle = [];
+  const pool = {
     queries,
+    lifecycle,
     async query(sql, values = []) {
       queries.push({ sql, values });
+      if (sql.startsWith("BEGIN") || sql === "COMMIT" || sql === "ROLLBACK") {
+        lifecycle.push(sql);
+        return { rows: [], rowCount: 0 };
+      }
       if (sql.includes("SELECT id,name,parent_id,display_order")) {
         return {
           rows: [
@@ -177,6 +183,13 @@ function shopPool() {
       return { rows: [] };
     },
   };
+  pool.connect = async () => ({
+    query: pool.query,
+    release() {
+      lifecycle.push("RELEASE");
+    },
+  });
+  return pool;
 }
 
 test("landing projection is bounded, generic, and contains no sensitive catalog data", async () => {
@@ -314,6 +327,11 @@ test("shop products apply sanitized recursive filters, exact prices, and paginat
   assert.equal(result.filters.categories[2].parentSlug, "makeup-face");
   assert.equal(result.appliedFilters.q, "serum");
   assert.equal(result.notice, null);
+  assert.deepEqual(pool.lifecycle, [
+    "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
+    "COMMIT",
+    "RELEASE",
+  ]);
   const pageQuery = pool.queries.find(({ sql }) =>
     sql.includes("SELECT product.slug")
   );

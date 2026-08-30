@@ -81,12 +81,21 @@ export default function StorefrontLandingPage() {
         <HeroCarousel slides={landing.heroSlides} />
 
         {loading ? (
-          <section className="storefront-state" aria-live="polite">
+          <section
+            className="storefront-state storefront-state-loading"
+            role="status"
+          >
+            <span aria-hidden="true" />
             <p>Curating the collection…</p>
           </section>
         ) : null}
         {error ? (
-          <section className="storefront-state" role="alert">
+          <section
+            className="storefront-state storefront-state-panel"
+            role="alert"
+          >
+            <span className="storefront-state-mark" aria-hidden="true" />
+            <h2>Our collection is taking a moment</h2>
             <p>We couldn’t load the collection. {error}</p>
             <button type="button" onClick={() => void load()}>
               Try again

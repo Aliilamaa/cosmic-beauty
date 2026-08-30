@@ -264,7 +264,7 @@ async function finalCleanState(expectedNames) {
 
 test("Email Gates 1-4 pass the disposable PostgreSQL assurance lifecycle", async (t) => {
   const expectedNames = await migrationNames();
-  assert.equal(expectedNames.length, 12);
+  assert.equal(expectedNames.length, 13);
   let providerSequence = 0;
   let sendImplementation = async () => ({
     providerMessageId: `synthetic-provider-${++providerSequence}`,
@@ -301,14 +301,15 @@ test("Email Gates 1-4 pass the disposable PostgreSQL assurance lifecycle", async
           "validate_email_delivery_password_token()"
         );
         await verifyTarget();
-        await migrate("down", 6);
+        const newerMigrationCount = expectedNames.length - 6;
+        await migrate("down", newerMigrationCount);
         const removed = await pool.query(
           `SELECT to_regclass('public.email_deliveries') deliveries,
                 to_regclass('public.admin_users') users`
         );
         assert.equal(removed.rows[0].deliveries, null);
         assert.equal(removed.rows[0].users, "admin_users");
-        await migrate("up", 6);
+        await migrate("up", newerMigrationCount);
         await verifyMigrations(expectedNames);
       }
     );
@@ -355,13 +356,15 @@ test("Email Gates 1-4 pass the disposable PostgreSQL assurance lifecycle", async
     const services = createServices(emailProvider);
 
     await t.test(
-      "account creation is atomic and persists encrypted setup email",
+      "direct Staff creation is active and legacy setup email remains encrypted",
       async () => {
         const result = await services.adminUserService.createUser({
           name: "Synthetic New Staff",
           username: "synthetic.newstaff",
           email: "newstaff@example.test",
           role: "staff",
+          password: SYNTHETIC_PASSWORD,
+          confirmPassword: SYNTHETIC_PASSWORD,
           actorUserId: actorId,
         });
         const aggregate = await pool.query(
@@ -374,65 +377,42 @@ test("Email Gates 1-4 pass the disposable PostgreSQL assurance lifecycle", async
         );
         assert.deepEqual(aggregate.rows[0], {
           users: 1,
-          tokens: 1,
-          deliveries: 1,
+          tokens: 0,
+          deliveries: 0,
           audits: 1,
         });
-        const delivery = await latestPasswordDelivery(result.user.id);
+        assert.equal(result.user.isActive, true);
+        assert.ok(result.user.passwordSetAt);
+
+        const setupUserId = await insertUser({
+          username: "synthetic.pendingstaff",
+          email: "pendingstaff@example.test",
+          password: null,
+        });
+        await services.adminUserService.sendPasswordEmail({
+          userId: setupUserId,
+          purpose: "setup",
+          actorUserId: actorId,
+        });
+        const delivery = await latestPasswordDelivery(setupUserId);
         assert.equal(delivery.template_key, "admin-account-setup-v2");
         assert.equal(delivery.state, "pending");
         assert.equal(delivery.recipient_fingerprint.length, 64);
         assert.ok(Buffer.isBuffer(delivery.payload_ciphertext));
         assert.equal(delivery.payload_iv.length, 12);
         assert.equal(delivery.payload_auth_tag.length, 16);
-
-        const failingService = createAdminUserService({
-          pool,
-          clientUrl: CLIENT_URL,
-          authConfig,
-          passwordRecoveryRateLimitService:
-            createPasswordRecoveryRateLimitService({
-              pool,
-              hmacKey: RATE_LIMIT_KEY,
-            }),
-          emailDeliveryService: {
-            async enqueue() {
-              throw new Error("Synthetic enqueue failure");
-            },
-          },
-        });
-        await assert.rejects(
-          failingService.createUser({
-            name: "Rollback Staff",
-            username: "synthetic.rollback",
-            email: "rollback@example.test",
-            role: "staff",
-            actorUserId: actorId,
-          }),
-          /Synthetic enqueue failure/
-        );
-        const rolledBack = await pool.query(
-          `SELECT
-          (SELECT count(*) FROM admin_users WHERE email='rollback@example.test')::integer users,
-          (SELECT count(*) FROM admin_password_tokens token
-             JOIN admin_users admin_user ON admin_user.id=token.user_id
-            WHERE admin_user.email='rollback@example.test')::integer tokens,
-          (SELECT count(*) FROM audit_events
-            WHERE metadata::text LIKE '%rollback@example.test%')::integer audits`
-        );
-        assert.deepEqual(rolledBack.rows[0], {
-          users: 0,
-          tokens: 0,
-          audits: 0,
-        });
       }
     );
 
     const createdUser = await pool.query(
-      "SELECT id FROM admin_users WHERE username='synthetic.newstaff'"
+      "SELECT id FROM admin_users WHERE username='synthetic.pendingstaff'"
     );
     const setupUserId = createdUser.rows[0].id;
     const setupDelivery = await latestPasswordDelivery(setupUserId);
+    const directUser = await pool.query(
+      "SELECT id FROM admin_users WHERE username='synthetic.newstaff'"
+    );
+    const directUserId = directUser.rows[0].id;
 
     await t.test(
       "database constraints reject unrelated delivery corruption",
@@ -887,7 +867,12 @@ test("Email Gates 1-4 pass the disposable PostgreSQL assurance lifecycle", async
     await t.test(
       "Admin status is deterministic, nullable, and sanitized",
       async () => {
-        const delivery = await latestPasswordDelivery(setupUserId);
+        await services.adminUserService.sendPasswordEmail({
+          userId: directUserId,
+          purpose: "reset",
+          actorUserId: actorId,
+        });
+        const delivery = await latestPasswordDelivery(directUserId);
         await pool.query(
           `UPDATE email_deliveries
             SET state='suppressed',terminal_at=now(),updated_at=now(),
@@ -918,12 +903,12 @@ test("Email Gates 1-4 pass the disposable PostgreSQL assurance lifecycle", async
             throw error;
           }
         );
-        const setupUser = responseBody.users.find(
-          ({ id }) => id === setupUserId
+        const resetUser = responseBody.users.find(
+          ({ id }) => id === directUserId
         );
         const actor = responseBody.users.find(({ id }) => id === actorId);
-        assert.equal(setupUser.latestPasswordEmail.purpose, "setup");
-        assert.equal(setupUser.latestPasswordEmail.status, "failed");
+        assert.equal(resetUser.latestPasswordEmail.purpose, "reset");
+        assert.equal(resetUser.latestPasswordEmail.status, "failed");
         assert.equal(actor.latestPasswordEmail, null);
         const serialized = JSON.stringify(responseBody);
         assert.doesNotMatch(

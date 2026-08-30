@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import StorefrontFooter from "../components/StorefrontFooter.jsx";
 import StorefrontHeader from "../components/StorefrontHeader.jsx";
@@ -21,6 +21,25 @@ const EMPTY_DATA = {
   notice: null,
   storeDetails: null,
 };
+const SHOP_QUERY_KEYS = [
+  "q",
+  "category",
+  "brand",
+  "minPrice",
+  "maxPrice",
+  "sort",
+  "page",
+  "limit",
+];
+
+function canonicalShopParams(searchParams) {
+  const canonical = new URLSearchParams();
+  for (const key of SHOP_QUERY_KEYS) {
+    const values = searchParams.getAll(key);
+    if (values.length) canonical.set(key, values.at(-1));
+  }
+  return canonical;
+}
 
 function paramsObject(searchParams) {
   return Object.fromEntries(searchParams.entries());
@@ -94,10 +113,64 @@ function CategoryChoices({ categories, selected, onChange, prefix }) {
   );
 }
 
-function FilterPanel({ data, onFilter, prefix, onDone }) {
+function categorySelectOptions(categories) {
+  const children = new Map();
+  for (const category of categories) {
+    const key = category.parentSlug ?? "root";
+    children.set(key, [...(children.get(key) ?? []), category]);
+  }
+  const options = [];
+  function appendBranch(parentSlug = "root", depth = 0, trail = new Set()) {
+    for (const category of children.get(parentSlug) ?? []) {
+      if (trail.has(category.slug)) continue;
+      options.push({ ...category, depth });
+      appendBranch(category.slug, depth + 1, new Set(trail).add(category.slug));
+    }
+  }
+  appendBranch();
+  return options;
+}
+
+function CategorySelect({ categories, selected, onChange }) {
+  return (
+    <label className="storefront-shop-category">
+      <span>Category</span>
+      <select
+        value={selected}
+        onChange={(event) => onChange(event.target.value)}
+      >
+        <option value="">All categories</option>
+        {categorySelectOptions(categories).map((category) => (
+          <option key={category.slug} value={category.slug}>
+            {`${"— ".repeat(category.depth)}${category.name}`}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+function BrandSelect({ brands, selected, onChange }) {
+  return (
+    <label className="storefront-shop-brand">
+      <span>Brand</span>
+      <select
+        value={selected}
+        onChange={(event) => onChange(event.target.value)}
+      >
+        <option value="">All brands</option>
+        {brands.map((brand) => (
+          <option key={brand.slug} value={brand.slug}>
+            {brand.name}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+function FilterPanel({ data, onFilter, prefix }) {
   const applied = data.appliedFilters;
-  const [minimumPrice, setMinimumPrice] = useState(applied.minPrice || "");
-  const [maximumPrice, setMaximumPrice] = useState(applied.maxPrice || "");
   return (
     <div className="storefront-filter-panel">
       <CategoryChoices
@@ -129,45 +202,32 @@ function FilterPanel({ data, onFilter, prefix, onDone }) {
           </label>
         ))}
       </fieldset>
-      <form
-        className="storefront-price-filter"
-        onSubmit={(event) => {
-          event.preventDefault();
-          onFilter({ minPrice: minimumPrice, maxPrice: maximumPrice });
-          onDone?.();
-        }}
-      >
-        <fieldset>
-          <legend>Price (USD)</legend>
-          <div>
-            <label>
-              <span>Minimum</span>
-              <input
-                inputMode="decimal"
-                value={minimumPrice}
-                placeholder="0"
-                onChange={(event) => setMinimumPrice(event.target.value)}
-              />
-            </label>
-            <label>
-              <span>Maximum</span>
-              <input
-                inputMode="decimal"
-                value={maximumPrice}
-                placeholder="Any"
-                onChange={(event) => setMaximumPrice(event.target.value)}
-              />
-            </label>
-          </div>
-        </fieldset>
-        <button type="submit">Apply price</button>
-      </form>
     </div>
   );
 }
 
 function MobileFilterDialog({ data, onClose, onFilter }) {
   const dialogRef = useRef(null);
+  const closingRef = useRef(false);
+  const requestClose = useCallback(() => {
+    if (closingRef.current) return;
+    const drawer = dialogRef.current;
+    const reduced = window.matchMedia?.(
+      "(prefers-reduced-motion: reduce)"
+    )?.matches;
+    if (!drawer?.animate || reduced) {
+      onClose();
+      return;
+    }
+    closingRef.current = true;
+    drawer
+      .animate(
+        [{ transform: "translateX(0)" }, { transform: "translateX(-100%)" }],
+        { duration: 180, easing: "ease-in", fill: "forwards" }
+      )
+      .finished.catch(() => {})
+      .finally(onClose);
+  }, [onClose]);
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
@@ -179,7 +239,7 @@ function MobileFilterDialog({ data, onClose, onFilter }) {
     const keydown = (event) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        onClose();
+        requestClose();
         return;
       }
       if (event.key !== "Tab") return;
@@ -199,14 +259,14 @@ function MobileFilterDialog({ data, onClose, onFilter }) {
       document.body.style.overflow = previousOverflow;
       document.removeEventListener("keydown", keydown);
     };
-  }, [onClose]);
+  }, [requestClose]);
   return (
     <div className="storefront-shop-filter-layer">
       <button
         type="button"
         className="storefront-shop-filter-backdrop"
         aria-label="Close filters"
-        onClick={onClose}
+        onClick={requestClose}
       />
       <aside
         ref={dialogRef}
@@ -217,17 +277,15 @@ function MobileFilterDialog({ data, onClose, onFilter }) {
       >
         <div className="storefront-shop-filter-heading">
           <h2>FILTERS</h2>
-          <button type="button" onClick={onClose} aria-label="Close filters">
+          <button
+            type="button"
+            onClick={requestClose}
+            aria-label="Close filters"
+          >
             ×
           </button>
         </div>
-        <FilterPanel
-          key={`${data.appliedFilters.minPrice}-${data.appliedFilters.maxPrice}`}
-          data={data}
-          prefix="mobile"
-          onFilter={onFilter}
-          onDone={onClose}
-        />
+        <FilterPanel data={data} prefix="mobile" onFilter={onFilter} />
       </aside>
     </div>
   );
@@ -285,20 +343,30 @@ export default function StorefrontShopPage() {
   const [retryCount, setRetryCount] = useState(0);
   const filtersButtonRef = useRef(null);
   const queryKey = searchParams.toString();
+  const canonicalParams = useMemo(
+    () => canonicalShopParams(new URLSearchParams(queryKey)),
+    [queryKey]
+  );
+  const canonicalKey = canonicalParams.toString();
   const data = requestState.data ?? EMPTY_DATA;
-  const loading = requestState.key !== queryKey;
-  const error = requestState.key === queryKey ? requestState.error : "";
+  const loading = requestState.key !== canonicalKey;
+  const error = requestState.key === canonicalKey ? requestState.error : "";
 
   useEffect(() => {
+    if (queryKey !== canonicalKey) {
+      setSearchParams(canonicalParams, { replace: true });
+      return undefined;
+    }
     let active = true;
-    storefrontApi.getProducts(paramsObject(searchParams)).then(
+    storefrontApi.getProducts(paramsObject(canonicalParams)).then(
       (result) => {
-        if (active) setRequestState({ key: queryKey, data: result, error: "" });
+        if (active)
+          setRequestState({ key: canonicalKey, data: result, error: "" });
       },
       (requestError) => {
         if (active)
           setRequestState({
-            key: queryKey,
+            key: canonicalKey,
             data: null,
             error: requestError.message,
           });
@@ -307,10 +375,10 @@ export default function StorefrontShopPage() {
     return () => {
       active = false;
     };
-  }, [queryKey, retryCount, searchParams]);
+  }, [canonicalKey, canonicalParams, queryKey, retryCount, setSearchParams]);
 
   function updateFilters(changes, { replace = false } = {}) {
-    const next = new URLSearchParams(searchParams);
+    const next = new URLSearchParams(canonicalParams);
     for (const [name, value] of Object.entries(changes)) {
       if (value === "" || value === null || value === "recommended")
         next.delete(name);
@@ -359,9 +427,19 @@ export default function StorefrontShopPage() {
         </header>
         <div className="storefront-shop-toolbar">
           <DebouncedSearch
-            key={searchParams.get("q") || ""}
-            initialValue={searchParams.get("q") || ""}
+            key={canonicalParams.get("q") || ""}
+            initialValue={canonicalParams.get("q") || ""}
             onSearch={(q) => updateFilters({ q }, { replace: true })}
+          />
+          <CategorySelect
+            categories={data.filters.categories}
+            selected={canonicalParams.get("category") || ""}
+            onChange={(category) => updateFilters({ category })}
+          />
+          <BrandSelect
+            brands={data.filters.brands}
+            selected={canonicalParams.get("brand") || ""}
+            onChange={(brand) => updateFilters({ brand })}
           />
           <button
             ref={filtersButtonRef}
@@ -374,7 +452,9 @@ export default function StorefrontShopPage() {
           <label className="storefront-shop-sort">
             <span>Sort by</span>
             <select
-              value={searchParams.get("sort") || applied.sort || "recommended"}
+              value={
+                canonicalParams.get("sort") || applied.sort || "recommended"
+              }
               onChange={(event) => updateFilters({ sort: event.target.value })}
             >
               <option value="recommended">Recommended</option>
@@ -422,55 +502,56 @@ export default function StorefrontShopPage() {
           </p>
         ) : null}
 
-        <div className="storefront-shop-layout">
-          <aside className="storefront-shop-sidebar" aria-label="Shop filters">
-            <FilterPanel
-              key={`${applied.minPrice}-${applied.maxPrice}`}
-              data={data}
-              prefix="desktop"
-              onFilter={updateFilters}
+        <section className="storefront-shop-results">
+          <p
+            className="storefront-shop-count"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+          >
+            {loading
+              ? "Loading products…"
+              : `${data.pagination.total} ${
+                  data.pagination.total === 1 ? "product" : "products"
+                }`}
+          </p>
+          {loading ? (
+            <div className="storefront-state storefront-state-loading">
+              <span aria-hidden="true" />
+              <p>Curating products for you…</p>
+            </div>
+          ) : null}
+          {error ? (
+            <div className="storefront-state" role="alert">
+              <p>We couldn’t load the products. {error}</p>
+              <button
+                type="button"
+                onClick={() => setRetryCount((count) => count + 1)}
+              >
+                Try again
+              </button>
+            </div>
+          ) : null}
+          {!loading && !error && data.products.length ? (
+            <div className="storefront-shop-grid">
+              {data.products.map((product) => (
+                <StorefrontProductCard key={product.slug} product={product} />
+              ))}
+            </div>
+          ) : null}
+          {!loading && !error && !data.products.length ? (
+            <div className="storefront-state">
+              <h2>No products found</h2>
+              <p>Try removing a filter or searching for something else.</p>
+            </div>
+          ) : null}
+          {!loading && !error ? (
+            <Pagination
+              pagination={data.pagination}
+              searchParams={canonicalParams}
             />
-          </aside>
-          <section className="storefront-shop-results" aria-live="polite">
-            <p className="storefront-shop-count">
-              {loading
-                ? "Loading products…"
-                : `${data.pagination.total} ${
-                    data.pagination.total === 1 ? "product" : "products"
-                  }`}
-            </p>
-            {error ? (
-              <div className="storefront-state" role="alert">
-                <p>We couldn’t load the products. {error}</p>
-                <button
-                  type="button"
-                  onClick={() => setRetryCount((count) => count + 1)}
-                >
-                  Try again
-                </button>
-              </div>
-            ) : null}
-            {!loading && !error && data.products.length ? (
-              <div className="storefront-shop-grid">
-                {data.products.map((product) => (
-                  <StorefrontProductCard key={product.slug} product={product} />
-                ))}
-              </div>
-            ) : null}
-            {!loading && !error && !data.products.length ? (
-              <div className="storefront-state">
-                <h2>No products found</h2>
-                <p>Try removing a filter or searching for something else.</p>
-              </div>
-            ) : null}
-            {!loading && !error ? (
-              <Pagination
-                pagination={data.pagination}
-                searchParams={searchParams}
-              />
-            ) : null}
-          </section>
-        </div>
+          ) : null}
+        </section>
       </main>
       <StorefrontFooter storeDetails={data.storeDetails} />
       {filtersOpen ? (

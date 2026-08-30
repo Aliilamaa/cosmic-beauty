@@ -170,6 +170,15 @@ describe("public product page", () => {
       .setup()
       .click(screen.getByRole("button", { name: "View image 2 of 2" }));
     expect(screen.getByRole("img", { name: "Serum large" })).toBeVisible();
+    fireEvent.keyDown(
+      screen.getByLabelText(/Image 2 of 2. Use arrow keys to browse/),
+      { key: "ArrowLeft" }
+    );
+    expect(screen.getByRole("img", { name: "Serum front" })).toBeVisible();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Next product image" }));
+    expect(screen.getByRole("img", { name: "Serum large" })).toBeVisible();
   });
 
   it("falls back to Primary Image for a resolved Variation without an image", async () => {

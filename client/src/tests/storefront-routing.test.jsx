@@ -1,0 +1,51 @@
+import { render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import App from "../App.jsx";
+import * as storefrontApi from "../services/storefrontApi.js";
+
+vi.mock("../services/storefrontApi.js", () => ({
+  getLanding: vi.fn(),
+  validateCart: vi.fn(),
+  getProducts: vi.fn(),
+  storefrontImageUrl: vi.fn(),
+}));
+
+const shell = {
+  categories: [{ name: "Makeup", slug: "makeup", parentSlug: null }],
+  brands: [{ name: "Moon", slug: "moon" }],
+  storeDetails: { supportEmail: "help@example.test" },
+};
+
+describe("public storefront route boundaries", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.clearAllMocks();
+    storefrontApi.getLanding.mockResolvedValue(shell);
+  });
+
+  it.each([
+    ["/about", "About Cosmic Beauty", "Our story is coming soon."],
+    ["/track-order", "Track Order", "Order tracking is coming soon."],
+    [
+      "/missing-public-page",
+      "Page not found",
+      "The page you requested does not exist.",
+    ],
+  ])(
+    "renders the intentional public contract for %s",
+    async (path, title, message) => {
+      render(
+        <MemoryRouter initialEntries={[path]}>
+          <App />
+        </MemoryRouter>
+      );
+      expect(await screen.findByRole("heading", { name: title })).toBeVisible();
+      expect(screen.getByText(message)).toBeVisible();
+      expect(
+        screen.getByRole("link", { name: "Continue Shopping" })
+      ).toHaveAttribute("href", "/shop");
+      expect(await screen.findByText("help@example.test")).toBeVisible();
+    }
+  );
+});

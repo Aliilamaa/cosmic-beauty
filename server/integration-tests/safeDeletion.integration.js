@@ -169,7 +169,7 @@ test(
     try {
       await verifyTarget();
       targetVerified = true;
-      assert.equal(total, 12);
+      assert.equal(total, 13);
       await pool.query("TRUNCATE catalog_products CASCADE");
       await pool.query("TRUNCATE inventory_history CASCADE");
       await migrate("down", total);

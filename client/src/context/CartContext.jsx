@@ -4,8 +4,10 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
+import * as storefrontApi from "../services/storefrontApi.js";
 
 const EMPTY_CART = {
   items: [],
@@ -15,6 +17,9 @@ const EMPTY_CART = {
   removeItem: () => {},
   identity: (item) => `${item.slug}:`,
   announcement: "",
+  validation: { data: null, error: null, loading: false },
+  retryValidation: () => {},
+  reconcileValidatedCart: () => {},
 };
 const CartContext = createContext(EMPTY_CART);
 const STORAGE_KEY = "cosmicBeauty.guestCart.v1";
@@ -33,7 +38,9 @@ function canonical(item) {
     item.quantity > 99
   )
     return null;
-  const selections = Array.isArray(item.selections) ? item.selections : [];
+  if (item.selections !== undefined && !Array.isArray(item.selections))
+    return null;
+  const selections = item.selections ?? [];
   if (
     selections.length > 5 ||
     selections.some(
@@ -93,16 +100,82 @@ function restore() {
   }
 }
 
+function persist(items) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+  } catch {
+    /* memory fallback */
+  }
+}
+
+function reconcile(items, validation) {
+  return items.map((item, index) => {
+    const row = validation?.items?.find((value) => value.index === index);
+    return row?.status === "valid" &&
+      Number.isInteger(row.effectiveQuantity) &&
+      row.effectiveQuantity >= 1 &&
+      row.effectiveQuantity <= 99
+      ? { ...item, quantity: row.effectiveQuantity }
+      : item;
+  });
+}
+
 export function CartProvider({ children }) {
   const [items, setItems] = useState(restore);
   const [announcement, setAnnouncement] = useState("");
+  const [retryCount, setRetryCount] = useState(0);
+  const skipValidationRef = useRef(false);
+  const [validation, setValidation] = useState({
+    data: null,
+    error: null,
+    loading: items.length > 0,
+  });
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
-    } catch {
-      /* memory fallback */
+    if (skipValidationRef.current) {
+      skipValidationRef.current = false;
+      return undefined;
     }
-  }, [items]);
+    let active = true;
+    if (!items.length) {
+      persist([]);
+      const emptyTimer = window.setTimeout(() => {
+        if (active) setValidation({ data: null, error: null, loading: false });
+      }, 0);
+      return () => {
+        active = false;
+        window.clearTimeout(emptyTimer);
+      };
+    }
+    const loadingTimer = window.setTimeout(() => {
+      if (active) setValidation({ data: null, error: null, loading: true });
+    }, 0);
+    const timer = window.setTimeout(() => {
+      storefrontApi.validateCart(items).then(
+        (data) => {
+          if (!active) return;
+          const next = reconcile(items, data);
+          persist(next);
+          setValidation({ data, error: null, loading: false });
+          if (data.items?.some((item) => item.quantityAdjusted))
+            setAnnouncement("Quantity adjusted to the available maximum.");
+          if (
+            next.some((item, index) => item.quantity !== items[index].quantity)
+          ) {
+            skipValidationRef.current = true;
+            setItems(next);
+          }
+        },
+        (error) => {
+          if (active) setValidation({ data: null, error, loading: false });
+        }
+      );
+    }, 120);
+    return () => {
+      active = false;
+      window.clearTimeout(loadingTimer);
+      window.clearTimeout(timer);
+    };
+  }, [items, retryCount]);
   useEffect(() => {
     const sync = (event) => {
       if (event.key === STORAGE_KEY) setItems(restore());
@@ -153,6 +226,24 @@ export function CartProvider({ children }) {
       setItems((current) => current.filter((item) => identity(item) !== key)),
     []
   );
+  const reconcileValidatedCart = useCallback((data) => {
+    setValidation({ data, error: null, loading: false });
+    if (data.items?.some((item) => item.quantityAdjusted))
+      setAnnouncement("Quantity adjusted to the available maximum.");
+    setItems((current) => {
+      const next = reconcile(current, data);
+      persist(next);
+      const changed = next.some(
+        (item, index) => item.quantity !== current[index].quantity
+      );
+      if (changed) skipValidationRef.current = true;
+      return changed ? next : current;
+    });
+  }, []);
+  const retryValidation = useCallback(
+    () => setRetryCount((count) => count + 1),
+    []
+  );
   const value = useMemo(
     () => ({
       items,
@@ -162,8 +253,20 @@ export function CartProvider({ children }) {
       removeItem,
       identity,
       announcement,
+      validation,
+      retryValidation,
+      reconcileValidatedCart,
     }),
-    [items, addItem, updateQuantity, removeItem, announcement]
+    [
+      items,
+      addItem,
+      updateQuantity,
+      removeItem,
+      announcement,
+      validation,
+      retryValidation,
+      reconcileValidatedCart,
+    ]
   );
   return (
     <CartContext.Provider value={value}>

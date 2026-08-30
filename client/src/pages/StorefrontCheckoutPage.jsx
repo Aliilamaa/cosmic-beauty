@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import StorefrontFooter from "../components/StorefrontFooter.jsx";
 import StorefrontHeader from "../components/StorefrontHeader.jsx";
 import { useCart } from "../context/CartContext.jsx";
 import * as storefrontApi from "../services/storefrontApi.js";
@@ -17,7 +18,13 @@ const money = (value) =>
   Number.isSafeInteger(value) ? `USD ${centsToDollars(value)}` : "—";
 
 export default function StorefrontCheckoutPage() {
-  const { items, updateQuantity, removeItem, identity } = useCart();
+  const {
+    items,
+    updateQuantity,
+    removeItem,
+    identity,
+    reconcileValidatedCart,
+  } = useCart();
   const [customer, setCustomer] = useState(blank);
   const [deliveryArea, setDeliveryArea] = useState(null);
   const [paymentMethod, setPaymentMethod] = useState(null);
@@ -27,28 +34,41 @@ export default function StorefrontCheckoutPage() {
     loading: false,
   });
   const [notice, setNotice] = useState("");
+  const [retryCount, setRetryCount] = useState(0);
+  const [emptyShell, setEmptyShell] = useState(null);
   const formRef = useRef(null);
   const payload = useMemo(
     () => ({ items, customer, deliveryArea, paymentMethod }),
     [items, customer, deliveryArea, paymentMethod]
   );
   useEffect(() => {
-    if (!items.length) return undefined;
+    if (!items.length) {
+      let active = true;
+      storefrontApi.getLanding().then(
+        (data) => active && setEmptyShell(data),
+        () => active && setEmptyShell(null)
+      );
+      return () => {
+        active = false;
+      };
+    }
     let active = true;
     const timer = setTimeout(() => {
-      setState((current) => ({ ...current, loading: true, error: null }));
+      setState({ data: null, loading: true, error: null });
       storefrontApi.validateCheckout(payload).then(
-        (data) => active && setState({ data, error: null, loading: false }),
-        (error) =>
-          active &&
-          setState((current) => ({ ...current, error, loading: false }))
+        (data) => {
+          if (!active) return;
+          reconcileValidatedCart(data);
+          setState({ data, error: null, loading: false });
+        },
+        (error) => active && setState({ data: null, error, loading: false })
       );
     }, 250);
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [items, payload]);
+  }, [items, payload, reconcileValidatedCart, retryCount]);
   const data = state.data;
   const navigation = data?.navigation ?? { categories: [], brands: [] };
   const setField = (field) => (event) =>
@@ -56,9 +76,10 @@ export default function StorefrontCheckoutPage() {
   async function placeOrder(event) {
     event.preventDefault();
     setNotice("");
-    setState((value) => ({ ...value, loading: true, error: null }));
+    setState({ data: null, loading: true, error: null });
     try {
       const fresh = await storefrontApi.validateCheckout(payload);
+      reconcileValidatedCart(fresh);
       setState({ data: fresh, error: null, loading: false });
       if (fresh.readyToPlace) setNotice("Order placement is coming soon.");
       else
@@ -66,17 +87,23 @@ export default function StorefrontCheckoutPage() {
           formRef.current?.querySelector('[aria-invalid="true"]')?.focus()
         );
     } catch (error) {
-      setState((value) => ({ ...value, error, loading: false }));
+      setState({ data: null, error, loading: false });
     }
   }
   if (!items.length)
     return (
       <div className="storefront-page">
-        <StorefrontHeader categories={[]} brands={[]} />
+        <StorefrontHeader
+          categories={emptyShell?.categories ?? []}
+          brands={emptyShell?.brands ?? []}
+          instagramUrl={emptyShell?.storeDetails?.instagramUrl}
+        />
         <main className="storefront-empty-cart">
-          <h1>Your cart is empty</h1>
-          <Link to="/shop">Return to Shop</Link>
+          <span className="storefront-state-mark" aria-hidden="true" />
+          <h1>Your cart is empty.</h1>
+          <Link to="/shop">Continue Shopping</Link>
         </main>
+        <StorefrontFooter storeDetails={emptyShell?.storeDetails} />
       </div>
     );
   return (
@@ -98,14 +125,21 @@ export default function StorefrontCheckoutPage() {
               <label>
                 Full Name <span>*</span>
                 <input
+                  name="name"
+                  autoComplete="name"
                   value={customer.fullName}
                   maxLength="120"
                   onChange={setField("fullName")}
                   aria-invalid={Boolean(data?.fieldErrors.fullName)}
+                  aria-describedby={
+                    data?.fieldErrors.fullName
+                      ? "checkout-name-error"
+                      : undefined
+                  }
                 />
               </label>
               {data?.fieldErrors.fullName ? (
-                <p className="storefront-field-error">
+                <p id="checkout-name-error" className="storefront-field-error">
                   {data.fieldErrors.fullName}
                 </p>
               ) : null}
@@ -114,16 +148,23 @@ export default function StorefrontCheckoutPage() {
                 <div className="storefront-phone-input">
                   <span>+961</span>
                   <input
+                    name="tel"
+                    autoComplete="tel-national"
                     value={customer.phone}
                     inputMode="tel"
                     maxLength="12"
                     onChange={setField("phone")}
                     aria-invalid={Boolean(data?.fieldErrors.phone)}
+                    aria-describedby={
+                      data?.fieldErrors.phone
+                        ? "checkout-phone-error"
+                        : undefined
+                    }
                   />
                 </div>
               </label>
               {data?.fieldErrors.phone ? (
-                <p className="storefront-field-error">
+                <p id="checkout-phone-error" className="storefront-field-error">
                   {data.fieldErrors.phone}
                 </p>
               ) : null}
@@ -131,48 +172,69 @@ export default function StorefrontCheckoutPage() {
                 Email <span>*</span>
                 <input
                   type="email"
+                  name="email"
+                  autoComplete="email"
                   value={customer.email}
                   maxLength="254"
                   onChange={setField("email")}
                   aria-invalid={Boolean(data?.fieldErrors.email)}
+                  aria-describedby={
+                    data?.fieldErrors.email ? "checkout-email-error" : undefined
+                  }
                 />
               </label>
               {data?.fieldErrors.email ? (
-                <p className="storefront-field-error">
+                <p id="checkout-email-error" className="storefront-field-error">
                   {data.fieldErrors.email}
                 </p>
               ) : null}
               <label>
                 Delivery Address <span>*</span>
                 <textarea
+                  name="street-address"
+                  autoComplete="street-address"
                   value={customer.address}
                   maxLength="500"
                   onChange={setField("address")}
                   aria-invalid={Boolean(data?.fieldErrors.address)}
+                  aria-describedby={
+                    data?.fieldErrors.address
+                      ? "checkout-address-error"
+                      : undefined
+                  }
                 />
               </label>
               {data?.fieldErrors.address ? (
-                <p className="storefront-field-error">
+                <p
+                  id="checkout-address-error"
+                  className="storefront-field-error"
+                >
                   {data.fieldErrors.address}
                 </p>
               ) : null}
               <label>
                 Area/Region <span>*</span>
                 <input
+                  name="address-level1"
+                  autoComplete="address-level1"
                   value={customer.area}
                   maxLength="120"
                   onChange={setField("area")}
                   aria-invalid={Boolean(data?.fieldErrors.area)}
+                  aria-describedby={
+                    data?.fieldErrors.area ? "checkout-area-error" : undefined
+                  }
                 />
               </label>
               {data?.fieldErrors.area ? (
-                <p className="storefront-field-error">
+                <p id="checkout-area-error" className="storefront-field-error">
                   {data.fieldErrors.area}
                 </p>
               ) : null}
               <label>
                 Delivery Notes{" "}
                 <textarea
+                  name="delivery-notes"
                   value={customer.notes}
                   maxLength="500"
                   onChange={setField("notes")}
@@ -196,6 +258,11 @@ export default function StorefrontCheckoutPage() {
                     checked={deliveryArea === option.id}
                     onChange={() => setDeliveryArea(option.id)}
                     aria-invalid={Boolean(data?.fieldErrors.deliveryArea)}
+                    aria-describedby={
+                      data?.fieldErrors.deliveryArea
+                        ? "checkout-delivery-error"
+                        : undefined
+                    }
                   />
                   <span>
                     <strong>{option.label}</strong>
@@ -206,7 +273,10 @@ export default function StorefrontCheckoutPage() {
                 </label>
               ))}
               {data?.fieldErrors.deliveryArea ? (
-                <p className="storefront-field-error">
+                <p
+                  id="checkout-delivery-error"
+                  className="storefront-field-error"
+                >
                   {data.fieldErrors.deliveryArea}
                 </p>
               ) : null}
@@ -247,15 +317,21 @@ export default function StorefrontCheckoutPage() {
                       <div className="storefront-quantity-control">
                         <button
                           type="button"
+                          aria-label={`Decrease ${row?.product?.name || "item"} quantity`}
                           disabled={item.quantity <= 1}
                           onClick={() => updateQuantity(key, item.quantity - 1)}
                         >
                           −
                         </button>
-                        <span>{item.quantity}</span>
+                        <span aria-label={`Quantity ${item.quantity}`}>
+                          {item.quantity}
+                        </span>
                         <button
                           type="button"
-                          disabled={item.quantity >= 99}
+                          aria-label={`Increase ${row?.product?.name || "item"} quantity`}
+                          disabled={
+                            item.quantity >= 99 || row?.canIncrement === false
+                          }
                           onClick={() => updateQuantity(key, item.quantity + 1)}
                         >
                           +
@@ -309,6 +385,11 @@ export default function StorefrontCheckoutPage() {
                   checked={paymentMethod === "cash_on_delivery"}
                   onChange={() => setPaymentMethod("cash_on_delivery")}
                   aria-invalid={Boolean(data?.fieldErrors.paymentMethod)}
+                  aria-describedby={
+                    data?.fieldErrors.paymentMethod
+                      ? "checkout-payment-error"
+                      : undefined
+                  }
                 />
                 <span>
                   <strong>Cash on Delivery</strong>
@@ -322,6 +403,11 @@ export default function StorefrontCheckoutPage() {
                   checked={paymentMethod === "whish"}
                   onChange={() => setPaymentMethod("whish")}
                   aria-invalid={Boolean(data?.fieldErrors.paymentMethod)}
+                  aria-describedby={
+                    data?.fieldErrors.paymentMethod
+                      ? "checkout-payment-error"
+                      : undefined
+                  }
                 />
                 <span>
                   <strong>Whish Money</strong>
@@ -329,15 +415,24 @@ export default function StorefrontCheckoutPage() {
                 </span>
               </label>
               {data?.fieldErrors.paymentMethod ? (
-                <p className="storefront-field-error">
+                <p
+                  id="checkout-payment-error"
+                  className="storefront-field-error"
+                >
                   {data.fieldErrors.paymentMethod}
                 </p>
               ) : null}
             </fieldset>
             {state.error ? (
-              <p role="alert" className="storefront-field-error">
-                {state.error.message}
-              </p>
+              <div role="alert" className="storefront-form-alert">
+                <p>{state.error.message}</p>
+                <button
+                  type="button"
+                  onClick={() => setRetryCount((count) => count + 1)}
+                >
+                  Try again
+                </button>
+              </div>
             ) : null}
             <button
               className="storefront-primary-action"
@@ -353,6 +448,7 @@ export default function StorefrontCheckoutPage() {
           </aside>
         </form>
       </main>
+      <StorefrontFooter storeDetails={data?.storeDetails} />
     </div>
   );
 }

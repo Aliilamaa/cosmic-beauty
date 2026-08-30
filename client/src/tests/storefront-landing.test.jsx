@@ -309,6 +309,9 @@ describe("public landing page", () => {
     expect(
       screen.queryByRole("link", { name: "DM us on Instagram →" })
     ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: "Cosmic Beauty on Instagram" })
+    ).not.toBeInTheDocument();
   });
 
   it("renders loading, error/retry, and empty states", async () => {

@@ -24,6 +24,7 @@ import StorefrontShopPage from "./pages/StorefrontShopPage.jsx";
 import StorefrontProductPage from "./pages/StorefrontProductPage.jsx";
 import StorefrontCartPage from "./pages/StorefrontCartPage.jsx";
 import StorefrontCheckoutPage from "./pages/StorefrontCheckoutPage.jsx";
+import StorefrontMessagePage from "./pages/StorefrontMessagePage.jsx";
 import { CartProvider } from "./context/CartContext.jsx";
 
 function AdminAuthBoundary() {
@@ -43,6 +44,24 @@ function App() {
         <Route path="/products/:slug" element={<StorefrontProductPage />} />
         <Route path="/cart" element={<StorefrontCartPage />} />
         <Route path="/checkout" element={<StorefrontCheckoutPage />} />
+        <Route
+          path="/about"
+          element={
+            <StorefrontMessagePage
+              title="About Cosmic Beauty"
+              message="Our story is coming soon."
+            />
+          }
+        />
+        <Route
+          path="/track-order"
+          element={
+            <StorefrontMessagePage
+              title="Track Order"
+              message="Order tracking is coming soon."
+            />
+          }
+        />
         <Route path="/admin" element={<AdminAuthBoundary />}>
           <Route path="login" element={<AdminLoginPage />} />
           <Route path="forgot-password" element={<ForgotPasswordPage />} />
@@ -87,7 +106,15 @@ function App() {
           </Route>
           <Route path="*" element={<AdminNotFoundPage />} />
         </Route>
-        <Route path="*" element={<AdminNotFoundPage />} />
+        <Route
+          path="*"
+          element={
+            <StorefrontMessagePage
+              title="Page not found"
+              message="The page you requested does not exist."
+            />
+          }
+        />
       </Routes>
     </CartProvider>
   );

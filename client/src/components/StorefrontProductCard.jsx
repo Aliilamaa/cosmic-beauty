@@ -44,7 +44,9 @@ export default function StorefrontProductCard({ product, eager = false }) {
           {product.brand?.name || "Cosmic Beauty"}
         </p>
         <h3>
-          <Link to={productPath}>{product.name}</Link>
+          <Link to={productPath} title={product.name}>
+            {product.name}
+          </Link>
         </h3>
         <div className="storefront-product-price">
           {product.onSale ? (

@@ -1,4 +1,11 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Link } from "react-router-dom";
 import { useCart } from "../context/CartContext.jsx";
 import * as storefrontApi from "../services/storefrontApi.js";
@@ -8,12 +15,45 @@ const money = (value) =>
   Number.isSafeInteger(value) ? `USD ${centsToDollars(value)}` : "—";
 
 export default function CartDrawer({ open, onClose, triggerRef }) {
-  const { items, itemCount, updateQuantity, removeItem, addItem, identity } =
-    useCart();
+  const {
+    items,
+    itemCount,
+    updateQuantity,
+    removeItem,
+    addItem,
+    identity,
+    validation,
+    retryValidation,
+  } = useCart();
   const drawerRef = useRef(null);
-  const [cart, setCart] = useState(null);
+  const closingRef = useRef(false);
   const [recommendations, setRecommendations] = useState([]);
-  const [error, setError] = useState("");
+
+  const requestClose = useCallback(() => {
+    if (closingRef.current) return;
+    const drawer = drawerRef.current;
+    const reduced = window.matchMedia?.(
+      "(prefers-reduced-motion: reduce)"
+    )?.matches;
+    if (!drawer?.animate || reduced) {
+      onClose();
+      return;
+    }
+    closingRef.current = true;
+    drawer
+      .animate(
+        [
+          { transform: "translateX(0)", opacity: 1 },
+          { transform: "translateX(100%)", opacity: 0.8 },
+        ],
+        { duration: 180, easing: "ease-in", fill: "forwards" }
+      )
+      .finished.catch(() => {})
+      .finally(() => {
+        closingRef.current = false;
+        onClose();
+      });
+  }, [onClose]);
 
   useLayoutEffect(() => {
     if (!open) return undefined;
@@ -26,7 +66,7 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
     const keydown = (event) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        onClose();
+        requestClose();
         return;
       }
     };
@@ -37,49 +77,38 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
       document.removeEventListener("keydown", keydown);
       trigger?.focus();
     };
-  }, [onClose, open, triggerRef]);
+  }, [open, requestClose, triggerRef]);
 
   function trapFocus(event) {
     if (event.key !== "Tab") return;
-    const first = drawerRef.current?.querySelector("[data-cart-first]");
-    const last = drawerRef.current?.querySelector("[data-cart-last]");
+    const controls = Array.from(
+      drawerRef.current?.querySelectorAll(
+        'a[href], button:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])'
+      ) ?? []
+    ).filter((control) => !control.hidden);
+    const explicitFirst = drawerRef.current?.querySelector("[data-cart-first]");
+    const explicitLast = drawerRef.current?.querySelector("[data-cart-last]");
+    const first = explicitFirst || controls[0];
+    const last = controls.at(-1);
     if (!first || !last) return;
-    if (!drawerRef.current?.contains(document.activeElement)) {
+    const active =
+      event.target instanceof HTMLElement
+        ? event.target
+        : document.activeElement;
+    if (!drawerRef.current?.contains(active)) {
       event.preventDefault();
       (event.shiftKey ? last : first).focus();
-    } else if (event.shiftKey && document.activeElement === first) {
+    } else if (!event.shiftKey && explicitLast && active === explicitLast) {
+      event.preventDefault();
+      (explicitFirst || first).focus();
+    } else if (event.shiftKey && active === first) {
       event.preventDefault();
       last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
+    } else if (!event.shiftKey && active === last) {
       event.preventDefault();
       first.focus();
     }
   }
-
-  useEffect(() => {
-    if (!open) return undefined;
-    let active = true;
-    const timer = setTimeout(() => {
-      if (!items.length) {
-        setCart(null);
-        setError("");
-        return;
-      }
-      storefrontApi.validateCart(items).then(
-        (result) => {
-          if (active) {
-            setCart(result);
-            setError("");
-          }
-        },
-        (requestError) => active && setError(requestError.message)
-      );
-    }, 150);
-    return () => {
-      active = false;
-      clearTimeout(timer);
-    };
-  }, [items, open]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -93,6 +122,7 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
     };
   }, [open]);
 
+  const cart = validation.data;
   const rows = cart?.items ?? [];
   const suggestions = useMemo(() => {
     const cartSlugs = new Set(items.map(({ slug }) => slug));
@@ -108,7 +138,7 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
         className="storefront-cart-drawer-backdrop"
         aria-label="Close cart"
         tabIndex={-1}
-        onClick={onClose}
+        onClick={requestClose}
       />
       <aside
         ref={drawerRef}
@@ -126,7 +156,7 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
           <button
             type="button"
             aria-label="Close cart"
-            onClick={onClose}
+            onClick={requestClose}
             autoFocus
             data-cart-first
           >
@@ -137,7 +167,7 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
           {!items.length ? (
             <div className="storefront-cart-drawer-empty">
               <p>Your cart is empty.</p>
-              <Link to="/shop" onClick={onClose}>
+              <Link to="/shop" onClick={requestClose}>
                 Add more items
               </Link>
             </div>
@@ -206,7 +236,9 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
                         <button
                           type="button"
                           aria-label={`Increase ${row?.product?.name || "item"} quantity`}
-                          disabled={item.quantity >= 99}
+                          disabled={
+                            item.quantity >= 99 || row?.canIncrement === false
+                          }
                           onClick={() => updateQuantity(key, item.quantity + 1)}
                         >
                           +
@@ -226,10 +258,13 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
               })}
             </section>
           )}
-          {error ? (
-            <p className="storefront-field-error" role="alert">
-              {error}
-            </p>
+          {validation.error ? (
+            <div className="storefront-form-alert" role="alert">
+              <p>{validation.error.message}</p>
+              <button type="button" onClick={retryValidation}>
+                Try again
+              </button>
+            </div>
           ) : null}
           {suggestions.length ? (
             <section
@@ -239,7 +274,7 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
               <h3 id="cart-recommendations-title">People also bought</h3>
               {suggestions.map((product) => (
                 <article key={product.slug}>
-                  <Link to={`/products/${product.slug}`} onClick={onClose}>
+                  <Link to={`/products/${product.slug}`} onClick={requestClose}>
                     {product.primaryImage ? (
                       <img
                         src={storefrontApi.storefrontImageUrl(
@@ -255,7 +290,10 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
                     )}
                   </Link>
                   <div>
-                    <Link to={`/products/${product.slug}`} onClick={onClose}>
+                    <Link
+                      to={`/products/${product.slug}`}
+                      onClick={requestClose}
+                    >
                       {product.name}
                     </Link>
                     <span>
@@ -269,7 +307,7 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
                     <Link
                       className="storefront-cart-recommendation-add"
                       to={`/products/${product.slug}`}
-                      onClick={onClose}
+                      onClick={requestClose}
                       aria-label={`Choose options for ${product.name}`}
                     >
                       +
@@ -297,7 +335,7 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
             <Link
               className="storefront-cart-add-more"
               to="/shop"
-              onClick={onClose}
+              onClick={requestClose}
             >
               Add more items
             </Link>
@@ -309,11 +347,11 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
               <span>Subtotal</span>
               <strong>{money(cart?.subtotalCents ?? 0)}</strong>
             </div>
-            {cart?.allPurchasable ? (
+            {cart?.allPurchasable && !validation.loading ? (
               <Link
                 className="storefront-primary-action"
                 to="/checkout"
-                onClick={onClose}
+                onClick={requestClose}
                 aria-label="Checkout"
                 data-cart-last
               >

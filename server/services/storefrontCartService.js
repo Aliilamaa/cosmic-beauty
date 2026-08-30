@@ -1,6 +1,10 @@
 import { AppError } from "../utils/appError.js";
-import { slugify } from "../utils/catalogValidation.js";
 import { PUBLIC_AVAILABLE_QUANTITY_SQL } from "../utils/storefrontAvailabilitySql.js";
+import {
+  publicBrandSlugs,
+  publicCategoryViews,
+  publicStoreDetails,
+} from "../utils/storefrontProjections.js";
 
 const MAX_LINES = 50;
 const MAX_QUANTITY = 99;
@@ -116,42 +120,6 @@ function image(row) {
     : null;
 }
 
-function brandSlugs(rows) {
-  const bases = rows.map((row) => slugify(row.name));
-  const counts = new Map();
-  for (const base of bases) counts.set(base, (counts.get(base) ?? 0) + 1);
-  return new Map(
-    rows.map((row, index) => [
-      row.id,
-      counts.get(bases[index]) === 1
-        ? bases[index]
-        : `${bases[index]}-${String(row.id).slice(0, 8)}`,
-    ])
-  );
-}
-
-function categoryViews(rows) {
-  const byId = new Map(rows.map((row) => [row.id, row]));
-  const views = new Map();
-  function view(row) {
-    if (views.has(row.id)) return views.get(row.id);
-    const parent = row.parent_id ? byId.get(row.parent_id) : null;
-    const parentView = parent ? view(parent) : null;
-    const result = {
-      id: row.id,
-      name: row.name,
-      slug: parentView
-        ? `${parentView.slug}-${slugify(row.name)}`
-        : slugify(row.name),
-      parentSlug: parentView?.slug ?? null,
-      displayOrder: row.display_order,
-    };
-    views.set(row.id, result);
-    return result;
-  }
-  return rows.map(view);
-}
-
 function unavailable(
   index,
   item,
@@ -171,6 +139,9 @@ function unavailable(
     salePriceCents: null,
     unitPriceCents: null,
     lineTotalCents: null,
+    effectiveQuantity: null,
+    quantityAdjusted: false,
+    canIncrement: false,
   };
 }
 
@@ -184,7 +155,7 @@ async function validateCartOnClient(client, items) {
   const brandsResult = await client.query(
     "SELECT id,name FROM catalog_brands WHERE is_active ORDER BY normalized_name"
   );
-  const resolvedBrandSlugs = brandSlugs(brandsResult.rows);
+  const resolvedBrandSlugs = publicBrandSlugs(brandsResult.rows);
   const rows = [];
   for (const [index, item] of items.entries()) {
     const productResult = await client.query(
@@ -301,18 +272,19 @@ async function validateCartOnClient(client, items) {
       );
       continue;
     }
-    if (availableQuantity < item.quantity) {
+    if (availableQuantity <= 0) {
       rows.push(
         unavailable(
           index,
           item,
-          "Requested quantity is no longer available.",
+          "Sold Out.",
           "CART_QUANTITY_UNAVAILABLE",
           presentation
         )
       );
       continue;
     }
+    const effectiveQuantity = Math.min(item.quantity, availableQuantity);
     const unitPrice = salePrice ?? regularPrice;
     if (
       !Number.isSafeInteger(regularPrice) ||
@@ -331,7 +303,12 @@ async function validateCartOnClient(client, items) {
       regularPriceCents: regularPrice,
       salePriceCents: salePrice,
       unitPriceCents: unitPrice,
-      lineTotalCents: checkedTotal(unitPrice, item.quantity),
+      lineTotalCents: checkedTotal(unitPrice, effectiveQuantity),
+      effectiveQuantity,
+      quantityAdjusted: effectiveQuantity !== item.quantity,
+      canIncrement:
+        effectiveQuantity < availableQuantity &&
+        effectiveQuantity < MAX_QUANTITY,
     });
   }
   const subtotalCents = rows.reduce(
@@ -405,10 +382,10 @@ export function createStorefrontCartService({ pool }) {
     const store = await client.query(
       "SELECT support_email,business_phone,instagram_url,beirut_delivery_fee_cents,outside_beirut_delivery_fee_cents FROM store_details WHERE id=1"
     );
-    const slugs = brandSlugs(brands.rows);
+    const slugs = publicBrandSlugs(brands.rows);
     return {
       navigation: {
-        categories: categoryViews(categories.rows).map(
+        categories: publicCategoryViews(categories.rows).map(
           ({ id: _id, ...item }) => item
         ),
         brands: brands.rows.map((brand) => ({
@@ -416,13 +393,7 @@ export function createStorefrontCartService({ pool }) {
           slug: slugs.get(brand.id),
         })),
       },
-      storeDetails: store.rows[0]
-        ? {
-            supportEmail: store.rows[0].support_email,
-            businessPhone: store.rows[0].business_phone,
-            instagramUrl: store.rows[0].instagram_url,
-          }
-        : null,
+      storeDetails: publicStoreDetails(store.rows[0]),
       fees: store.rows[0] ?? null,
     };
   }

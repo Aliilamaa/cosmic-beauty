@@ -1,7 +1,17 @@
-import { slugify } from "../utils/catalogValidation.js";
 import { AppError } from "../utils/appError.js";
 import { MAX_PRICE_CENTS } from "../utils/pricing.js";
 import { PUBLIC_AVAILABLE_QUANTITY_SQL } from "../utils/storefrontAvailabilitySql.js";
+import {
+  publicBrandSlugs,
+  publicCategoryViews,
+  publicStoreDetails,
+} from "../utils/storefrontProjections.js";
+import {
+  PUBLIC_MAXIMUM_PRICE_SQL,
+  PUBLIC_MINIMUM_PRICE_SQL,
+  PUBLIC_PRICING_JOIN_SQL,
+  storefrontSqlForProductAlias,
+} from "../utils/storefrontPricingSql.js";
 import { createRecommendationService } from "./recommendationService.js";
 
 const FEATURED_LIMIT = 5;
@@ -16,24 +26,6 @@ const SHOP_SORTS = new Set([
   "name",
   "best-selling",
 ]);
-
-const PRICING_JOIN_SQL = `
-  LEFT JOIN LATERAL (
-    SELECT min(variant.regular_price_cents) minimum_regular_price_cents,
-           max(variant.regular_price_cents) maximum_regular_price_cents,
-           min(COALESCE(variant.sale_price_cents,variant.regular_price_cents)) minimum_price_cents,
-           max(COALESCE(variant.sale_price_cents,variant.regular_price_cents)) maximum_price_cents,
-           COALESCE(bool_or(variant.sale_price_cents IS NOT NULL),false) has_sale
-    FROM product_variants variant
-    WHERE variant.product_id=product.id AND variant.is_active
-  ) pricing ON true
-`;
-const MINIMUM_PRICE_SQL = `CASE WHEN product.sellable_mode='configurable'
-  THEN pricing.minimum_price_cents
-  ELSE COALESCE(product.simple_sale_price_cents,product.base_price_cents) END`;
-const MAXIMUM_PRICE_SQL = `CASE WHEN product.sellable_mode='configurable'
-  THEN pricing.maximum_price_cents
-  ELSE COALESCE(product.simple_sale_price_cents,product.base_price_cents) END`;
 
 function imageView(row, prefix = "primary_image") {
   const id = row[`${prefix}_id`];
@@ -55,55 +47,6 @@ function shuffle(values, random) {
   return result;
 }
 
-function brandSlugs(rows) {
-  const bases = rows.map((row) => slugify(row.name));
-  const counts = new Map();
-  for (const base of bases) counts.set(base, (counts.get(base) ?? 0) + 1);
-  return new Map(
-    rows.map((row, index) => [
-      row.id,
-      counts.get(bases[index]) === 1
-        ? bases[index]
-        : `${bases[index]}-${String(row.id).slice(0, 8)}`,
-    ])
-  );
-}
-
-function categoryViews(rows) {
-  const byId = new Map(rows.map((row) => [row.id, row]));
-  const resolved = new Map();
-  function resolve(row, visiting = new Set()) {
-    if (resolved.has(row.id)) return resolved.get(row.id);
-    if (visiting.has(row.id)) return null;
-    visiting.add(row.id);
-    const parent = row.parent_id ? byId.get(row.parent_id) : null;
-    const parentView = parent ? resolve(parent, visiting) : null;
-    const view = {
-      id: row.id,
-      name: row.name,
-      slug: parentView
-        ? `${parentView.slug}-${slugify(row.name)}`
-        : slugify(row.name),
-      parentSlug: parentView?.slug ?? null,
-      displayOrder: row.display_order,
-    };
-    visiting.delete(row.id);
-    resolved.set(row.id, view);
-    return view;
-  }
-  return rows.map((row) => resolve(row)).filter(Boolean);
-}
-
-function publicStoreDetails(row) {
-  return row
-    ? {
-        supportEmail: row.support_email,
-        businessPhone: row.business_phone,
-        instagramUrl: row.instagram_url,
-      }
-    : null;
-}
-
 function galleryImageView(row) {
   return {
     id: row.id,
@@ -114,10 +57,6 @@ function galleryImageView(row) {
 
 function publicNotFound() {
   throw new AppError(404, "Product not found", "STOREFRONT_PRODUCT_NOT_FOUND");
-}
-
-function forProductAlias(sql, alias) {
-  return sql.replace(/\bproduct\./g, `${alias}.`);
 }
 
 function invalidShopQuery(message) {
@@ -153,6 +92,23 @@ function usdToCents(value, name) {
 }
 
 function parseShopFilters(input = {}) {
+  const allowedKeys = new Set([
+    "q",
+    "category",
+    "brand",
+    "minPrice",
+    "maxPrice",
+    "sort",
+    "page",
+    "limit",
+  ]);
+  if (
+    !input ||
+    typeof input !== "object" ||
+    Array.isArray(input) ||
+    Object.keys(input).some((key) => !allowedKeys.has(key))
+  )
+    invalidShopQuery("Unsupported storefront filter.");
   const q = (singleQueryValue(input.q, "search") ?? "").trim();
   if (q.length > 100)
     invalidShopQuery("Search must be 100 characters or fewer.");
@@ -190,7 +146,7 @@ function parseShopFilters(input = {}) {
   };
 }
 
-function productView(row, resolvedBrandSlugs) {
+export function productView(row, resolvedBrandSlugs) {
   const configurable = row.sellable_mode === "configurable";
   const minimumRegularPriceCents = configurable
     ? row.minimum_regular_price_cents
@@ -254,15 +210,7 @@ export function createStorefrontService({ pool, random = Math.random }) {
             ORDER BY product_image.display_order,product_image.created_at
             LIMIT 1
           ) image ON true
-          LEFT JOIN LATERAL (
-            SELECT min(variant.regular_price_cents) minimum_regular_price_cents,
-                   max(variant.regular_price_cents) maximum_regular_price_cents,
-                   min(COALESCE(variant.sale_price_cents,variant.regular_price_cents)) minimum_price_cents,
-                   max(COALESCE(variant.sale_price_cents,variant.regular_price_cents)) maximum_price_cents,
-                   COALESCE(bool_or(variant.sale_price_cents IS NOT NULL),false) has_sale
-            FROM product_variants variant
-            WHERE variant.product_id=product.id AND variant.is_active
-          ) pricing ON true
+          ${PUBLIC_PRICING_JOIN_SQL}
           WHERE product.status='active'
             AND (${PUBLIC_AVAILABLE_QUANTITY_SQL}) > 0
           ORDER BY product.first_published_at DESC,product.slug
@@ -290,7 +238,7 @@ export function createStorefrontService({ pool, random = Math.random }) {
     const representedBrands = brandResult.rows.filter((row) =>
       representedBrandIds.has(row.id)
     );
-    const resolvedBrandSlugs = brandSlugs(representedBrands);
+    const resolvedBrandSlugs = publicBrandSlugs(representedBrands);
     const products = eligibleResult.rows.map((row) => ({
       ...productView(row, resolvedBrandSlugs),
       categoryId: row.category_id,
@@ -312,7 +260,7 @@ export function createStorefrontService({ pool, random = Math.random }) {
 
     const categoryRows = categoryResult.rows;
     const categoryById = new Map(categoryRows.map((row) => [row.id, row]));
-    const categories = categoryViews(categoryRows).map((category) => {
+    const categories = publicCategoryViews(categoryRows).map((category) => {
       const representative = products.find((product) => {
         let current = categoryById.get(product.categoryId);
         while (current) {
@@ -357,15 +305,18 @@ export function createStorefrontService({ pool, random = Math.random }) {
 
   async function getProducts(input) {
     const filters = parseShopFilters(input);
-    const [categoryResult, brandResult, storeResult, priceRangeResult] =
-      await Promise.all([
-        pool.query(`
+    const client = await pool.connect();
+    try {
+      await client.query(
+        "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
+      );
+      const categoryResult = await client.query(`
           SELECT id,name,parent_id,display_order
           FROM catalog_categories
           WHERE is_active
           ORDER BY parent_id NULLS FIRST,display_order,normalized_name
-        `),
-        pool.query(`
+        `);
+      const brandResult = await client.query(`
           SELECT brand.id,brand.name
           FROM catalog_brands brand
           WHERE brand.is_active AND EXISTS (
@@ -374,50 +325,51 @@ export function createStorefrontService({ pool, random = Math.random }) {
               AND (${PUBLIC_AVAILABLE_QUANTITY_SQL}) > 0
           )
           ORDER BY brand.normalized_name
-        `),
-        pool.query(
-          "SELECT support_email,business_phone,instagram_url FROM store_details WHERE id=1"
-        ),
-        pool.query(`
-          SELECT min(${MINIMUM_PRICE_SQL}) minimum_price_cents,
-                 max(${MAXIMUM_PRICE_SQL}) maximum_price_cents
+        `);
+      const storeResult = await client.query(
+        "SELECT support_email,business_phone,instagram_url FROM store_details WHERE id=1"
+      );
+      const priceRangeResult = await client.query(`
+          SELECT min(${PUBLIC_MINIMUM_PRICE_SQL}) minimum_price_cents,
+                 max(${PUBLIC_MAXIMUM_PRICE_SQL}) maximum_price_cents
           FROM catalog_products product
-          ${PRICING_JOIN_SQL}
+          ${PUBLIC_PRICING_JOIN_SQL}
           WHERE product.status='active'
             AND (${PUBLIC_AVAILABLE_QUANTITY_SQL}) > 0
-        `),
-      ]);
+        `);
 
-    const internalCategories = categoryViews(categoryResult.rows);
-    const categoryBySlug = new Map(
-      internalCategories.map((category) => [category.slug, category])
-    );
-    const resolvedBrandSlugs = brandSlugs(brandResult.rows);
-    const internalBrands = brandResult.rows.map((brand) => ({
-      id: brand.id,
-      name: brand.name,
-      slug: resolvedBrandSlugs.get(brand.id),
-    }));
-    const brandBySlug = new Map(
-      internalBrands.map((brand) => [brand.slug, brand])
-    );
-    const selectedCategory = filters.category
-      ? categoryBySlug.get(filters.category)
-      : null;
-    const selectedBrand = filters.brand ? brandBySlug.get(filters.brand) : null;
+      const internalCategories = publicCategoryViews(categoryResult.rows);
+      const categoryBySlug = new Map(
+        internalCategories.map((category) => [category.slug, category])
+      );
+      const resolvedBrandSlugs = publicBrandSlugs(brandResult.rows);
+      const internalBrands = brandResult.rows.map((brand) => ({
+        id: brand.id,
+        name: brand.name,
+        slug: resolvedBrandSlugs.get(brand.id),
+      }));
+      const brandBySlug = new Map(
+        internalBrands.map((brand) => [brand.slug, brand])
+      );
+      const selectedCategory = filters.category
+        ? categoryBySlug.get(filters.category)
+        : null;
+      const selectedBrand = filters.brand
+        ? brandBySlug.get(filters.brand)
+        : null;
 
-    const values = [];
-    const parameter = (value) => {
-      values.push(value);
-      return `$${values.length}`;
-    };
-    const conditions = [
-      "product.status='active'",
-      `(${PUBLIC_AVAILABLE_QUANTITY_SQL}) > 0`,
-    ];
-    if (filters.q) {
-      const search = parameter(filters.q);
-      conditions.push(`(
+      const values = [];
+      const parameter = (value) => {
+        values.push(value);
+        return `$${values.length}`;
+      };
+      const conditions = [
+        "product.status='active'",
+        `(${PUBLIC_AVAILABLE_QUANTITY_SQL}) > 0`,
+      ];
+      if (filters.q) {
+        const search = parameter(filters.q);
+        conditions.push(`(
         position(lower(${search}) in lower(product.name)) > 0 OR
         position(lower(${search}) in lower(COALESCE(product.description,''))) > 0 OR
         position(lower(${search}) in lower(COALESCE(brand.name,''))) > 0 OR
@@ -435,12 +387,12 @@ export function createStorefrontService({ pool, random = Math.random }) {
           WHERE position(lower(${search}) in lower(name)) > 0
         )
       )`);
-    }
-    if (filters.category) {
-      if (!selectedCategory) conditions.push("false");
-      else {
-        const categoryId = parameter(selectedCategory.id);
-        conditions.push(`product.category_id IN (
+      }
+      if (filters.category) {
+        if (!selectedCategory) conditions.push("false");
+        else {
+          const categoryId = parameter(selectedCategory.id);
+          conditions.push(`product.category_id IN (
           WITH RECURSIVE descendants AS (
             SELECT id FROM catalog_categories WHERE id=${categoryId} AND is_active
             UNION ALL
@@ -450,43 +402,43 @@ export function createStorefrontService({ pool, random = Math.random }) {
           )
           SELECT id FROM descendants
         )`);
+        }
       }
-    }
-    if (filters.brand) {
-      if (!selectedBrand) conditions.push("false");
-      else conditions.push(`product.brand_id=${parameter(selectedBrand.id)}`);
-    }
-    if (filters.minPriceCents !== null)
-      conditions.push(
-        `${MAXIMUM_PRICE_SQL} >= ${parameter(filters.minPriceCents)}`
-      );
-    if (filters.maxPriceCents !== null)
-      conditions.push(
-        `${MINIMUM_PRICE_SQL} <= ${parameter(filters.maxPriceCents)}`
-      );
+      if (filters.brand) {
+        if (!selectedBrand) conditions.push("false");
+        else conditions.push(`product.brand_id=${parameter(selectedBrand.id)}`);
+      }
+      if (filters.minPriceCents !== null)
+        conditions.push(
+          `${PUBLIC_MAXIMUM_PRICE_SQL} >= ${parameter(filters.minPriceCents)}`
+        );
+      if (filters.maxPriceCents !== null)
+        conditions.push(
+          `${PUBLIC_MINIMUM_PRICE_SQL} <= ${parameter(filters.maxPriceCents)}`
+        );
 
-    const whereSql = conditions.join(" AND ");
-    const orderSql = {
-      recommended: "product.first_published_at DESC,product.slug",
-      newest: "product.first_published_at DESC,product.slug",
-      "best-selling": "product.first_published_at DESC,product.slug",
-      "price-asc": `${MINIMUM_PRICE_SQL} ASC,product.slug`,
-      "price-desc": `${MINIMUM_PRICE_SQL} DESC,product.slug`,
-      name: "product.normalized_name,product.slug",
-    }[filters.sort];
-    const countSql = `
+      const whereSql = conditions.join(" AND ");
+      const orderSql = {
+        recommended: "product.first_published_at DESC,product.slug",
+        newest: "product.first_published_at DESC,product.slug",
+        "best-selling": "product.first_published_at DESC,product.slug",
+        "price-asc": `${PUBLIC_MINIMUM_PRICE_SQL} ASC,product.slug`,
+        "price-desc": `${PUBLIC_MINIMUM_PRICE_SQL} DESC,product.slug`,
+        name: "product.normalized_name,product.slug",
+      }[filters.sort];
+      const countSql = `
       SELECT count(*)::integer total
       FROM catalog_products product
       LEFT JOIN catalog_brands brand ON brand.id=product.brand_id
-      ${PRICING_JOIN_SQL}
+      ${PUBLIC_PRICING_JOIN_SQL}
       WHERE ${whereSql}
     `;
-    const pageValues = [
-      ...values,
-      filters.limit,
-      (filters.page - 1) * filters.limit,
-    ];
-    const pageSql = `
+      const pageValues = [
+        ...values,
+        filters.limit,
+        (filters.page - 1) * filters.limit,
+      ];
+      const pageSql = `
       SELECT product.slug,product.name,product.brand_id,brand.name brand_name,
              product.sellable_mode,product.set_type,product.base_price_cents,
              product.simple_sale_price_cents,
@@ -506,59 +458,65 @@ export function createStorefrontService({ pool, random = Math.random }) {
         ORDER BY product_image.display_order,product_image.created_at
         LIMIT 1
       ) image ON true
-      ${PRICING_JOIN_SQL}
+      ${PUBLIC_PRICING_JOIN_SQL}
       WHERE ${whereSql}
       ORDER BY ${orderSql}
       LIMIT $${values.length + 1} OFFSET $${values.length + 2}
     `;
-    const [countResult, productResult] = await Promise.all([
-      pool.query(countSql, values),
-      pool.query(pageSql, pageValues),
-    ]);
-    const total = countResult.rows[0]?.total ?? 0;
-    return {
-      products: productResult.rows.map((row) =>
-        productView(row, resolvedBrandSlugs)
-      ),
-      pagination: {
-        total,
-        page: filters.page,
-        limit: filters.limit,
-        totalPages: total ? Math.ceil(total / filters.limit) : 0,
-      },
-      filters: {
-        categories: internalCategories.map(
-          ({ id: _id, ...category }) => category
+      const countResult = await client.query(countSql, values);
+      const productResult = await client.query(pageSql, pageValues);
+      const total = countResult.rows[0]?.total ?? 0;
+      const result = {
+        products: productResult.rows.map((row) =>
+          productView(row, resolvedBrandSlugs)
         ),
-        brands: internalBrands.map(({ id: _id, ...brand }) => brand),
-        priceRange: {
-          minimumPriceCents:
-            priceRangeResult.rows[0]?.minimum_price_cents ?? null,
-          maximumPriceCents:
-            priceRangeResult.rows[0]?.maximum_price_cents ?? null,
+        pagination: {
+          total,
+          page: filters.page,
+          limit: filters.limit,
+          totalPages: total ? Math.ceil(total / filters.limit) : 0,
         },
-      },
-      appliedFilters: {
-        q: filters.q,
-        category: filters.category
-          ? {
-              slug: filters.category,
-              name: selectedCategory?.name ?? null,
-            }
-          : null,
-        brand: filters.brand
-          ? { slug: filters.brand, name: selectedBrand?.name ?? null }
-          : null,
-        minPrice: filters.minPriceRaw,
-        maxPrice: filters.maxPriceRaw,
-        sort: filters.sort,
-      },
-      notice:
-        filters.sort === "best-selling"
-          ? "Best Sellers ranking is coming soon. Showing recommended products."
-          : null,
-      storeDetails: publicStoreDetails(storeResult.rows[0]),
-    };
+        filters: {
+          categories: internalCategories.map(
+            ({ id: _id, ...category }) => category
+          ),
+          brands: internalBrands.map(({ id: _id, ...brand }) => brand),
+          priceRange: {
+            minimumPriceCents:
+              priceRangeResult.rows[0]?.minimum_price_cents ?? null,
+            maximumPriceCents:
+              priceRangeResult.rows[0]?.maximum_price_cents ?? null,
+          },
+        },
+        appliedFilters: {
+          q: filters.q,
+          category: filters.category
+            ? {
+                slug: filters.category,
+                name: selectedCategory?.name ?? null,
+              }
+            : null,
+          brand: filters.brand
+            ? { slug: filters.brand, name: selectedBrand?.name ?? null }
+            : null,
+          minPrice: filters.minPriceRaw,
+          maxPrice: filters.maxPriceRaw,
+          sort: filters.sort,
+        },
+        notice:
+          filters.sort === "best-selling"
+            ? "Best Sellers ranking is coming soon. Showing recommended products."
+            : null,
+        storeDetails: publicStoreDetails(storeResult.rows[0]),
+      };
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async function getProduct(slug) {
@@ -582,7 +540,7 @@ export function createStorefrontService({ pool, random = Math.random }) {
                 (${PUBLIC_AVAILABLE_QUANTITY_SQL})::integer available_quantity
            FROM catalog_products product
            LEFT JOIN catalog_brands brand ON brand.id=product.brand_id
-           ${PRICING_JOIN_SQL}
+           ${PUBLIC_PRICING_JOIN_SQL}
           WHERE product.slug=$1 AND product.status='active'
             AND (${PUBLIC_AVAILABLE_QUANTITY_SQL}) > 0`,
         [slug.trim()]
@@ -683,9 +641,9 @@ export function createStorefrontService({ pool, random = Math.random }) {
                  AND product_image.archived_at IS NULL AND product_image.purged_at IS NULL
                ORDER BY product_image.display_order,product_image.created_at LIMIT 1
             ) image ON true
-            ${forProductAlias(PRICING_JOIN_SQL, "related")}
+            ${storefrontSqlForProductAlias(PUBLIC_PRICING_JOIN_SQL, "related")}
            WHERE relation.product_id=$1 AND related.id<>$1
-             AND related.status='active' AND (${forProductAlias(PUBLIC_AVAILABLE_QUANTITY_SQL, "related")})>0
+             AND related.status='active' AND (${storefrontSqlForProductAlias(PUBLIC_AVAILABLE_QUANTITY_SQL, "related")})>0
            ORDER BY relation.display_order`,
           [row.id]
         ),
@@ -693,7 +651,7 @@ export function createStorefrontService({ pool, random = Math.random }) {
           FROM store_details WHERE id=1`),
       ]);
 
-      const categoryList = categoryViews(categoriesResult.rows);
+      const categoryList = publicCategoryViews(categoriesResult.rows);
       const categoryById = new Map(
         categoryList.map((category) => [category.id, category])
       );
@@ -711,7 +669,7 @@ export function createStorefrontService({ pool, random = Math.random }) {
           ? categoryRowsById.get(category.parent_id)
           : null;
       }
-      const resolvedBrandSlugs = brandSlugs(brandsResult.rows);
+      const resolvedBrandSlugs = publicBrandSlugs(brandsResult.rows);
       const baseView = productView(row, resolvedBrandSlugs);
       const optionTypes = [];
       for (const option of optionsResult.rows) {
@@ -762,9 +720,9 @@ export function createStorefrontService({ pool, random = Math.random }) {
                FROM product_images product_image WHERE product_image.product_id=candidate.id
                AND product_image.archived_at IS NULL AND product_image.purged_at IS NULL
                ORDER BY product_image.display_order,product_image.created_at LIMIT 1) image ON true
-             ${forProductAlias(PRICING_JOIN_SQL, "candidate")}
+             ${storefrontSqlForProductAlias(PUBLIC_PRICING_JOIN_SQL, "candidate")}
             WHERE candidate.id=ANY($1::uuid[]) AND candidate.status='active'
-              AND (${forProductAlias(PUBLIC_AVAILABLE_QUANTITY_SQL, "candidate")})>0`,
+              AND (${storefrontSqlForProductAlias(PUBLIC_AVAILABLE_QUANTITY_SQL, "candidate")})>0`,
           [ranked.map(({ id }) => id)]
         );
         const rank = new Map(ranked.map(({ id }, index) => [id, index]));

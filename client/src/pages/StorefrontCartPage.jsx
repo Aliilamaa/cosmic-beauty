@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import StorefrontFooter from "../components/StorefrontFooter.jsx";
 import StorefrontHeader from "../components/StorefrontHeader.jsx";
@@ -9,37 +9,39 @@ import { centsToDollars } from "../utils/money.js";
 const money = (value) => `USD ${centsToDollars(value)}`;
 
 export default function StorefrontCartPage() {
-  const { items, updateQuantity, removeItem, identity } = useCart();
-  const [state, setState] = useState({
-    data: null,
-    error: null,
-    loading: false,
-  });
+  const {
+    items,
+    updateQuantity,
+    removeItem,
+    identity,
+    validation,
+    retryValidation,
+  } = useCart();
+  const [emptyShell, setEmptyShell] = useState(null);
   useEffect(() => {
-    if (!items.length) return undefined;
+    if (items.length) return undefined;
     let active = true;
-    const timer = setTimeout(() => {
-      setState((current) => ({ ...current, loading: true, error: null }));
-      storefrontApi.validateCart(items).then(
-        (data) => active && setState({ data, error: null, loading: false }),
-        (error) =>
-          active &&
-          setState((current) => ({ ...current, error, loading: false }))
-      );
-    }, 200);
+    storefrontApi.getLanding().then(
+      (data) => active && setEmptyShell(data),
+      () => active && setEmptyShell(null)
+    );
     return () => {
       active = false;
-      clearTimeout(timer);
     };
   }, [items]);
-  const navigation = state.data?.navigation ?? { categories: [], brands: [] };
-  const rows = useMemo(() => state.data?.items ?? [], [state.data]);
+  const data = validation.data;
+  const navigation = data?.navigation ?? {
+    categories: emptyShell?.categories ?? [],
+    brands: emptyShell?.brands ?? [],
+  };
+  const rows = data?.items ?? [];
+  const storeDetails = data?.storeDetails ?? emptyShell?.storeDetails;
   return (
     <div className="storefront-page">
       <StorefrontHeader
         categories={navigation.categories}
         brands={navigation.brands}
-        instagramUrl={state.data?.storeDetails?.instagramUrl}
+        instagramUrl={storeDetails?.instagramUrl}
       />
       <main className="storefront-cart-page">
         <div className="storefront-cart-heading">
@@ -52,6 +54,7 @@ export default function StorefrontCartPage() {
         </div>
         {!items.length ? (
           <section className="storefront-empty-cart">
+            <span className="storefront-state-mark" aria-hidden="true" />
             <h2>Your cart is empty</h2>
             <p>Discover something you’ll love.</p>
             <Link className="storefront-primary-action" to="/shop">
@@ -60,12 +63,18 @@ export default function StorefrontCartPage() {
           </section>
         ) : (
           <>
-            {state.error ? (
-              <p role="alert" className="storefront-form-alert">
-                {state.error.message}
-              </p>
+            {validation.error ? (
+              <div role="alert" className="storefront-form-alert">
+                <p>{validation.error.message}</p>
+                <button type="button" onClick={retryValidation}>
+                  Try again
+                </button>
+              </div>
             ) : null}
-            <div className="storefront-cart-layout" aria-busy={state.loading}>
+            <div
+              className="storefront-cart-layout"
+              aria-busy={validation.loading}
+            >
               <section
                 className="storefront-cart-lines"
                 aria-label="Cart items"
@@ -153,7 +162,9 @@ export default function StorefrontCartPage() {
                           <button
                             type="button"
                             aria-label={`Increase ${row?.product?.name || "item"} quantity`}
-                            disabled={item.quantity >= 99}
+                            disabled={
+                              item.quantity >= 99 || row?.canIncrement === false
+                            }
                             onClick={() =>
                               updateQuantity(key, item.quantity + 1)
                             }
@@ -178,10 +189,10 @@ export default function StorefrontCartPage() {
                 <h2>Order Summary</h2>
                 <div>
                   <span>Subtotal</span>
-                  <strong>{money(state.data?.subtotalCents ?? 0)}</strong>
+                  <strong>{money(data?.subtotalCents ?? 0)}</strong>
                 </div>
                 <p>Delivery is calculated at checkout.</p>
-                {state.data?.allPurchasable ? (
+                {data?.allPurchasable && !validation.loading ? (
                   <Link className="storefront-primary-action" to="/checkout">
                     PROCEED TO CHECKOUT
                   </Link>
@@ -199,7 +210,7 @@ export default function StorefrontCartPage() {
           </>
         )}
       </main>
-      <StorefrontFooter storeDetails={state.data?.storeDetails} />
+      <StorefrontFooter storeDetails={storeDetails} />
     </div>
   );
 }

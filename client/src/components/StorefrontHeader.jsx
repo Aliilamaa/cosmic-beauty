@@ -50,6 +50,33 @@ export default function StorefrontHeader({ categories, brands, instagramUrl }) {
   const menuButtonRef = useRef(null);
   const drawerRef = useRef(null);
   const cartButtonRef = useRef(null);
+  const closingRef = useRef(false);
+
+  const close = useCallback(() => {
+    if (closingRef.current) return;
+    const drawer = drawerRef.current;
+    const reduced = window.matchMedia?.(
+      "(prefers-reduced-motion: reduce)"
+    )?.matches;
+    if (!drawer?.animate || reduced) {
+      setOpen(false);
+      return;
+    }
+    closingRef.current = true;
+    drawer
+      .animate(
+        [
+          { transform: "translateX(0)", opacity: 1 },
+          { transform: "translateX(-100%)", opacity: 0.75 },
+        ],
+        { duration: 180, easing: "ease-in", fill: "forwards" }
+      )
+      .finished.catch(() => {})
+      .finally(() => {
+        closingRef.current = false;
+        setOpen(false);
+      });
+  }, []);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -65,7 +92,7 @@ export default function StorefrontHeader({ categories, brands, instagramUrl }) {
     const handleKeyDown = (event) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        setOpen(false);
+        close();
         return;
       }
       if (event.key !== "Tab") return;
@@ -87,9 +114,7 @@ export default function StorefrontHeader({ categories, brands, instagramUrl }) {
       document.removeEventListener("keydown", handleKeyDown);
       menuButton?.focus();
     };
-  }, [open]);
-
-  const close = () => setOpen(false);
+  }, [close, open]);
   const closeCart = useCallback(() => setCartOpen(false), []);
   const topCategories = TOP_LEVEL.map((name) =>
     categories.find(
@@ -133,7 +158,7 @@ export default function StorefrontHeader({ categories, brands, instagramUrl }) {
           </Link>
           {instagramUrl ? (
             <a
-              className="storefront-icon-button"
+              className="storefront-icon-button storefront-instagram-link"
               href={instagramUrl}
               target="_blank"
               rel="noreferrer"
@@ -141,14 +166,7 @@ export default function StorefrontHeader({ categories, brands, instagramUrl }) {
             >
               <Icon name="instagram" />
             </a>
-          ) : (
-            <span
-              className="storefront-icon-button storefront-icon-disabled"
-              aria-label="Instagram unavailable"
-            >
-              <Icon name="instagram" />
-            </span>
-          )}
+          ) : null}
           <button
             ref={cartButtonRef}
             type="button"

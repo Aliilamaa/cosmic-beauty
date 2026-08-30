@@ -146,9 +146,13 @@ export default function StorefrontProductPage() {
   if (loading)
     return (
       <div className="storefront-page">
-        <main className="storefront-state">
-          <p>Loading product…</p>
+        <StorefrontHeader categories={[]} brands={[]} />
+        <main className="storefront-state storefront-state-page" role="status">
+          <span className="storefront-state-mark" aria-hidden="true" />
+          <h1>Loading product…</h1>
+          <p>Preparing the product details.</p>
         </main>
+        <StorefrontFooter />
       </div>
     );
   if (state.error) {
@@ -157,9 +161,10 @@ export default function StorefrontProductPage() {
       <div className="storefront-page">
         <StorefrontHeader categories={[]} brands={[]} />
         <main
-          className="storefront-state"
+          className="storefront-state storefront-state-page"
           role={notFound ? undefined : "alert"}
         >
+          <span className="storefront-state-mark" aria-hidden="true" />
           <h1>
             {notFound ? "Product unavailable" : "We couldn’t load this product"}
           </h1>
@@ -179,6 +184,7 @@ export default function StorefrontProductPage() {
             </button>
           )}
         </main>
+        <StorefrontFooter />
       </div>
     );
   }

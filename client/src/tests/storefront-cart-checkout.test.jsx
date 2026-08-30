@@ -1,8 +1,14 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { CartProvider } from "../context/CartContext.jsx";
+import { CartProvider, useCart } from "../context/CartContext.jsx";
 import StorefrontCartPage from "../pages/StorefrontCartPage.jsx";
 import StorefrontCheckoutPage from "../pages/StorefrontCheckoutPage.jsx";
 import * as storefrontApi from "../services/storefrontApi.js";
@@ -11,6 +17,7 @@ vi.mock("../services/storefrontApi.js", () => ({
   validateCart: vi.fn(),
   validateCheckout: vi.fn(),
   getProducts: vi.fn(),
+  getLanding: vi.fn(),
   storefrontImageUrl: (id, rendition, version) =>
     `/images/${id}/${rendition}?v=${version}`,
 }));
@@ -26,6 +33,9 @@ const row = {
   salePriceCents: 2500,
   unitPriceCents: 2500,
   lineTotalCents: 2500,
+  effectiveQuantity: 1,
+  quantityAdjusted: false,
+  canIncrement: true,
 };
 const shell = {
   navigation: { categories: [], brands: [] },
@@ -40,11 +50,41 @@ function renderPage(page) {
   );
 }
 
+function CartProbe() {
+  const { items, itemCount } = useCart();
+  return (
+    <>
+      <output aria-label="Cart references">{JSON.stringify(items)}</output>
+      <output aria-label="Cart count">{itemCount}</output>
+    </>
+  );
+}
+
 describe("guest cart and checkout", () => {
   beforeEach(() => {
     localStorage.clear();
     vi.clearAllMocks();
     localStorage.setItem("cosmicBeauty.guestCart.v1", JSON.stringify([item]));
+    storefrontApi.getLanding.mockResolvedValue({
+      categories: [{ name: "Makeup", slug: "makeup", parentSlug: null }],
+      brands: [{ name: "Moon", slug: "moon" }],
+      storeDetails: { supportEmail: "help@example.test" },
+    });
+    storefrontApi.validateCart.mockImplementation(async (items) => ({
+      ...shell,
+      items: items.map((reference, index) => ({
+        ...row,
+        index,
+        reference,
+        effectiveQuantity: reference.quantity,
+        lineTotalCents: 2500 * reference.quantity,
+      })),
+      subtotalCents: items.reduce(
+        (total, reference) => total + 2500 * reference.quantity,
+        0
+      ),
+      allPurchasable: true,
+    }));
     storefrontApi.getProducts.mockResolvedValue({
       products: [
         {
@@ -67,6 +107,8 @@ describe("guest cart and checkout", () => {
         {
           ...row,
           reference: items[0],
+          effectiveQuantity: items[0].quantity,
+          canIncrement: items[0].quantity < 99,
           lineTotalCents: 2500 * items[0].quantity,
         },
       ],
@@ -87,9 +129,12 @@ describe("guest cart and checkout", () => {
         expect.objectContaining({ quantity: 2 }),
       ])
     );
-    expect(
-      JSON.parse(localStorage.getItem("cosmicBeauty.guestCart.v1"))[0].quantity
-    ).toBe(2);
+    await waitFor(() =>
+      expect(
+        JSON.parse(localStorage.getItem("cosmicBeauty.guestCart.v1"))[0]
+          .quantity
+      ).toBe(2)
+    );
   });
 
   it("uses dynamic Beirut delivery, explicit payment selection, and performs no placement write", async () => {
@@ -124,14 +169,21 @@ describe("guest cart and checkout", () => {
       await screen.findByRole("heading", { name: "Customer" })
     ).toBeInTheDocument();
     expect(screen.queryByText(/promo code/i)).not.toBeInTheDocument();
-    await user.type(screen.getByLabelText(/Full Name/), "Luna Moon");
-    await user.type(screen.getByLabelText(/WhatsApp Number/), "70123456");
-    await user.type(screen.getByLabelText(/Email/), "luna@example.test");
-    await user.type(
-      screen.getByLabelText(/Delivery Address/),
-      "Main Street 10"
-    );
-    await user.type(screen.getByLabelText(/Area\/Region/), "Beirut");
+    fireEvent.change(screen.getByLabelText(/Full Name/), {
+      target: { value: "Luna Moon" },
+    });
+    fireEvent.change(screen.getByLabelText(/WhatsApp Number/), {
+      target: { value: "70123456" },
+    });
+    fireEvent.change(screen.getByLabelText(/Email/), {
+      target: { value: "luna@example.test" },
+    });
+    fireEvent.change(screen.getByLabelText(/Delivery Address/), {
+      target: { value: "Main Street 10" },
+    });
+    fireEvent.change(screen.getByLabelText(/Area\/Region/), {
+      target: { value: "Beirut" },
+    });
     await user.click(screen.getByRole("radio", { name: /Inside Beirut/ }));
     await user.click(screen.getByRole("radio", { name: /Cash on Delivery/ }));
     await waitFor(() =>
@@ -141,6 +193,44 @@ describe("guest cart and checkout", () => {
     expect(
       await screen.findByText("Order placement is coming soon.")
     ).toBeInTheDocument();
+  });
+
+  it("reconciles Checkout quantities before displaying authoritative totals", async () => {
+    localStorage.setItem(
+      "cosmicBeauty.guestCart.v1",
+      JSON.stringify([{ ...item, quantity: 5 }])
+    );
+    storefrontApi.validateCheckout.mockResolvedValue({
+      ...shell,
+      items: [
+        {
+          ...row,
+          reference: { ...item, quantity: 5 },
+          effectiveQuantity: 2,
+          quantityAdjusted: true,
+          canIncrement: false,
+          lineTotalCents: 5000,
+        },
+      ],
+      subtotalCents: 5000,
+      allPurchasable: true,
+      deliveryOptions: [
+        { id: "beirut", label: "Inside Beirut", feeCents: 500 },
+      ],
+      deliveryFeeCents: null,
+      totalCents: null,
+      fieldErrors: {},
+      readyToPlace: false,
+    });
+    renderPage(<StorefrontCheckoutPage />);
+    expect((await screen.findAllByText("USD 50.00")).length).toBeGreaterThan(0);
+    await waitFor(() =>
+      expect(
+        JSON.parse(localStorage.getItem("cosmicBeauty.guestCart.v1"))[0]
+          .quantity
+      ).toBe(2)
+    );
+    expect(screen.getByRole("button", { name: "Place Order" })).toBeDisabled();
   });
 
   it("opens the accessible cart drawer, adds a recommendation, and restores focus", async () => {
@@ -185,5 +275,382 @@ describe("guest cart and checkout", () => {
     expect(
       screen.queryByRole("dialog", { name: "Your cart" })
     ).not.toBeInTheDocument();
+  });
+
+  it("retries Cart validation from the drawer without dropping items", async () => {
+    storefrontApi.validateCart.mockRejectedValueOnce(
+      new Error("Connection lost.")
+    );
+    const user = userEvent.setup();
+    renderPage(<StorefrontCartPage />);
+    const trigger = screen.getByRole("button", { name: "Cart, 1 items" });
+    await user.click(trigger);
+    const dialog = await screen.findByRole("dialog", { name: "Your cart" });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "Connection lost."
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Try again" }));
+    expect(await within(dialog).findByText("Moon Serum")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Cart, 1 items" })).toBeVisible();
+  });
+
+  it("clamps persisted and typed overages and stops increment without exposing stock", async () => {
+    localStorage.setItem(
+      "cosmicBeauty.guestCart.v1",
+      JSON.stringify([{ ...item, quantity: 8 }])
+    );
+    storefrontApi.validateCart.mockImplementation(async (items) => ({
+      ...shell,
+      items: [
+        {
+          ...row,
+          reference: items[0],
+          effectiveQuantity: Math.min(items[0].quantity, 2),
+          quantityAdjusted: items[0].quantity > 2,
+          canIncrement: items[0].quantity < 2,
+          lineTotalCents: 2500 * Math.min(items[0].quantity, 2),
+        },
+      ],
+      subtotalCents: 2500 * Math.min(items[0].quantity, 2),
+      allPurchasable: true,
+    }));
+    const user = userEvent.setup();
+    renderPage(<StorefrontCartPage />);
+    const quantity = await screen.findByRole("textbox", {
+      name: "Quantity for Moon Serum",
+    });
+    await waitFor(() => expect(quantity).toHaveValue("2"));
+    expect(
+      JSON.parse(localStorage.getItem("cosmicBeauty.guestCart.v1"))[0].quantity
+    ).toBe(2);
+    expect(screen.getByRole("button", { name: "Cart, 2 items" })).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Increase Moon Serum quantity" })
+    ).toBeDisabled();
+    expect(screen.queryByText(/requested quantity/i)).not.toBeInTheDocument();
+    expect(
+      screen.getByText("Quantity adjusted to the available maximum.")
+    ).toHaveClass("storefront-sr-only");
+    expect(
+      screen.queryByText(/available units|in stock/i)
+    ).not.toBeInTheDocument();
+
+    fireEvent.change(quantity, { target: { value: "9" } });
+    await waitFor(() => expect(quantity).toHaveValue("2"));
+    await user.click(
+      screen.getByRole("button", { name: "Decrease Moon Serum quantity" })
+    );
+    await waitFor(() => expect(quantity).toHaveValue("1"));
+  });
+
+  it("keeps Sold Out rows and blocks Checkout", async () => {
+    storefrontApi.validateCart.mockResolvedValue({
+      ...shell,
+      items: [
+        {
+          ...row,
+          status: "unavailable",
+          code: "CART_QUANTITY_UNAVAILABLE",
+          message: "Sold Out.",
+          effectiveQuantity: null,
+          canIncrement: false,
+          unitPriceCents: null,
+          lineTotalCents: null,
+        },
+      ],
+      subtotalCents: 0,
+      allPurchasable: false,
+    });
+    renderPage(<StorefrontCartPage />);
+    expect(await screen.findByText("Sold Out.")).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "PROCEED TO CHECKOUT" })
+    ).toBeDisabled();
+    expect(
+      screen.queryByRole("link", { name: "PROCEED TO CHECKOUT" })
+    ).toBeNull();
+  });
+
+  it("clears stale Checkout readiness on Cart failure and retries in place", async () => {
+    const valid = {
+      ...shell,
+      items: [row],
+      subtotalCents: 2500,
+      allPurchasable: true,
+    };
+    storefrontApi.validateCart
+      .mockResolvedValueOnce(valid)
+      .mockRejectedValueOnce(new Error("Connection lost."))
+      .mockResolvedValue(valid);
+    const user = userEvent.setup();
+    renderPage(<StorefrontCartPage />);
+    await screen.findByRole("link", { name: "PROCEED TO CHECKOUT" });
+    await user.click(
+      screen.getByRole("button", { name: "Increase Moon Serum quantity" })
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Connection lost."
+    );
+    expect(
+      screen.queryByRole("link", { name: "PROCEED TO CHECKOUT" })
+    ).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("link", { name: "PROCEED TO CHECKOUT" })
+      ).toBeVisible()
+    );
+  });
+
+  it("clears Checkout readiness on failure and retries without losing fields", async () => {
+    const checkoutResult = (payload) => ({
+      ...shell,
+      items: [row],
+      subtotalCents: 2500,
+      allPurchasable: true,
+      deliveryOptions: [
+        { id: "beirut", label: "Inside Beirut", feeCents: 500 },
+      ],
+      deliveryFeeCents: payload.deliveryArea ? 500 : null,
+      totalCents: payload.deliveryArea ? 3000 : null,
+      fieldErrors: {},
+      readyToPlace: Boolean(payload.deliveryArea && payload.paymentMethod),
+    });
+    storefrontApi.validateCheckout.mockImplementation(async (payload) =>
+      checkoutResult(payload)
+    );
+    const user = userEvent.setup();
+    renderPage(<StorefrontCheckoutPage />);
+    await screen.findByRole("heading", { name: "Customer" });
+    await user.type(screen.getByLabelText(/Full Name/), "Luna Moon");
+    await user.click(screen.getByRole("radio", { name: /Inside Beirut/ }));
+    await user.click(screen.getByRole("radio", { name: /Cash on Delivery/ }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Place Order" })).toBeEnabled()
+    );
+
+    storefrontApi.validateCheckout.mockRejectedValueOnce(
+      new Error("Connection lost.")
+    );
+    await user.type(screen.getByLabelText(/Delivery Notes/), "Door");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Connection lost."
+    );
+    expect(screen.getByRole("button", { name: "Place Order" })).toBeDisabled();
+    expect(screen.getByLabelText(/Full Name/)).toHaveValue("Luna Moon");
+    expect(screen.getByLabelText(/Delivery Notes/)).toHaveValue("Door");
+
+    storefrontApi.validateCheckout.mockImplementation(async (payload) =>
+      checkoutResult(payload)
+    );
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Place Order" })).toBeEnabled()
+    );
+  });
+
+  it("associates Checkout errors and focuses the first invalid field on submit", async () => {
+    storefrontApi.validateCheckout.mockResolvedValue({
+      ...shell,
+      items: [row],
+      subtotalCents: 2500,
+      allPurchasable: true,
+      deliveryOptions: [
+        { id: "beirut", label: "Inside Beirut", feeCents: 500 },
+      ],
+      deliveryFeeCents: null,
+      totalCents: null,
+      fieldErrors: {
+        fullName: "Enter your full name.",
+        phone: "Enter a WhatsApp number.",
+      },
+      readyToPlace: false,
+    });
+    renderPage(<StorefrontCheckoutPage />);
+    const name = await screen.findByLabelText(/Full Name/);
+    await waitFor(() =>
+      expect(name).toHaveAttribute("aria-describedby", "checkout-name-error")
+    );
+    expect(screen.getByText("Enter your full name.")).toHaveAttribute(
+      "id",
+      "checkout-name-error"
+    );
+    fireEvent.submit(name.closest("form"));
+    await waitFor(() => expect(name).toHaveFocus());
+  });
+
+  it("loads the public shell for an empty Cart and Checkout", async () => {
+    localStorage.clear();
+    const { unmount } = renderPage(<StorefrontCartPage />);
+    expect(
+      await screen.findByRole("heading", { name: "Your cart is empty" })
+    ).toBeVisible();
+    await waitFor(() => expect(storefrontApi.getLanding).toHaveBeenCalled());
+    const cartTrigger = screen.getByRole("button", { name: "Cart, 0 items" });
+    await userEvent.setup().click(cartTrigger);
+    const emptyDialog = screen.getByRole("dialog", { name: "Your cart" });
+    expect(
+      within(emptyDialog).getByRole("link", { name: "Add more items" })
+    ).toBeVisible();
+    await within(emptyDialog).findByText("People also bought");
+    const focusable = Array.from(
+      emptyDialog.querySelectorAll("a[href], button:not(:disabled)")
+    );
+    const last = focusable.at(-1);
+    last.focus();
+    await userEvent.setup().tab();
+    expect(
+      within(emptyDialog).getByRole("button", { name: "Close cart" })
+    ).toHaveFocus();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(cartTrigger).toHaveFocus();
+    unmount();
+
+    renderPage(<StorefrontCheckoutPage />);
+    expect(
+      await screen.findByRole("heading", { name: "Your cart is empty." })
+    ).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "Continue Shopping" })
+    ).toHaveAttribute("href", "/shop");
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Open navigation menu" }));
+    expect(await screen.findByRole("link", { name: "MAKEUP" })).toHaveAttribute(
+      "href",
+      "/shop?category=makeup"
+    );
+  });
+
+  it("recovers from malformed storage and ignores invalid references", async () => {
+    localStorage.setItem(
+      "cosmicBeauty.guestCart.v1",
+      JSON.stringify([
+        null,
+        { slug: "Bad Slug", quantity: 1 },
+        { slug: "bad-quantity", quantity: 0 },
+        { slug: "bad-selections", quantity: 1, selections: {} },
+        item,
+      ])
+    );
+    const { unmount } = renderPage(<CartProbe />);
+    expect(screen.getByLabelText("Cart count")).toHaveTextContent("1");
+    await waitFor(() =>
+      expect(storefrontApi.validateCart).toHaveBeenCalledWith([item])
+    );
+    unmount();
+
+    localStorage.setItem("cosmicBeauty.guestCart.v1", "{not-json");
+    renderPage(<CartProbe />);
+    expect(screen.getByLabelText("Cart count")).toHaveTextContent("0");
+    expect(localStorage.getItem("cosmicBeauty.guestCart.v1")).toBe("[]");
+  });
+
+  it("canonicalizes and merges logical Cart identities", async () => {
+    const typeA = "10000000-0000-4000-8000-000000000001";
+    const typeB = "10000000-0000-4000-8000-000000000002";
+    const valueA = "20000000-0000-4000-8000-000000000001";
+    const valueB = "20000000-0000-4000-8000-000000000002";
+    localStorage.setItem(
+      "cosmicBeauty.guestCart.v1",
+      JSON.stringify([
+        item,
+        { ...item, quantity: 2 },
+        { slug: "ready-set", quantity: 1 },
+        { slug: "ready-set", quantity: 2 },
+        { slug: "custom-set", quantity: 1 },
+        { slug: "custom-set", quantity: 3 },
+        {
+          slug: "configurable",
+          quantity: 1,
+          selections: [
+            { optionTypeId: typeA, optionValueId: valueA },
+            { optionTypeId: typeB, optionValueId: valueB },
+          ],
+        },
+        {
+          slug: "configurable",
+          quantity: 2,
+          selections: [
+            { optionTypeId: typeB, optionValueId: valueB },
+            { optionTypeId: typeA, optionValueId: valueA },
+          ],
+        },
+      ])
+    );
+    renderPage(<CartProbe />);
+    const references = JSON.parse(
+      screen.getByLabelText("Cart references").textContent
+    );
+    expect(references).toHaveLength(4);
+    expect(references.map(({ quantity }) => quantity)).toEqual([3, 3, 4, 3]);
+    expect(
+      references[3].selections.map(({ optionTypeId }) => optionTypeId)
+    ).toEqual([typeA, typeB]);
+  });
+
+  it("discards untrusted presentation data and persists server quantity", async () => {
+    localStorage.setItem(
+      "cosmicBeauty.guestCart.v1",
+      JSON.stringify([
+        {
+          ...item,
+          quantity: 9,
+          name: "Fake name",
+          price: 1,
+          total: 1,
+          image: "https://evil.invalid/image",
+          availability: 999,
+        },
+      ])
+    );
+    storefrontApi.validateCart.mockResolvedValue({
+      ...shell,
+      items: [
+        { ...row, reference: { ...item, quantity: 9 }, effectiveQuantity: 2 },
+      ],
+      subtotalCents: 5000,
+      allPurchasable: true,
+    });
+    renderPage(<CartProbe />);
+    await waitFor(() =>
+      expect(storefrontApi.validateCart).toHaveBeenCalledWith([
+        { ...item, quantity: 9 },
+      ])
+    );
+    await waitFor(() =>
+      expect(
+        JSON.parse(localStorage.getItem("cosmicBeauty.guestCart.v1"))
+      ).toEqual([{ ...item, quantity: 2 }])
+    );
+    expect(screen.getByLabelText("Cart count")).toHaveTextContent("2");
+  });
+
+  it("synchronizes canonical Cart state across tabs and survives malformed updates", async () => {
+    renderPage(<CartProbe />);
+    await waitFor(() =>
+      expect(screen.getByLabelText("Cart count")).toHaveTextContent("1")
+    );
+    localStorage.setItem(
+      "cosmicBeauty.guestCart.v1",
+      JSON.stringify([item, { ...item, quantity: 2 }])
+    );
+    fireEvent(
+      window,
+      new StorageEvent("storage", { key: "cosmicBeauty.guestCart.v1" })
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText("Cart count")).toHaveTextContent("3")
+    );
+
+    localStorage.setItem("cosmicBeauty.guestCart.v1", "invalid");
+    fireEvent(
+      window,
+      new StorageEvent("storage", { key: "cosmicBeauty.guestCart.v1" })
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText("Cart count")).toHaveTextContent("0")
+    );
+    expect(localStorage.getItem("cosmicBeauty.guestCart.v1")).toBe("[]");
   });
 });

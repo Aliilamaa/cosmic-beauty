@@ -7,7 +7,13 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import {
+  MemoryRouter,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+} from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import StorefrontShopPage from "../pages/StorefrontShopPage.jsx";
 import * as storefrontApi from "../services/storefrontApi.js";
@@ -105,11 +111,20 @@ function response(filters = {}) {
 
 function LocationProbe() {
   const location = useLocation();
+  const navigate = useNavigate();
   return (
-    <output aria-label="Current location">
-      {location.pathname}
-      {location.search}
-    </output>
+    <>
+      <output aria-label="Current location">
+        {location.pathname}
+        {location.search}
+      </output>
+      <button type="button" onClick={() => navigate(-1)}>
+        History back
+      </button>
+      <button type="button" onClick={() => navigate(1)}>
+        History forward
+      </button>
+    </>
   );
 }
 
@@ -157,8 +172,29 @@ describe("public Shop page", () => {
       sort: "price-asc",
       page: "2",
     });
-    expect(screen.getByRole("radio", { name: "Eyes" })).toBeChecked();
-    expect(screen.getByRole("radio", { name: "Moon Brand" })).toBeChecked();
+    const categorySelect = screen.getByRole("combobox", { name: "Category" });
+    expect(categorySelect).toHaveValue("makeup-face-eyes");
+    const toolbar = categorySelect.closest(".storefront-shop-toolbar");
+    expect(
+      within(toolbar).getByRole("searchbox", { name: "Search products" })
+    ).toBeInTheDocument();
+    expect(
+      within(toolbar).getByRole("combobox", { name: "Sort by" })
+    ).toBeInTheDocument();
+    const brandSelect = within(toolbar).getByRole("combobox", {
+      name: "Brand",
+    });
+    expect(brandSelect).toHaveValue("moon-brand");
+    expect(
+      screen.getByRole("option", { name: "All categories" })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("option", { name: "All brands" })
+    ).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /Eyes$/ })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("complementary", { name: "Shop filters" })
+    ).not.toBeInTheDocument();
     expect(screen.getByRole("combobox", { name: "Sort by" })).toHaveValue(
       "price-asc"
     );
@@ -175,6 +211,9 @@ describe("public Shop page", () => {
       screen.getAllByRole("link", { name: "Product 1" })[0]
     ).toHaveAttribute("href", "/products/product-1");
     expect(
+      screen.getAllByRole("link", { name: "Product 1" })[1]
+    ).toHaveAttribute("title", "Product 1");
+    expect(
       screen.getByRole("link", { name: "CHOOSE OPTIONS" })
     ).toHaveAttribute("href", "/products/product-2");
     expect(
@@ -183,6 +222,62 @@ describe("public Shop page", () => {
     expect(screen.getByRole("link", { name: "Previous" })).toHaveAttribute(
       "href",
       expect.stringContaining("category=makeup-face-eyes")
+    );
+    expect(screen.queryByText("Price (USD)")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Minimum")).not.toBeInTheDocument();
+    expect(
+      screen.getByText("26 products").closest(".storefront-shop-results")
+        ?.parentElement
+    ).toHaveClass("storefront-shop");
+  });
+
+  it("synchronizes nested Category selection with URL history and resets page", async () => {
+    const user = userEvent.setup();
+    renderShop("/shop?page=2");
+    await screen.findByText("26 products");
+    const category = screen.getByRole("combobox", { name: "Category" });
+    expect(category).toHaveValue("");
+
+    await user.selectOptions(category, "makeup-face-eyes");
+    expect(screen.getByLabelText("Current location")).toHaveTextContent(
+      "/shop?category=makeup-face-eyes"
+    );
+    expect(screen.getByLabelText("Current location").textContent).not.toContain(
+      "page="
+    );
+
+    await user.click(screen.getByRole("button", { name: "History back" }));
+    expect(screen.getByLabelText("Current location")).toHaveTextContent(
+      "/shop?page=2"
+    );
+    await user.click(screen.getByRole("button", { name: "History forward" }));
+    expect(screen.getByLabelText("Current location")).toHaveTextContent(
+      "/shop?category=makeup-face-eyes"
+    );
+  });
+
+  it("synchronizes Brand selection with combined filters and URL history", async () => {
+    const user = userEvent.setup();
+    renderShop("/shop?category=makeup&page=2");
+    await screen.findByText("26 products");
+    const brand = screen.getByRole("combobox", { name: "Brand" });
+    expect(brand).toHaveValue("");
+
+    await user.selectOptions(brand, "moon-brand");
+    expect(screen.getByLabelText("Current location")).toHaveTextContent(
+      "/shop?category=makeup&brand=moon-brand"
+    );
+    expect(screen.getByLabelText("Current location").textContent).not.toContain(
+      "page="
+    );
+
+    await user.click(screen.getByRole("button", { name: "History back" }));
+    expect(screen.getByLabelText("Current location")).toHaveTextContent(
+      "/shop?category=makeup&page=2"
+    );
+    await user.click(screen.getByRole("button", { name: "History forward" }));
+    expect(screen.getByLabelText("Current location")).toHaveTextContent(
+      "/shop?category=makeup&brand=moon-brand"
     );
   });
 
@@ -193,12 +288,28 @@ describe("public Shop page", () => {
     const input = screen.getByRole("searchbox", { name: "Search products" });
     fireEvent.change(input, { target: { value: " serum " } });
     expect(screen.getByLabelText("Current location")).toHaveTextContent(
-      "/shop?page=2&brand=moon-brand"
+      "/shop?brand=moon-brand&page=2"
     );
     act(() => vi.advanceTimersByTime(350));
     expect(screen.getByLabelText("Current location")).toHaveTextContent(
-      "/shop?brand=moon-brand&q=serum"
+      "/shop?q=serum&brand=moon-brand"
     );
+  });
+
+  it("canonicalizes unknown and duplicate query keys before requesting products", async () => {
+    renderShop(
+      "/shop?utm_source=test&category=old&category=makeup&brand=moon-brand&page=2"
+    );
+    await screen.findByText("26 products");
+    expect(screen.getByLabelText("Current location")).toHaveTextContent(
+      "/shop?category=makeup&brand=moon-brand&page=2"
+    );
+    expect(storefrontApi.getProducts).toHaveBeenCalledTimes(1);
+    expect(storefrontApi.getProducts).toHaveBeenCalledWith({
+      category: "makeup",
+      brand: "moon-brand",
+      page: "2",
+    });
   });
 
   it("updates deliberate filters and sort, then removes chips and clears filters", async () => {
@@ -246,6 +357,9 @@ describe("public Shop page", () => {
     expect(
       within(dialog).getByRole("radio", { name: "Eyes" })
     ).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("radio", { name: "Moon Brand" })
+    ).toBeInTheDocument();
     fireEvent.keyDown(document, { key: "Escape" });
     expect(
       screen.queryByRole("dialog", { name: "Shop filters" })
@@ -262,7 +376,11 @@ describe("public Shop page", () => {
       })
     );
     renderShop();
-    expect(screen.getByText("Loading products…")).toBeVisible();
+    const loadingStatus = screen.getByRole("status", {
+      name: "",
+    });
+    expect(loadingStatus).toHaveTextContent("Loading products…");
+    expect(loadingStatus.closest("section")).not.toHaveAttribute("aria-live");
     resolveFirst({
       ...response(),
       products: [],

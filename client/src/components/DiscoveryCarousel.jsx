@@ -10,8 +10,18 @@ export default function DiscoveryCarousel({ products }) {
     (direction) => {
       const track = trackRef.current;
       if (!track) return;
+      const distance = Math.max(track.clientWidth * 0.8, 260);
+      const maximum = Math.max(0, track.scrollWidth - track.clientWidth);
+      const target =
+        direction > 0
+          ? track.scrollLeft >= maximum - 2
+            ? 0
+            : Math.min(maximum, track.scrollLeft + distance)
+          : track.scrollLeft <= 2
+            ? maximum
+            : Math.max(0, track.scrollLeft - distance);
       track.scrollBy({
-        left: direction * Math.max(track.clientWidth * 0.8, 260),
+        left: target - track.scrollLeft,
         behavior: reducedMotion ? "auto" : "smooth",
       });
     },
@@ -70,6 +80,16 @@ export default function DiscoveryCarousel({ products }) {
         className="storefront-carousel-track"
         role="region"
         aria-label="Discover products carousel"
+        tabIndex="0"
+        onKeyDown={(event) => {
+          if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+            event.preventDefault();
+            move(event.key === "ArrowRight" ? 1 : -1);
+          }
+        }}
+        onPointerDown={() => setPaused(true)}
+        onPointerUp={() => setPaused(false)}
+        onPointerCancel={() => setPaused(false)}
       >
         {products.map((product) => (
           <StorefrontProductCard key={product.slug} product={product} />

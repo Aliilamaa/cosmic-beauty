@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import AdminNotificationBell from "./AdminNotificationBell.jsx";
 import { useAuth } from "../hooks/useAuth.js";
 
 export default function AdminTopBar({ title, menuOpen, onMenu, onLogout }) {
@@ -35,15 +36,7 @@ export default function AdminTopBar({ title, menuOpen, onMenu, onLogout }) {
       </button>
       <h1>{title}</h1>
       <div className="topbar-actions">
-        <button
-          type="button"
-          className="bell"
-          disabled
-          title="Notifications become available with Orders"
-          aria-label="Notifications are not available yet"
-        >
-          ♢
-        </button>
+        <AdminNotificationBell userId={user.id} />
         <div className="user-menu" ref={userMenuRef}>
           <button
             type="button"

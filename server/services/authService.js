@@ -11,7 +11,12 @@ import {
 const GENERIC_LOGIN_ERROR = "Unable to sign in with those credentials";
 const DUMMY_PASSWORD = "cosmic-beauty-dummy-password";
 
-export function createAuthService({ pool, authConfig, rateLimitService }) {
+export function createAuthService({
+  pool,
+  authConfig,
+  rateLimitService,
+  adminNotificationService = null,
+}) {
   let dummyHashPromise;
 
   function getDummyHash() {
@@ -113,6 +118,15 @@ export function createAuthService({ pool, authConfig, rateLimitService }) {
         targetType: "admin_session",
         targetId: sessionId,
       });
+      // A personal security notice, created only on the successful path and
+      // only for the account that authenticated. The failed-login branch above
+      // never reaches here. The session id is the dedup reference and is never
+      // projected to any client.
+      if (adminNotificationService)
+        await adminNotificationService.notifyNewLogin(client, {
+          userId: user.id,
+          sessionId,
+        });
       return token;
     });
     await rateLimitService.clearPair(username, sourceAddress);

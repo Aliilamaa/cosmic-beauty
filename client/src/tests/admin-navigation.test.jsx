@@ -46,12 +46,17 @@ describe("role-aware Admin navigation", () => {
       <AuthContext.Provider
         value={{ user: { name: "Test Admin", role: "admin" } }}
       >
-        <AdminTopBar
-          title="Overview"
-          menuOpen={false}
-          onMenu={vi.fn()}
-          onLogout={onLogout}
-        />
+        {/* The top bar now hosts the notification bell, which links to Order
+            detail, so it needs the Router context the real Admin shell always
+            provides. No user id here means the bell never fetches. */}
+        <MemoryRouter>
+          <AdminTopBar
+            title="Overview"
+            menuOpen={false}
+            onMenu={vi.fn()}
+            onLogout={onLogout}
+          />
+        </MemoryRouter>
       </AuthContext.Provider>
     );
     const menuButton = screen.getByRole("button", { name: /test admin/i });

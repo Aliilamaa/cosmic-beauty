@@ -20,6 +20,17 @@ vi.mock("../services/catalogApi.js", () => ({
   listBrands: vi.fn(async () => ({ brands: [] })),
   productImageUrl: vi.fn(() => "/api/thumbnail.webp?v=4"),
 }));
+// The Admin top bar polls notifications; without this the unmocked request
+// 401s and api.js correctly treats that as the session ending, logging the
+// test out before it can assert anything.
+vi.mock("../services/adminNotificationsApi.js", () => ({
+  listNotifications: vi.fn(async () => ({
+    notifications: [],
+    unreadCount: 0,
+  })),
+  markNotificationRead: vi.fn(async () => ({})),
+  markAllNotificationsRead: vi.fn(async () => ({ updated: 0 })),
+}));
 vi.mock("../services/inventoryApi.js", () => ({
   listInventory: vi.fn(async () => ({ inventory: [] })),
 }));

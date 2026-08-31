@@ -53,6 +53,15 @@ export function startMaintenanceService({
               LIMIT 500
             ) DELETE FROM auth_rate_limits WHERE key_hash IN (SELECT key_hash FROM doomed)
           `);
+          // Notification retention is age-based only: a recent notification is
+          // kept whether or not it has been read.
+          await client.query(`
+            WITH doomed AS (
+              SELECT id FROM admin_notifications
+              WHERE created_at < now() - interval '60 days'
+              LIMIT 500
+            ) DELETE FROM admin_notifications WHERE id IN (SELECT id FROM doomed)
+          `);
           await client.query("COMMIT");
         }
       } catch {

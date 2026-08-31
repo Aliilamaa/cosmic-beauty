@@ -676,8 +676,10 @@ test("current schema supports sanitized storefront, Cart, Checkout, and image re
         (SELECT count(*)::integer FROM inventory_history WHERE source='order_placement' AND source_reference_id=$1::text) placements,
         (SELECT count(*)::integer FROM inventory_history WHERE source='order_denial_return' AND source_reference_id=$1::text) returns,
         (SELECT count(*)::integer FROM email_deliveries WHERE source_reference_type='order' AND source_reference_id=$1::text) emails,
-        (SELECT bool_and(message_type='order_confirmation' AND payload_ciphertext IS NOT NULL)
-           FROM email_deliveries WHERE source_reference_type='order' AND source_reference_id=$1::text) email_secure`,
+        (SELECT bool_and(payload_ciphertext IS NOT NULL)
+           FROM email_deliveries WHERE source_reference_type='order' AND source_reference_id=$1::text) email_secure,
+        (SELECT string_agg(DISTINCT message_type, ',' ORDER BY message_type)
+           FROM email_deliveries WHERE source_reference_type='order' AND source_reference_id=$1::text) email_types`,
       [orderId]
     );
     assert.deepEqual(orderWrites.rows[0], {
@@ -685,8 +687,13 @@ test("current schema supports sanitized storefront, Cart, Checkout, and image re
       allocations: 5,
       placements: 5,
       returns: 5,
-      emails: 1,
+      // A placed Order enqueues the customer confirmation and the private
+      // business notification.
+      emails: 2,
+      // Every delivery is encrypted, the internal one included. This now
+      // checks encryption for all rows rather than only the customer message.
       email_secure: true,
+      email_types: "internal_new_order,order_confirmation",
     });
     const restoredStock = await db.query(
       `SELECT

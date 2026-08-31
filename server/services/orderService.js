@@ -7,6 +7,7 @@ import {
   parseCheckout,
   validateCartOnClient,
 } from "./storefrontCartService.js";
+import { validateEmail } from "../utils/validation.js";
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -73,6 +74,78 @@ function fingerprint(intent) {
 
 function selectionsSnapshot(values = []) {
   return values.map(({ optionName, value }) => ({ optionName, value }));
+}
+
+// Greeting only. Never customer data.
+const INTERNAL_RECIPIENT_NAME = "Cosmic Beauty";
+const INTERNAL_SUMMARY_ITEM_LIMIT = 20;
+const DELIVERY_AREA_TEXT = Object.freeze({
+  beirut: "Inside Beirut",
+  outside_beirut: "Outside Beirut",
+});
+
+/**
+ * The configured private recipient, or null when it cannot be used. Returns
+ * rather than throws: a misconfigured notification address must never fail a
+ * customer's checkout. Reuses the project's own email validation so the rule
+ * stays in one place.
+ */
+function usableNotificationEmail(value) {
+  try {
+    return validateEmail(value, "Order notification email");
+  } catch {
+    return null;
+  }
+}
+
+const usd = (cents) => `USD ${(Number(cents) / 100).toFixed(2)}`;
+
+/**
+ * A concise fulfillment summary for the private business notification, built
+ * from the same snapshot values written to the Order. Deliberately carries no
+ * database identifiers, SKUs, tokens or provider metadata; the renderer
+ * escapes every line and emits the plain-text alternative.
+ */
+function internalOrderSummary({
+  placedAt,
+  customer,
+  deliveryArea,
+  lines,
+  subtotalCents,
+  deliveryFeeCents,
+  totalCents,
+}) {
+  const rows = lines.slice(0, INTERNAL_SUMMARY_ITEM_LIMIT).map((line) => {
+    const options = selectionsSnapshot(line.cart.selections)
+      .map(({ optionName, value }) => `${optionName} = ${value}`)
+      .join(", ");
+    const components = line.components?.length
+      ? ` — includes ${line.components
+          .map(
+            (component) =>
+              `${component.product_name} ×${component.totalQuantity}`
+          )
+          .join(", ")}`
+      : "";
+    return `${line.item.quantity} × ${line.product.name}${
+      options ? ` (${options})` : ""
+    }${components}   ${usd(line.cart.lineTotalCents)}`;
+  });
+  const omitted = lines.length - rows.length;
+  if (omitted > 0) rows.push(`…and ${omitted} more item(s).`);
+
+  return [
+    `Placed: ${placedAt.toISOString()}`,
+    `Customer: ${customer.fullName} · ${customer.phone}`,
+    `Delivery: ${DELIVERY_AREA_TEXT[deliveryArea] ?? deliveryArea} — ${customer.address}`,
+    "",
+    ...rows,
+    "",
+    `Subtotal: ${usd(subtotalCents)}`,
+    `Delivery: ${usd(deliveryFeeCents)}`,
+    `Total: ${usd(totalCents)}`,
+    "Payment: Cash on Delivery",
+  ].join("\n");
 }
 
 async function loadPublicOrder(client, id) {
@@ -420,6 +493,7 @@ export function createOrderService({
   pool,
   emailDeliveryService,
   orderRateLimitService,
+  adminNotificationService = null,
 }) {
   async function placeOrder(input, idempotencyKey, sourceAddress) {
     if (
@@ -484,8 +558,11 @@ export function createOrderService({
           "ORDER_CART_CHANGED",
           { line: invalid.index }
         );
+      // The private new-order recipient is read here, from the same locked row
+      // the delivery fee comes from, so it costs no extra query and cannot
+      // change midway through placement.
       const store = await client.query(
-        "SELECT beirut_delivery_fee_cents,outside_beirut_delivery_fee_cents FROM store_details WHERE id=1 FOR SHARE"
+        "SELECT beirut_delivery_fee_cents,outside_beirut_delivery_fee_cents,order_notification_email FROM store_details WHERE id=1 FOR SHARE"
       );
       if (!store.rowCount)
         throw publicError(
@@ -582,22 +659,62 @@ export function createOrderService({
          VALUES($1,$2,'order_status','placed')`,
         [createId(), orderId]
       );
+      // Looked up once and shared by both emails.
+      const trackingId = (
+        await client.query("SELECT tracking_id FROM orders WHERE id=$1", [
+          orderId,
+        ])
+      ).rows[0].tracking_id;
       await emailDeliveryService.enqueue(client, {
         messageType: "order_confirmation",
         recipientEmail: intent.customer.email,
         templateData: {
           recipientName: intent.customer.fullName,
-          orderReference: (
-            await client.query("SELECT tracking_id FROM orders WHERE id=$1", [
-              orderId,
-            ])
-          ).rows[0].tracking_id,
+          orderReference: trackingId,
           summary: `Total: USD ${(total / 100).toFixed(2)}. Payment: Cash on Delivery.`,
         },
         deduplicationKey: `order-confirmation/${orderId}`,
         sourceReferenceType: "order",
         sourceReferenceId: orderId,
       });
+      // The private business notification. The recipient is validated first so
+      // an Admin misconfiguration can never fail a customer's checkout: an
+      // unusable address is skipped, never thrown. Past this guard the enqueue
+      // shares the Order's transaction, so a committed Order always carries
+      // both queue rows. The deduplication namespace differs from the customer
+      // message, so the two can never suppress one another.
+      const notificationEmail = usableNotificationEmail(
+        store.rows[0].order_notification_email
+      );
+      if (notificationEmail)
+        await emailDeliveryService.enqueue(client, {
+          messageType: "internal_new_order",
+          recipientEmail: notificationEmail,
+          templateData: {
+            recipientName: INTERNAL_RECIPIENT_NAME,
+            orderReference: trackingId,
+            summary: internalOrderSummary({
+              placedAt: new Date(),
+              customer: intent.customer,
+              deliveryArea: intent.deliveryArea,
+              lines: resolvedLines.lines,
+              subtotalCents: cart.subtotalCents,
+              deliveryFeeCents: deliveryFee,
+              totalCents: total,
+            }),
+          },
+          deduplicationKey: `internal-new-order/${orderId}`,
+          sourceReferenceType: "order",
+          sourceReferenceId: orderId,
+        });
+      // In-app bell notifications for every active account, written in the
+      // same transaction so a committed Order always has them and a rolled
+      // back placement leaves none. One set-based insert, not one per user.
+      if (adminNotificationService)
+        await adminNotificationService.notifyNewOrder(client, {
+          orderId,
+          trackingId,
+        });
       await client.query("COMMIT");
       return { order: await loadPublicOrder(pool, orderId), replayed: false };
     } catch (error) {

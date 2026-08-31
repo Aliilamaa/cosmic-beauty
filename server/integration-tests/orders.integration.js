@@ -185,12 +185,13 @@ test("Orders survive concurrency and roll back cleanly under stock pressure", as
   // which cannot exercise the row locks these assertions depend on.
   const productService = createCatalogProductService({ pool });
   const inventoryService = createInventoryService({ pool });
+  const payloadCrypto = createEmailPayloadCrypto(
+    Buffer.alloc(32, 31).toString("base64")
+  );
   const emailDeliveryService = createEmailDeliveryService({
     pool,
     emailProvider: { send: async () => ({ providerMessageId: "unused" }) },
-    payloadCrypto: createEmailPayloadCrypto(
-      Buffer.alloc(32, 31).toString("base64")
-    ),
+    payloadCrypto,
   });
   const orderService = createOrderService({
     pool,
@@ -283,6 +284,33 @@ test("Orders survive concurrency and roll back cleanly under stock pressure", as
     ).rows[0].count;
   }
 
+  async function emailTypesForOrder(orderId) {
+    const result = await pool.query(
+      `SELECT message_type FROM email_deliveries
+        WHERE source_reference_type='order' AND source_reference_id=$1::text
+        ORDER BY message_type`,
+      [orderId]
+    );
+    return result.rows.map((row) => row.message_type);
+  }
+
+  // The recipient is stored only as an encrypted payload plus a fingerprint,
+  // so the address is verified through the same fingerprint the outbox uses
+  // rather than by reading plaintext that does not exist.
+  async function internalRecipientFingerprintMatches(orderId, expectedEmail) {
+    const result = await pool.query(
+      `SELECT recipient_fingerprint FROM email_deliveries
+        WHERE source_reference_type='order' AND source_reference_id=$1::text
+          AND message_type='internal_new_order'`,
+      [orderId]
+    );
+    if (result.rowCount !== 1) return false;
+    return (
+      result.rows[0].recipient_fingerprint ===
+      payloadCrypto.fingerprint(expectedEmail)
+    );
+  }
+
   async function orderEmailTotal() {
     return (
       await pool.query(
@@ -369,10 +397,27 @@ test("Orders survive concurrency and roll back cleanly under stock pressure", as
       { items: 1, allocations: 1, placements: 1, on_hand: 3 },
       "one Order, one allocation, one deduction"
     );
+    // Both the customer confirmation and the private business notification are
+    // enqueued for one Order, and a replayed placement adds neither again.
     assert.equal(
       await emailCountForOrder(replayOrderId),
-      1,
-      "one confirmation email enqueued"
+      2,
+      "one confirmation and one internal notification enqueued"
+    );
+    assert.deepEqual(
+      await emailTypesForOrder(replayOrderId),
+      ["internal_new_order", "order_confirmation"],
+      "the two message types coexist; neither deduplicates the other away"
+    );
+    // The private notification goes to the configured Store Details address,
+    // which is server-controlled and never supplied by the checkout payload.
+    assert.equal(
+      await internalRecipientFingerprintMatches(
+        replayOrderId,
+        "private@example.test"
+      ),
+      true,
+      "internal notification addressed to store_details.order_notification_email"
     );
 
     // 2. Two distinct keys racing for a single remaining unit.
@@ -508,6 +553,75 @@ test("Orders survive concurrency and roll back cleanly under stock pressure", as
       [denyOrderId]
     );
     assert.deepEqual(allocationStates.rows, [{ state: "restocked" }]);
+
+    // 5. An unusable private recipient must never fail a customer's checkout.
+    // The address is NOT NULL, so the realistic misconfiguration is a blank or
+    // malformed value rather than an absent one.
+    for (const badAddress of ["   ", "not-an-email"]) {
+      await pool.query(
+        "UPDATE store_details SET order_notification_email=$1 WHERE id=1",
+        [badAddress]
+      );
+      const guarded = await seedProduct(
+        `Guard${badAddress.length}`,
+        `G4C-GUARD${badAddress.length}`,
+        2
+      );
+      const placed = await orderService.placeOrder(
+        {
+          items: [{ slug: guarded.slug, quantity: 1, selections: [] }],
+          customer,
+          deliveryArea: "beirut",
+          paymentMethod: "cash_on_delivery",
+        },
+        randomUUID(),
+        "127.0.0.1"
+      );
+      const guardedOrderId = await trackOrder(placed);
+      // The Order still completes and the customer is still emailed.
+      assert.ok(guardedOrderId, "placement succeeds despite a bad recipient");
+      assert.deepEqual(
+        await emailTypesForOrder(guardedOrderId),
+        ["order_confirmation"],
+        `a ${JSON.stringify(badAddress)} recipient skips the internal email only`
+      );
+    }
+
+    // Restoring a valid address resumes the private notification, proving the
+    // guard skips rather than permanently disabling anything.
+    await pool.query(
+      "UPDATE store_details SET order_notification_email='private@example.test' WHERE id=1"
+    );
+    const restoredProduct = await seedProduct("Restored", "G4C-RESTORED", 2);
+    const restoredPlacement = await orderService.placeOrder(
+      {
+        items: [{ slug: restoredProduct.slug, quantity: 1, selections: [] }],
+        customer,
+        deliveryArea: "beirut",
+        paymentMethod: "cash_on_delivery",
+      },
+      randomUUID(),
+      "127.0.0.1"
+    );
+    const restoredOrderId = await trackOrder(restoredPlacement);
+    assert.deepEqual(
+      await emailTypesForOrder(restoredOrderId),
+      ["internal_new_order", "order_confirmation"],
+      "a valid recipient enqueues both messages again"
+    );
+    // Every internal notification is its own logical delivery: distinct keys
+    // for distinct Orders, and never two rows sharing one key.
+    assert.notEqual(restoredOrderId, replayOrderId);
+    const internalKeys = await pool.query(
+      `SELECT count(*)::integer total,
+              count(DISTINCT deduplication_key)::integer distinct_keys,
+              count(DISTINCT source_reference_id)::integer distinct_orders
+         FROM email_deliveries WHERE message_type='internal_new_order'`
+    );
+    const { total, distinct_keys, distinct_orders } = internalKeys.rows[0];
+    assert.ok(total >= 2, "several Orders produced internal notifications");
+    assert.equal(distinct_keys, total, "no two notifications share a key");
+    assert.equal(distinct_orders, total, "one notification per Order");
   } finally {
     // Every fixture this test commits — Orders, their immutable children, the
     // fixture admin, its append-only audit trail, products, inventory and

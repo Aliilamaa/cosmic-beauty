@@ -20,6 +20,8 @@ import { createTransactionRoutes } from "./routes/transactionRoutes.js";
 import { createRevenueRoutes } from "./routes/revenueRoutes.js";
 import { createAdminOverviewRoutes } from "./routes/adminOverviewRoutes.js";
 import { createAdminOverviewService } from "./services/adminOverviewService.js";
+import { createAdminNotificationRoutes } from "./routes/adminNotificationRoutes.js";
+import { createAdminNotificationService } from "./services/adminNotificationService.js";
 import { createTrackOrderService } from "./services/trackOrderService.js";
 import { createTransactionService } from "./services/transactionService.js";
 import { createRevenueService } from "./services/revenueService.js";
@@ -92,7 +94,13 @@ export function createApp({
     pool,
     hmacKey: authConfig.rateLimitHmacKey,
   });
-  const authService = createAuthService({ pool, authConfig, rateLimitService });
+  const adminNotificationService = createAdminNotificationService({ pool });
+  const authService = createAuthService({
+    pool,
+    authConfig,
+    rateLimitService,
+    adminNotificationService,
+  });
   const adminUserService = createAdminUserService({
     pool,
     clientUrl,
@@ -131,6 +139,7 @@ export function createApp({
     pool,
     emailDeliveryService,
     orderRateLimitService,
+    adminNotificationService,
   });
   const trackOrderService = createTrackOrderService({
     pool,
@@ -224,6 +233,15 @@ export function createApp({
   app.use(
     "/api/admin/overview",
     createAdminOverviewRoutes({ adminOverviewService, authenticateAdmin })
+  );
+  app.use(
+    "/api/admin/notifications",
+    createAdminNotificationRoutes({
+      adminNotificationService,
+      authenticateAdmin,
+      csrfProtection,
+      requireTrustedOrigin,
+    })
   );
   app.use(
     "/api/admin/users",

@@ -24,7 +24,6 @@ const SHOP_SORTS = new Set([
   "price-asc",
   "price-desc",
   "name",
-  "best-selling",
 ]);
 
 function imageView(row, prefix = "primary_image") {
@@ -421,7 +420,6 @@ export function createStorefrontService({ pool, random = Math.random }) {
       const orderSql = {
         recommended: "product.first_published_at DESC,product.slug",
         newest: "product.first_published_at DESC,product.slug",
-        "best-selling": "product.first_published_at DESC,product.slug",
         "price-asc": `${PUBLIC_MINIMUM_PRICE_SQL} ASC,product.slug`,
         "price-desc": `${PUBLIC_MINIMUM_PRICE_SQL} DESC,product.slug`,
         name: "product.normalized_name,product.slug",
@@ -503,10 +501,7 @@ export function createStorefrontService({ pool, random = Math.random }) {
           maxPrice: filters.maxPriceRaw,
           sort: filters.sort,
         },
-        notice:
-          filters.sort === "best-selling"
-            ? "Best Sellers ranking is coming soon. Showing recommended products."
-            : null,
+        notice: null,
         storeDetails: publicStoreDetails(storeResult.rows[0]),
       };
       await client.query("COMMIT");

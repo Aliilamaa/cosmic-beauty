@@ -97,10 +97,8 @@ function response(filters = {}) {
       maxPrice: filters.maxPrice || "",
       sort: filters.sort || "recommended",
     },
-    notice:
-      filters.sort === "best-selling"
-        ? "Best Sellers ranking is coming soon. Showing recommended products."
-        : null,
+    notice: null,
+    publishedPolicySlugs: ["delivery", "privacy"],
     storeDetails: {
       supportEmail: "hello@example.test",
       businessPhone: "+9611000000",
@@ -337,13 +335,29 @@ describe("public Shop page", () => {
     );
   });
 
-  it("displays the Best Sellers fallback notice", async () => {
-    renderShop("/shop?sort=best-selling");
+  it("no longer offers a retired Best Sellers sort", async () => {
+    renderShop();
+    await screen.findByText("26 products");
+    const sort = screen.getByLabelText(/Sort/i);
+    expect([...sort.options].map((option) => option.value)).not.toContain(
+      "best-selling"
+    );
+    expect(screen.queryByText(/Best Sellers/i)).toBeNull();
+    expect(screen.queryByText(/ranking is coming soon/i)).toBeNull();
+  });
+
+  it("renders published legal policy links in the Shop footer", async () => {
+    renderShop();
+    await screen.findByText("26 products");
+    const legal = screen.getByRole("navigation", { name: "Legal policies" });
     expect(
-      await screen.findByText(
-        "Best Sellers ranking is coming soon. Showing recommended products."
-      )
-    ).toBeVisible();
+      within(legal).getByRole("link", { name: "Delivery" })
+    ).toHaveAttribute("href", "/delivery-policy");
+    expect(
+      within(legal).getByRole("link", { name: "Privacy" })
+    ).toHaveAttribute("href", "/privacy-policy");
+    // The slugs ride the Shop payload -- no extra request is made for them.
+    expect(storefrontApi.getProducts).toHaveBeenCalledTimes(1);
   });
 
   it("provides an accessible mobile filter dialog with focus restoration", async () => {

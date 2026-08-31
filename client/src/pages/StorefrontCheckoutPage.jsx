@@ -21,6 +21,10 @@ const blank = {
 };
 const money = (value) =>
   Number.isSafeInteger(value) ? `USD ${centsToDollars(value)}` : "—";
+// Cash on Delivery is the only method offered at launch. Whish stays reserved
+// in the schema and is still rejected by the server; only the customer-facing
+// choice is withdrawn.
+const PAYMENT_METHOD = "cash_on_delivery";
 
 export default function StorefrontCheckoutPage() {
   const navigate = useNavigate();
@@ -34,7 +38,6 @@ export default function StorefrontCheckoutPage() {
   } = useCart();
   const [customer, setCustomer] = useState(blank);
   const [deliveryArea, setDeliveryArea] = useState(null);
-  const [paymentMethod, setPaymentMethod] = useState(null);
   const [state, setState] = useState({
     data: null,
     error: null,
@@ -54,8 +57,13 @@ export default function StorefrontCheckoutPage() {
     window.requestAnimationFrame(() => placementErrorRef.current?.focus());
   }
   const payload = useMemo(
-    () => ({ items, customer, deliveryArea, paymentMethod }),
-    [items, customer, deliveryArea, paymentMethod]
+    () => ({
+      items,
+      customer,
+      deliveryArea,
+      paymentMethod: PAYMENT_METHOD,
+    }),
+    [items, customer, deliveryArea]
   );
   useEffect(() => {
     if (placing) return undefined;
@@ -117,7 +125,7 @@ export default function StorefrontCheckoutPage() {
         items: submittedItems,
         customer: fresh.customer,
         deliveryArea,
-        paymentMethod,
+        paymentMethod: PAYMENT_METHOD,
       });
       setState({ data: fresh, error: null, loading: false });
       const result = await storefrontApi.placeOrder(
@@ -150,7 +158,7 @@ export default function StorefrontCheckoutPage() {
         setRetryCount((count) => count + 1);
       } else if (error.code === "PAYMENT_METHOD_UNAVAILABLE") {
         failPlacement(
-          "Whish is temporarily unavailable. Choose Cash on Delivery.",
+          "That payment method is unavailable. Orders are Cash on Delivery.",
           false
         );
       } else if (
@@ -483,57 +491,30 @@ export default function StorefrontCheckoutPage() {
                 <dd>{money(data?.totalCents)}</dd>
               </div>
             </dl>
-            <fieldset className="storefront-checkout-payment">
-              <legend>
-                Payment Method <span>*</span>
-              </legend>
-              <label className="storefront-choice">
-                <input
-                  type="radio"
-                  name="payment"
-                  checked={paymentMethod === "cash_on_delivery"}
-                  disabled={placing}
-                  onChange={() => setPaymentMethod("cash_on_delivery")}
-                  aria-invalid={Boolean(data?.fieldErrors.paymentMethod)}
-                  aria-describedby={
-                    data?.fieldErrors.paymentMethod
-                      ? "checkout-payment-error"
-                      : undefined
-                  }
-                />
-                <span>
-                  <strong>Cash on Delivery</strong>
-                  <small>Pay when your order arrives.</small>
-                </span>
-              </label>
-              <label className="storefront-choice storefront-choice-unavailable">
-                <input
-                  type="radio"
-                  name="payment"
-                  checked={false}
-                  readOnly
-                  disabled
-                  aria-describedby="checkout-whish-unavailable"
-                />
-                <span>
-                  <strong>Whish Money</strong>
-                  <small id="checkout-whish-unavailable">
-                    <span className="storefront-unavailable-pill">
-                      Temporarily unavailable
-                    </span>
-                    Online payment is coming soon.
-                  </small>
-                </span>
-              </label>
+            {/* Cash on Delivery is the only payment method offered, so this is
+                a statement rather than a choice: a radio group with a single
+                option is a control that cannot be operated. The submitted
+                value is unchanged, and the server still rejects anything
+                else. */}
+            <section
+              className="storefront-checkout-payment"
+              aria-labelledby="checkout-payment-heading"
+            >
+              <h3 id="checkout-payment-heading">Payment Method</h3>
+              <p className="storefront-choice storefront-choice-single">
+                <strong>Cash on Delivery</strong>
+                <small>Pay when your order arrives.</small>
+              </p>
               {data?.fieldErrors.paymentMethod ? (
                 <p
                   id="checkout-payment-error"
                   className="storefront-field-error"
+                  role="alert"
                 >
                   {data.fieldErrors.paymentMethod}
                 </p>
               ) : null}
-            </fieldset>
+            </section>
             {state.error ? (
               <div role="alert" className="storefront-form-alert">
                 <p>{state.error.message}</p>
@@ -582,7 +563,10 @@ export default function StorefrontCheckoutPage() {
           </aside>
         </form>
       </main>
-      <StorefrontFooter storeDetails={data?.storeDetails} />
+      <StorefrontFooter
+        storeDetails={data?.storeDetails}
+        publishedPolicySlugs={data?.publishedPolicySlugs}
+      />
     </div>
   );
 }

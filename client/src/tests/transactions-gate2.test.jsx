@@ -195,4 +195,44 @@ describe("Admin Transactions", () => {
       screen.queryByRole("button", { name: /edit|delete|create/i })
     ).toBeNull();
   });
+
+  it("renders bigint ledger money exactly above Number.MAX_SAFE_INTEGER", async () => {
+    // The ledger is bigint and the API returns exact decimal strings. Routing
+    // them through Number() used to render a bare "USD " with no amount.
+    const huge = {
+      ...transaction,
+      amountCents: "9007199254740993",
+      subtotalCents: "9007199254740000",
+      deliveryFeeCents: "993",
+    };
+    transactionsApi.listTransactions.mockResolvedValue({
+      transactions: [huge],
+      pagination: { page: 1, limit: 25, total: 1 },
+    });
+    transactionsApi.getTransaction.mockResolvedValue({ transaction: huge });
+
+    const list = renderWithRole("admin", <AdminTransactionsPage />);
+    expect(await screen.findByText(huge.trackingId)).toBeInTheDocument();
+    expect(screen.getByText("USD 90071992547409.93")).toBeInTheDocument();
+    expect(screen.getByText("USD 90071992547400.00")).toBeInTheDocument();
+    // A bare currency prefix is the symptom of the unsafe Number() path.
+    expect(screen.queryByText("USD")).toBeNull();
+    // Every digit the server sent survives the round trip.
+    expect(
+      screen.getByText("USD 90071992547409.93").textContent.replace(/\D/g, "")
+    ).toBe(huge.amountCents);
+    list.unmount();
+
+    renderWithRole(
+      "admin",
+      <Routes>
+        <Route path="/" element={<AdminTransactionDetailPage />} />
+      </Routes>
+    );
+    expect(
+      await screen.findByRole("heading", { name: "Payment Transaction" })
+    ).toBeInTheDocument();
+    expect(screen.getByText("USD 90071992547409.93")).toBeInTheDocument();
+    expect(screen.queryByText("USD")).toBeNull();
+  });
 });

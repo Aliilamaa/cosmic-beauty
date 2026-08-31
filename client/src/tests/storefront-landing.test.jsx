@@ -199,9 +199,13 @@ describe("public landing page", () => {
       "href",
       "/shop?category=makeup-face"
     );
+    // Best Sellers was retired; no navigation may advertise a ranking.
     expect(
-      within(dialog).getByRole("link", { name: "Best Sellers" })
-    ).toHaveAttribute("href", "/shop?sort=best-selling");
+      within(dialog).queryByRole("link", { name: "Best Sellers" })
+    ).toBeNull();
+    expect(
+      within(dialog).getByRole("link", { name: "New Arrivals" })
+    ).toHaveAttribute("href", "/shop?sort=newest");
     expect(
       within(dialog).getByRole("link", { name: "ABOUT US" })
     ).toHaveAttribute("href", "/about");

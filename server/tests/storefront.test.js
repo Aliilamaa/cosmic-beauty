@@ -344,11 +344,10 @@ test("shop products apply sanitized recursive filters, exact prices, and paginat
   assert.deepEqual(pageQuery.values.slice(-2), [12, 12]);
 });
 
-test("shop sort contracts are stable and Best Sellers falls back with notice", async () => {
+test("shop sort contracts are stable and Best Sellers is retired", async () => {
   const expected = new Map([
     ["recommended", /first_published_at DESC/],
     ["newest", /first_published_at DESC/],
-    ["best-selling", /first_published_at DESC/],
     ["price-asc", /minimum_price_cents[\s\S]+ASC/],
     ["price-desc", /minimum_price_cents[\s\S]+DESC/],
     ["name", /normalized_name/],
@@ -362,13 +361,18 @@ test("shop sort contracts are stable and Best Sellers falls back with notice", a
       sql.includes("SELECT product.slug")
     );
     assert.match(pageQuery.sql, order);
-    assert.equal(
-      result.notice,
-      sort === "best-selling"
-        ? "Best Sellers ranking is coming soon. Showing recommended products."
-        : null
-    );
+    // The Best Sellers fallback notice is gone; no sort advertises a ranking.
+    assert.equal(result.notice, null);
   }
+
+  // Best Sellers was removed outright rather than aliased, so the retired sort
+  // is now an unsupported value and never reaches SQL.
+  const pool = shopPool();
+  await assert.rejects(
+    createStorefrontService({ pool }).getProducts({ sort: "best-selling" }),
+    (error) => error.status === 400
+  );
+  assert.equal(pool.queries.length, 0);
 });
 
 test("shop rejects malformed money, ranges, pagination, and sort before SQL", async () => {

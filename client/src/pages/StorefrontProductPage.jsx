@@ -428,7 +428,10 @@ export default function StorefrontProductPage() {
           products={state.data.similarProducts}
         />
       </main>
-      <StorefrontFooter storeDetails={state.data.storeDetails} />
+      <StorefrontFooter
+        storeDetails={state.data.storeDetails}
+        publishedPolicySlugs={state.data.publishedPolicySlugs}
+      />
     </div>
   );
 }

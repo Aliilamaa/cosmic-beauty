@@ -41,6 +41,7 @@ const row = {
 const shell = {
   navigation: { categories: [], brands: [] },
   storeDetails: null,
+  publishedPolicySlugs: ["delivery", "privacy"],
 };
 
 function renderPage(page) {
@@ -274,7 +275,6 @@ describe("guest cart and checkout", () => {
       target: { value: "Beirut" },
     });
     await user.click(screen.getByRole("radio", { name: /Inside Beirut/ }));
-    await user.click(screen.getByRole("radio", { name: /Cash on Delivery/ }));
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Place Order" })).toBeEnabled()
     );
@@ -338,7 +338,6 @@ describe("guest cart and checkout", () => {
     ])
       fireEvent.change(screen.getByLabelText(label), { target: { value } });
     await user.click(screen.getByRole("radio", { name: /Inside Beirut/ }));
-    await user.click(screen.getByRole("radio", { name: /Cash on Delivery/ }));
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Place Order" })).toBeEnabled()
     );
@@ -356,7 +355,7 @@ describe("guest cart and checkout", () => {
     expect(document.body.textContent).not.toMatch(/ORDER_STOCK_CONFLICT/);
   });
 
-  it("presents Whish as deliberately unavailable without blocking COD", async () => {
+  it("offers Cash on Delivery only, with no Whish control or copy", async () => {
     storefrontApi.validateCheckout.mockResolvedValue({
       ...shell,
       items: [row],
@@ -372,13 +371,35 @@ describe("guest cart and checkout", () => {
       customer: {},
     });
     renderPage(<StorefrontCheckoutPage />);
-    const whish = await screen.findByRole("radio", { name: /Whish Money/ });
-    expect(whish).toBeDisabled();
-    expect(whish).not.toBeChecked();
-    expect(screen.getByText("Temporarily unavailable")).toBeInTheDocument();
     expect(
-      screen.getByRole("radio", { name: /Cash on Delivery/ })
-    ).toBeEnabled();
+      await screen.findByRole("heading", { name: "Payment Method" })
+    ).toBeInTheDocument();
+    expect(screen.getByText("Cash on Delivery")).toBeInTheDocument();
+    expect(
+      screen.getByText("Pay when your order arrives.")
+    ).toBeInTheDocument();
+
+    // Whish is deferred: no control, no "coming soon" copy, no mention at all.
+    expect(document.body.textContent).not.toMatch(/whish/i);
+    expect(screen.queryByText(/Temporarily unavailable/i)).toBeNull();
+    expect(screen.queryByText(/coming soon/i)).toBeNull();
+    // A single payment method is a statement, not an operable choice.
+    expect(
+      screen.queryAllByRole("radio", { name: /Cash on Delivery/ })
+    ).toHaveLength(0);
+
+    // The populated Checkout footer carries the published policy links from
+    // its own payload. Awaited because a debounced re-validate briefly clears
+    // the payload between renders.
+    const legal = await screen.findByRole("navigation", {
+      name: "Legal policies",
+    });
+    expect(
+      within(legal).getByRole("link", { name: "Delivery" })
+    ).toHaveAttribute("href", "/delivery-policy");
+    expect(
+      within(legal).getByRole("link", { name: "Privacy" })
+    ).toHaveAttribute("href", "/privacy-policy");
   });
 
   it("reconciles Checkout quantities before displaying authoritative totals", async () => {
@@ -610,7 +631,6 @@ describe("guest cart and checkout", () => {
     await screen.findByRole("heading", { name: "Customer" });
     await user.type(screen.getByLabelText(/Full Name/), "Luna Moon");
     await user.click(screen.getByRole("radio", { name: /Inside Beirut/ }));
-    await user.click(screen.getByRole("radio", { name: /Cash on Delivery/ }));
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Place Order" })).toBeEnabled()
     );

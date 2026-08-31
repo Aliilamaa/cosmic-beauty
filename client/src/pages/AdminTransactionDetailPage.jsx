@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import * as transactionsApi from "../services/adminTransactionsApi.js";
-import { centsToDollars } from "../utils/money.js";
+import { centsStringToDollars } from "../utils/money.js";
 import { paymentMethodLabel } from "../utils/orderLabels.js";
 
-const money = (value, currency) =>
-  `${currency} ${centsToDollars(Number(value))}`;
+// Ledger money is bigint, returned as exact decimal strings. Formatting it
+// without Number() keeps values above Number.MAX_SAFE_INTEGER exact instead of
+// rendering blank.
+const money = (value, currency) => `${currency} ${centsStringToDollars(value)}`;
 const typeLabel = (value) =>
   value === "payment" ? "Payment" : value === "refund" ? "Refund" : value;
 const sourceLabel = (value) =>

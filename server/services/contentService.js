@@ -299,6 +299,18 @@ export function createContentService({ pool }) {
     return policyView(result.rows[0]);
   }
 
+  // The footer needs only the published slugs, so pages that already fetch
+  // their own payload can carry them without a second request. Deliberately
+  // narrower than getPublicLandingContent: no homepage query, and the closed
+  // slug allow-list still bounds the result.
+  async function getPublishedPolicySlugs() {
+    const result = await pool.query(
+      "SELECT DISTINCT slug FROM content_policies"
+    );
+    const published = new Set(result.rows.map((row) => row.slug));
+    return CONTENT_POLICY_SLUGS.filter((slug) => published.has(slug));
+  }
+
   async function getPublicLandingContent() {
     const [homepageResult, policyResult] = await Promise.all([
       pool.query(HOMEPAGE_SELECT),
@@ -325,5 +337,6 @@ export function createContentService({ pool }) {
     getPublicAbout,
     getPublicPolicy,
     getPublicLandingContent,
+    getPublishedPolicySlugs,
   };
 }

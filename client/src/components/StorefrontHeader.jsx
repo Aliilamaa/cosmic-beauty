@@ -223,9 +223,6 @@ export default function StorefrontHeader({ categories, brands, instagramUrl }) {
                 <Link to="/shop?sort=newest" onClick={close}>
                   New Arrivals
                 </Link>
-                <Link to="/shop?sort=best-selling" onClick={close}>
-                  Best Sellers
-                </Link>
               </section>
               {topCategories.map((category) => {
                 const children = categories.filter(

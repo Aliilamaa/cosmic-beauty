@@ -4,6 +4,14 @@ export function createStorefrontController({
   imageService,
   contentService = null,
 }) {
+  // Footers on every storefront page need the published policy slugs. Pages
+  // that fetch their own payload get them from that same response rather than
+  // making a second request.
+  const publishedSlugs = () =>
+    contentService
+      ? contentService.getPublishedPolicySlugs()
+      : Promise.resolve([]);
+
   return {
     async landing(_request, response, next) {
       try {
@@ -22,18 +30,26 @@ export function createStorefrontController({
     },
     async products(request, response, next) {
       try {
+        const [products, publishedPolicySlugs] = await Promise.all([
+          storefrontService.getProducts(request.query),
+          publishedSlugs(),
+        ]);
         response
           .set("Cache-Control", "no-store")
-          .json(await storefrontService.getProducts(request.query));
+          .json({ ...products, publishedPolicySlugs });
       } catch (error) {
         next(error);
       }
     },
     async product(request, response, next) {
       try {
+        const [product, publishedPolicySlugs] = await Promise.all([
+          storefrontService.getProduct(request.params.slug),
+          publishedSlugs(),
+        ]);
         response
           .set("Cache-Control", "no-store")
-          .json(await storefrontService.getProduct(request.params.slug));
+          .json({ ...product, publishedPolicySlugs });
       } catch (error) {
         next(error);
       }
@@ -49,9 +65,13 @@ export function createStorefrontController({
     },
     async checkout(request, response, next) {
       try {
+        const [checkout, publishedPolicySlugs] = await Promise.all([
+          cartService.validateCheckout(request.body),
+          publishedSlugs(),
+        ]);
         response
           .set("Cache-Control", "no-store")
-          .json(await cartService.validateCheckout(request.body));
+          .json({ ...checkout, publishedPolicySlugs });
       } catch (error) {
         next(error);
       }

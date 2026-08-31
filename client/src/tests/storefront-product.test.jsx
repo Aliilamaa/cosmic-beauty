@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -86,6 +92,7 @@ const response = {
   similarProducts: [card("similar")],
   navigation: { categories: [], brands: [] },
   storeDetails: null,
+  publishedPolicySlugs: ["delivery", "privacy"],
 };
 
 function renderPage() {
@@ -327,5 +334,19 @@ describe("public product page", () => {
     expect(
       screen.getByRole("button", { name: /Add Moon Serum to cart/ })
     ).toHaveTextContent(/Add USD 10\.00/);
+  });
+
+  it("renders published legal policy links in the Product footer", async () => {
+    renderPage();
+    await screen.findByRole("heading", { name: "Moon Serum" });
+    const legal = screen.getByRole("navigation", { name: "Legal policies" });
+    expect(
+      within(legal).getByRole("link", { name: "Delivery" })
+    ).toHaveAttribute("href", "/delivery-policy");
+    expect(
+      within(legal).getByRole("link", { name: "Privacy" })
+    ).toHaveAttribute("href", "/privacy-policy");
+    // The slugs ride the Product payload -- no extra request is made for them.
+    expect(storefrontApi.getProduct).toHaveBeenCalledTimes(1);
   });
 });

@@ -462,7 +462,6 @@ export default function StorefrontShopPage() {
               <option value="price-asc">Price: Low to High</option>
               <option value="price-desc">Price: High to Low</option>
               <option value="name">Name: A to Z</option>
-              <option value="best-selling">Best Sellers</option>
             </select>
           </label>
         </div>
@@ -553,7 +552,10 @@ export default function StorefrontShopPage() {
           ) : null}
         </section>
       </main>
-      <StorefrontFooter storeDetails={data.storeDetails} />
+      <StorefrontFooter
+        storeDetails={data.storeDetails}
+        publishedPolicySlugs={data.publishedPolicySlugs}
+      />
       {filtersOpen ? (
         <MobileFilterDialog
           data={data}

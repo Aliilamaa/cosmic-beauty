@@ -12,6 +12,7 @@ import {
 } from "../utils/contentValidation.js";
 import { processContentImage } from "../utils/imageProcessing.js";
 import { createContentService } from "../services/contentService.js";
+import { createStorefrontController } from "../controllers/storefrontController.js";
 import { createContentImageService } from "../services/contentImageService.js";
 import { createContentImageCleanupService } from "../services/contentImageCleanupService.js";
 
@@ -143,6 +144,90 @@ test("Public landing content pins null fallback and published policy order", asy
     homepage: null,
     publishedPolicySlugs: ["delivery", "terms"],
   });
+});
+
+test("Published policy slugs stay bounded by the approved allow-list", async () => {
+  const queries = [];
+  const pool = {
+    async query(sql) {
+      queries.push(sql);
+      return {
+        rows: [{ slug: "terms" }, { slug: "delivery" }, { slug: "outside" }],
+        rowCount: 3,
+      };
+    },
+  };
+  const service = createContentService({ pool });
+  // Narrower than getPublicLandingContent: one query, no homepage read.
+  assert.deepEqual(await service.getPublishedPolicySlugs(), [
+    "delivery",
+    "terms",
+  ]);
+  assert.equal(queries.length, 1);
+  // An unknown slug in the table can never reach a storefront footer.
+  assert.ok(!queries.some((sql) => sql.includes("content_homepage")));
+});
+
+test("Shop, Product and Checkout payloads carry published policy slugs", async () => {
+  const contentService = {
+    getPublishedPolicySlugs: async () => ["delivery", "privacy"],
+  };
+  const controller = createStorefrontController({
+    storefrontService: {
+      getProducts: async () => ({ products: [], storeDetails: {} }),
+      getProduct: async () => ({ product: { slug: "x" }, storeDetails: {} }),
+    },
+    cartService: { validateCheckout: async () => ({ items: [] }) },
+    imageService: {},
+    contentService,
+  });
+
+  for (const [handler, request] of [
+    [controller.products, { query: {} }],
+    [controller.product, { params: { slug: "x" } }],
+    [controller.checkout, { body: {} }],
+  ]) {
+    let payload = null;
+    const response = {
+      set() {
+        return this;
+      },
+      json(body) {
+        payload = body;
+      },
+    };
+    await handler(request, response, (error) => {
+      throw error;
+    });
+    // The footer gets its links from the page's own payload, never a second
+    // request.
+    assert.deepEqual(payload.publishedPolicySlugs, ["delivery", "privacy"]);
+  }
+});
+
+test("Storefront payloads degrade safely when content is unavailable", async () => {
+  const controller = createStorefrontController({
+    storefrontService: { getProducts: async () => ({ products: [] }) },
+    cartService: {},
+    imageService: {},
+    contentService: null,
+  });
+  let payload = null;
+  await controller.products(
+    { query: {} },
+    {
+      set() {
+        return this;
+      },
+      json(body) {
+        payload = body;
+      },
+    },
+    (error) => {
+      throw error;
+    }
+  );
+  assert.deepEqual(payload.publishedPolicySlugs, []);
 });
 
 test("Public policy reads expose only the approved projection", async () => {

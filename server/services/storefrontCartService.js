@@ -80,7 +80,7 @@ function parseItems(input) {
   });
 }
 
-function parseCheckout(input) {
+export function parseCheckout(input) {
   if (!exactKeys(input, ["items", "customer", "deliveryArea", "paymentMethod"]))
     throw new AppError(400, "Invalid checkout.", "INVALID_CHECKOUT");
   const items = parseItems({ items: input.items });
@@ -151,7 +151,7 @@ function checkedTotal(price, quantity) {
   return Number(total);
 }
 
-async function validateCartOnClient(client, items) {
+export async function validateCartOnClient(client, items) {
   const brandsResult = await client.query(
     "SELECT id,name FROM catalog_brands WHERE is_active ORDER BY normalized_name"
   );
@@ -325,7 +325,20 @@ async function validateCartOnClient(client, items) {
   };
 }
 
-function checkoutFields(customer, deliveryArea, paymentMethod) {
+const LEBANON_PHONE_PATTERN = /^\d{7,8}$/;
+
+/**
+ * The single normalization rule for Lebanon phone numbers. Checkout, Order
+ * placement and Track Order all use it so a number stored at Checkout always
+ * matches the same number typed into Track Order.
+ */
+export function normalizeLebanonPhone(value) {
+  if (typeof value !== "string") return null;
+  const normalized = value.replace(/[\s-]/g, "");
+  return LEBANON_PHONE_PATTERN.test(normalized) ? normalized : null;
+}
+
+export function checkoutFields(customer, deliveryArea, paymentMethod) {
   const values = {
     fullName: customer.fullName.trim(),
     phone: customer.phone.replace(/[\s-]/g, ""),
@@ -338,7 +351,7 @@ function checkoutFields(customer, deliveryArea, paymentMethod) {
   if (values.fullName.length < 2 || values.fullName.length > 120)
     fieldErrors.fullName =
       "Full Name must contain between 2 and 120 characters.";
-  if (!/^\d{7,8}$/.test(values.phone))
+  if (!LEBANON_PHONE_PATTERN.test(values.phone))
     fieldErrors.phone = "Enter a valid Lebanon phone number.";
   if (values.email.length > 254 || !EMAIL_PATTERN.test(values.email))
     fieldErrors.email = "Enter a valid Email.";

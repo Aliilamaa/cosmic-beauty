@@ -19,11 +19,17 @@ import AdminProductEditorPage from "./pages/AdminProductEditorPage.jsx";
 import AdminCategoriesPage from "./pages/AdminCategoriesPage.jsx";
 import AdminBrandsPage from "./pages/AdminBrandsPage.jsx";
 import AdminInventoryPage from "./pages/AdminInventoryPage.jsx";
+import AdminOrdersPage from "./pages/AdminOrdersPage.jsx";
+import AdminOrderDetailPage from "./pages/AdminOrderDetailPage.jsx";
 import StorefrontLandingPage from "./pages/StorefrontLandingPage.jsx";
 import StorefrontShopPage from "./pages/StorefrontShopPage.jsx";
 import StorefrontProductPage from "./pages/StorefrontProductPage.jsx";
 import StorefrontCartPage from "./pages/StorefrontCartPage.jsx";
 import StorefrontCheckoutPage from "./pages/StorefrontCheckoutPage.jsx";
+import StorefrontOrderConfirmationPage from "./pages/StorefrontOrderConfirmationPage.jsx";
+import StorefrontTrackOrderPage from "./pages/StorefrontTrackOrderPage.jsx";
+import AdminTransactionsPage from "./pages/AdminTransactionsPage.jsx";
+import AdminTransactionDetailPage from "./pages/AdminTransactionDetailPage.jsx";
 import StorefrontMessagePage from "./pages/StorefrontMessagePage.jsx";
 import { CartProvider } from "./context/CartContext.jsx";
 
@@ -45,6 +51,10 @@ function App() {
         <Route path="/cart" element={<StorefrontCartPage />} />
         <Route path="/checkout" element={<StorefrontCheckoutPage />} />
         <Route
+          path="/order-confirmation"
+          element={<StorefrontOrderConfirmationPage />}
+        />
+        <Route
           path="/about"
           element={
             <StorefrontMessagePage
@@ -53,15 +63,7 @@ function App() {
             />
           }
         />
-        <Route
-          path="/track-order"
-          element={
-            <StorefrontMessagePage
-              title="Track Order"
-              message="Order tracking is coming soon."
-            />
-          }
-        />
+        <Route path="/track-order" element={<StorefrontTrackOrderPage />} />
         <Route path="/admin" element={<AdminAuthBoundary />}>
           <Route path="login" element={<AdminLoginPage />} />
           <Route path="forgot-password" element={<ForgotPasswordPage />} />
@@ -70,13 +72,8 @@ function App() {
           <Route element={<ProtectedRoute />}>
             <Route element={<AdminLayout />}>
               <Route index element={<AdminOverviewPage />} />
-              {["orders"].map((path) => (
-                <Route
-                  key={path}
-                  path={path}
-                  element={<UnavailableAdminSectionPage />}
-                />
-              ))}
+              <Route path="orders" element={<AdminOrdersPage />} />
+              <Route path="orders/:id" element={<AdminOrderDetailPage />} />
               <Route path="products" element={<AdminProductsPage />} />
               <Route path="products/:id" element={<AdminProductEditorPage />} />
               <Route path="categories" element={<AdminCategoriesPage />} />
@@ -86,7 +83,11 @@ function App() {
               <Route element={<AdminOnlyRoute />}>
                 <Route
                   path="transactions"
-                  element={<UnavailableAdminSectionPage />}
+                  element={<AdminTransactionsPage />}
+                />
+                <Route
+                  path="transactions/:id"
+                  element={<AdminTransactionDetailPage />}
                 />
                 <Route
                   path="revenue"

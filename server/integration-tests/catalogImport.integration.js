@@ -78,7 +78,7 @@ test("guarded importer creates a Draft through catalog/image/inventory services 
     dir: migrationsDirectory,
     migrationsTable: "pgmigrations",
     direction: "down",
-    count: 13,
+    count: 15,
     checkOrder: true,
     verbose: false,
   });
@@ -162,7 +162,7 @@ test("guarded importer creates a Draft through catalog/image/inventory services 
       dir: migrationsDirectory,
       migrationsTable: "pgmigrations",
       direction: "down",
-      count: 13,
+      count: 16,
       checkOrder: true,
       verbose: false,
     });
@@ -182,7 +182,7 @@ test("guarded importer creates a Draft through catalog/image/inventory services 
       (SELECT count(*)::integer FROM inventory_history) history,
       (SELECT count(*)::integer FROM catalog_image_cleanup_queue) queued_images`);
     assert.deepEqual(finalState.rows[0], {
-      migrations: 13,
+      migrations: 16,
       categories: 5,
       products: 0,
       users: 0,

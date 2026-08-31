@@ -4,6 +4,7 @@ export default function ConfirmActionDialog({
   message,
   confirmLabel = "Confirm",
   danger = false,
+  pending = false,
   onConfirm,
   onCancel,
 }) {
@@ -18,12 +19,16 @@ export default function ConfirmActionDialog({
   function handleKeyDown(event) {
     if (event.key === "Escape") {
       event.preventDefault();
-      onCancel();
+      if (!pending) onCancel();
     }
     if (event.key === "Tab") {
       const controls = [...dialog.current.querySelectorAll("button")].filter(
         (control) => !control.disabled
       );
+      if (!controls.length) {
+        event.preventDefault();
+        return;
+      }
       const first = controls[0],
         last = controls.at(-1);
       if (event.shiftKey && document.activeElement === first) {
@@ -39,7 +44,9 @@ export default function ConfirmActionDialog({
     <div
       className="dialog-backdrop"
       role="presentation"
-      onMouseDown={(e) => e.target === e.currentTarget && onCancel()}
+      onMouseDown={(e) =>
+        e.target === e.currentTarget && !pending && onCancel()
+      }
     >
       <section
         ref={dialog}
@@ -47,15 +54,27 @@ export default function ConfirmActionDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby="confirm-title"
+        aria-busy={pending}
         onKeyDown={handleKeyDown}
       >
         <h2 id="confirm-title">{title}</h2>
         <p>{message}</p>
         <div className="button-row">
-          <button className={danger ? "danger" : ""} onClick={onConfirm}>
+          <button
+            type="button"
+            className={danger ? "danger" : ""}
+            disabled={pending}
+            onClick={onConfirm}
+          >
             {confirmLabel}
           </button>
-          <button ref={cancel} className="secondary" onClick={onCancel}>
+          <button
+            type="button"
+            ref={cancel}
+            className="secondary"
+            disabled={pending}
+            onClick={onCancel}
+          >
             Cancel
           </button>
         </div>

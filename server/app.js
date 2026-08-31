@@ -16,10 +16,15 @@ import { createCatalogRoutes } from "./routes/catalogRoutes.js";
 import { createInventoryRoutes } from "./routes/inventoryRoutes.js";
 import { createEmailWebhookRoutes } from "./routes/emailWebhookRoutes.js";
 import { createStorefrontRoutes } from "./routes/storefrontRoutes.js";
+import { createTransactionRoutes } from "./routes/transactionRoutes.js";
+import { createTrackOrderService } from "./services/trackOrderService.js";
+import { createTransactionService } from "./services/transactionService.js";
 import { createAdminUserService } from "./services/adminUserService.js";
 import { createAuthService } from "./services/authService.js";
 import {
   createLoginRateLimitService,
+  createOrderRateLimitService,
+  createTrackOrderRateLimitService,
   createPasswordRecoveryRateLimitService,
 } from "./services/loginRateLimitService.js";
 import { createStoreDetailsService } from "./services/storeDetailsService.js";
@@ -32,6 +37,11 @@ import { createRecommendationService } from "./services/recommendationService.js
 import { createStorefrontService } from "./services/storefrontService.js";
 import { createStorefrontCartService } from "./services/storefrontCartService.js";
 import { assertImageStorageAdapter } from "./services/imageStorageAdapter.js";
+import { createOrderService } from "./services/orderService.js";
+import {
+  createAdminOrderRoutes,
+  createPublicOrderRoutes,
+} from "./routes/orderRoutes.js";
 
 const REQUEST_BODY_LIMIT = "100kb";
 
@@ -64,6 +74,14 @@ export function createApp({
       pool,
       hmacKey: authConfig.rateLimitHmacKey,
     });
+  const orderRateLimitService = createOrderRateLimitService({
+    pool,
+    hmacKey: authConfig.rateLimitHmacKey,
+  });
+  const trackOrderRateLimitService = createTrackOrderRateLimitService({
+    pool,
+    hmacKey: authConfig.rateLimitHmacKey,
+  });
   const authService = createAuthService({ pool, authConfig, rateLimitService });
   const adminUserService = createAdminUserService({
     pool,
@@ -99,10 +117,26 @@ export function createApp({
   const recommendationService = createRecommendationService({ pool });
   const storefrontService = createStorefrontService({ pool });
   const cartService = createStorefrontCartService({ pool });
+  const orderService = createOrderService({
+    pool,
+    emailDeliveryService,
+    orderRateLimitService,
+  });
+  const trackOrderService = createTrackOrderService({
+    pool,
+    trackOrderRateLimitService,
+  });
+  const transactionService = createTransactionService({ pool });
   app.use(
     "/api/storefront",
-    createStorefrontRoutes({ storefrontService, cartService, imageService })
+    createStorefrontRoutes({
+      storefrontService,
+      cartService,
+      imageService,
+      trackOrderService,
+    })
   );
+  app.use("/api/storefront/orders", createPublicOrderRoutes({ orderService }));
   app.use(
     "/api/admin/catalog",
     createCatalogRoutes({
@@ -140,6 +174,19 @@ export function createApp({
       csrfProtection,
       requireTrustedOrigin,
     })
+  );
+  app.use(
+    "/api/admin/orders",
+    createAdminOrderRoutes({
+      orderService,
+      authenticateAdmin,
+      csrfProtection,
+      requireTrustedOrigin,
+    })
+  );
+  app.use(
+    "/api/admin/transactions",
+    createTransactionRoutes({ transactionService, authenticateAdmin })
   );
   app.use(
     "/api/admin/users",

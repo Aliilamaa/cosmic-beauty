@@ -1,0 +1,944 @@
+import { createHash, randomBytes } from "node:crypto";
+import { AppError } from "../utils/appError.js";
+import { createId } from "../utils/authTokens.js";
+import { recordAudit } from "./auditService.js";
+import {
+  checkoutFields,
+  parseCheckout,
+  validateCartOnClient,
+} from "./storefrontCartService.js";
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const TRANSITIONS = Object.freeze({
+  placed: new Set(["confirmed", "denied"]),
+  confirmed: new Set(["out_for_delivery", "denied"]),
+  out_for_delivery: new Set(["delivered", "denied"]),
+  delivered: new Set(),
+  denied: new Set(),
+  refunded: new Set(),
+});
+
+function publicError(status, message, code, details) {
+  const error = new AppError(status, message, code);
+  if (details) error.details = details;
+  return error;
+}
+
+function trackingId() {
+  let value = BigInt(`0x${randomBytes(13).toString("hex")}`);
+  let encoded = "";
+  for (let index = 0; index < 20; index += 1) {
+    encoded = CROCKFORD[Number(value & 31n)] + encoded;
+    value >>= 5n;
+  }
+  return `CB-${encoded}`;
+}
+
+function safeMoney(value) {
+  const number = Number(value);
+  if (!Number.isSafeInteger(number)) throw new Error("Order total is unsafe");
+  return number;
+}
+
+function normalizeIntent(parsed) {
+  const { values, fieldErrors } = checkoutFields(
+    parsed.customer,
+    parsed.deliveryArea,
+    parsed.paymentMethod
+  );
+  if (Object.keys(fieldErrors).length)
+    throw publicError(
+      422,
+      "Correct the highlighted Checkout fields.",
+      "CHECKOUT_VALIDATION_FAILED",
+      { fields: fieldErrors }
+    );
+  return { ...parsed, customer: values };
+}
+
+function fingerprint(intent) {
+  return createHash("sha256")
+    .update(JSON.stringify(intent), "utf8")
+    .digest("hex");
+}
+
+function selectionsSnapshot(values = []) {
+  return values.map(({ optionName, value }) => ({ optionName, value }));
+}
+
+async function loadPublicOrder(client, id) {
+  const order = await client.query("SELECT * FROM orders WHERE id=$1", [id]);
+  if (!order.rowCount) return null;
+  const items = await client.query(
+    `SELECT display_order,product_name_snapshot,sellable_mode_snapshot,
+            set_type_snapshot,selected_options_snapshot,regular_price_cents,
+            sale_price_cents,unit_price_cents,quantity,line_total_cents
+       FROM order_items WHERE order_id=$1 ORDER BY display_order`,
+    [id]
+  );
+  const row = order.rows[0];
+  return {
+    trackingId: row.tracking_id,
+    status: row.status,
+    paymentMethod: row.payment_method,
+    paymentStatus: row.payment_status,
+    placedAt: row.placed_at,
+    deliveryArea: row.delivery_area,
+    deliveryFeeCents: row.delivery_fee_cents,
+    subtotalCents: safeMoney(row.subtotal_cents),
+    totalCents: safeMoney(row.total_cents),
+    items: items.rows.map((item) => ({
+      name: item.product_name_snapshot,
+      sellableMode: item.sellable_mode_snapshot,
+      setType: item.set_type_snapshot,
+      selections: item.selected_options_snapshot,
+      regularPriceCents: item.regular_price_cents,
+      salePriceCents: item.sale_price_cents,
+      unitPriceCents: item.unit_price_cents,
+      quantity: item.quantity,
+      lineTotalCents: safeMoney(item.line_total_cents),
+    })),
+  };
+}
+
+async function existingIdempotency(queryable, key, requestFingerprint) {
+  const result = await queryable.query(
+    "SELECT id,request_fingerprint FROM orders WHERE idempotency_key=$1",
+    [key]
+  );
+  if (!result.rowCount) return null;
+  if (result.rows[0].request_fingerprint.trim() !== requestFingerprint)
+    throw publicError(
+      409,
+      "This placement key was already used for a different Checkout.",
+      "IDEMPOTENCY_CONFLICT"
+    );
+  return loadPublicOrder(queryable, result.rows[0].id);
+}
+
+async function resolveProducts(client, items) {
+  const products = new Map();
+  for (const slug of [...new Set(items.map(({ slug }) => slug))].sort()) {
+    const result = await client.query(
+      `SELECT id,slug,name,sellable_mode,set_type,simple_sku
+         FROM catalog_products WHERE slug=$1 AND status='active' FOR UPDATE`,
+      [slug]
+    );
+    if (!result.rowCount)
+      throw publicError(
+        409,
+        "An item is no longer available.",
+        "ORDER_ITEM_UNAVAILABLE"
+      );
+    products.set(slug, result.rows[0]);
+  }
+  return items.map((item) => ({ item, product: products.get(item.slug) }));
+}
+
+async function resolveVariant(client, product, item) {
+  const key = item.selections
+    .map(({ optionValueId }) => optionValueId)
+    .sort()
+    .join(",");
+  const result = await client.query(
+    `SELECT id,sku FROM product_variants
+     WHERE product_id=$1 AND is_active AND combination_key=$2 FOR UPDATE`,
+    [product.id, key]
+  );
+  if (result.rowCount !== 1)
+    throw publicError(
+      409,
+      "Selected product Options are no longer available.",
+      "ORDER_VARIATION_UNAVAILABLE"
+    );
+  return result.rows[0];
+}
+
+async function resolveCustomComponents(client, product, orderQuantity) {
+  const result = await client.query(
+    `SELECT relation.display_order,relation.required_quantity,relation.component_sku,
+            registry.product_id,registry.variant_id,
+            COALESCE(simple_product.name,variant_product.name) product_name,
+            COALESCE(simple_product.id,variant_product.id) owner_product_id,
+            COALESCE((SELECT jsonb_agg(jsonb_build_object('optionName',option_type.name,'value',option_value.value)
+              ORDER BY option_type.display_order)
+              FROM variant_option_values assignment
+              JOIN product_option_types option_type ON option_type.id=assignment.option_type_id
+              JOIN product_option_values option_value ON option_value.id=assignment.option_value_id
+              WHERE assignment.variant_id=registry.variant_id),'[]'::jsonb) selections
+       FROM product_set_components relation
+       JOIN catalog_skus registry ON registry.sku=relation.component_sku
+       LEFT JOIN catalog_products simple_product ON simple_product.id=registry.product_id
+       LEFT JOIN product_variants variant ON variant.id=registry.variant_id
+       LEFT JOIN catalog_products variant_product ON variant_product.id=variant.product_id
+      WHERE relation.set_product_id=$1 ORDER BY relation.display_order FOR SHARE OF relation`,
+    [product.id]
+  );
+  if (result.rowCount < 2)
+    throw publicError(
+      409,
+      "Custom Set contents are no longer available.",
+      "ORDER_SET_UNAVAILABLE"
+    );
+  for (const ownerId of [
+    ...new Set(result.rows.map((row) => row.owner_product_id)),
+  ].sort())
+    await client.query(
+      "SELECT id FROM catalog_products WHERE id=$1 AND status='active' FOR SHARE",
+      [ownerId]
+    );
+  return result.rows.map((row) => ({
+    ...row,
+    totalQuantity: row.required_quantity * orderQuantity,
+  }));
+}
+
+function addDemand(map, owner, quantity) {
+  const kind = owner.variant_id ? "variant" : "simple";
+  const id = owner.variant_id ?? owner.product_id;
+  const key = `${kind}:${id}`;
+  const current = map.get(key);
+  if (current) current.quantity += quantity;
+  else
+    map.set(key, {
+      key,
+      kind,
+      id,
+      productId: owner.product_id ?? null,
+      variantId: owner.variant_id ?? null,
+      productName: owner.product_name,
+      sku: owner.sku,
+      quantity,
+    });
+}
+
+async function resolveOrderLines(client, resolved, cartRows) {
+  const demands = new Map();
+  const lines = [];
+  for (const [index, entry] of resolved.entries()) {
+    const { item, product } = entry;
+    const cart = cartRows[index];
+    let variant = null;
+    let sku = product.simple_sku;
+    let components = [];
+    if (product.sellable_mode === "configurable") {
+      variant = await resolveVariant(client, product, item);
+      sku = variant.sku;
+      addDemand(
+        demands,
+        {
+          variant_id: variant.id,
+          product_name: product.name,
+          sku,
+        },
+        item.quantity
+      );
+    } else if (product.set_type === "custom") {
+      components = await resolveCustomComponents(
+        client,
+        product,
+        item.quantity
+      );
+      for (const component of components)
+        addDemand(
+          demands,
+          {
+            product_id: component.product_id,
+            variant_id: component.variant_id,
+            product_name: component.product_name,
+            sku: component.component_sku,
+          },
+          component.totalQuantity
+        );
+    } else {
+      addDemand(
+        demands,
+        {
+          product_id: product.id,
+          product_name: product.name,
+          sku,
+        },
+        item.quantity
+      );
+    }
+    lines.push({ item, product, cart, variant, sku, components });
+  }
+  return {
+    lines,
+    demands: [...demands.values()].sort((a, b) => a.key.localeCompare(b.key)),
+  };
+}
+
+async function lockInventory(client, demands) {
+  for (const demand of demands) {
+    const result = await client.query(
+      demand.kind === "simple"
+        ? "SELECT on_hand_quantity,reserved_quantity,available_quantity,version FROM simple_inventory_levels WHERE product_id=$1 FOR UPDATE"
+        : "SELECT on_hand_quantity,reserved_quantity,available_quantity,version FROM inventory_levels WHERE variant_id=$1 FOR UPDATE",
+      [demand.id]
+    );
+    if (!result.rowCount || result.rows[0].available_quantity < demand.quantity)
+      throw publicError(
+        409,
+        `${demand.productName} no longer has enough availability.`,
+        "ORDER_STOCK_CONFLICT"
+      );
+    demand.level = result.rows[0];
+  }
+}
+
+async function insertOrderRow(client, values) {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const publicId = trackingId();
+    await client.query("SAVEPOINT order_tracking_retry");
+    try {
+      const result = await client.query(
+        `INSERT INTO orders
+          (id,tracking_id,idempotency_key,request_fingerprint,payment_method,
+           customer_name,customer_phone,customer_email,delivery_address,
+           delivery_area_text,delivery_notes,delivery_area,delivery_fee_cents,
+           subtotal_cents,total_cents)
+         VALUES($1,$2,$3,$4,'cash_on_delivery',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+         RETURNING placed_at`,
+        [
+          values.id,
+          publicId,
+          values.key,
+          values.fingerprint,
+          values.customer.fullName,
+          values.customer.phone,
+          values.customer.email,
+          values.customer.address,
+          values.customer.area,
+          values.customer.notes || null,
+          values.deliveryArea,
+          values.deliveryFee,
+          values.subtotal,
+          values.total,
+        ]
+      );
+      await client.query("RELEASE SAVEPOINT order_tracking_retry");
+      return { trackingId: publicId, placedAt: result.rows[0].placed_at };
+    } catch (error) {
+      await client.query("ROLLBACK TO SAVEPOINT order_tracking_retry");
+      if (
+        error.code !== "23505" ||
+        error.constraint !== "orders_tracking_id_key"
+      )
+        throw error;
+    }
+  }
+  throw new Error("Unique Order tracking ID could not be generated");
+}
+
+async function deductInventory(client, orderId, demands) {
+  for (const demand of demands) {
+    const historyId = createId();
+    const after = demand.level.on_hand_quantity - demand.quantity;
+    await client.query(
+      `INSERT INTO inventory_history
+        (id,request_id,product_id,variant_id,on_hand_before,on_hand_change,on_hand_after,
+         reserved_before,reserved_change,reserved_after,available_before,available_after,
+         source,reason,source_reference_type,source_reference_id)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,0,$8,$9,$10,'order_placement','order_placement','order',$11)`,
+      [
+        historyId,
+        createId(),
+        demand.productId,
+        demand.variantId,
+        demand.level.on_hand_quantity,
+        -demand.quantity,
+        after,
+        demand.level.reserved_quantity,
+        demand.level.available_quantity,
+        after - demand.level.reserved_quantity,
+        orderId,
+      ]
+    );
+    await client.query(
+      demand.kind === "simple"
+        ? "UPDATE simple_inventory_levels SET on_hand_quantity=$2,last_history_id=$3,version=version+1,updated_at=now() WHERE product_id=$1"
+        : "UPDATE inventory_levels SET on_hand_quantity=$2,last_history_id=$3,version=version+1,updated_at=now() WHERE variant_id=$1",
+      [demand.id, after, historyId]
+    );
+    await client.query(
+      `INSERT INTO order_inventory_allocations
+        (id,order_id,product_id,variant_id,sellable_kind_snapshot,product_name_snapshot,
+         sku_snapshot,quantity,placement_history_id)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [
+        createId(),
+        orderId,
+        demand.productId,
+        demand.variantId,
+        demand.kind,
+        demand.productName,
+        demand.sku,
+        demand.quantity,
+        historyId,
+      ]
+    );
+  }
+}
+
+function mapAdminOrder(row) {
+  return {
+    id: row.id,
+    trackingId: row.tracking_id,
+    status: row.status,
+    paymentMethod: row.payment_method,
+    paymentStatus: row.payment_status,
+    inventoryStatus: row.inventory_status,
+    customer: {
+      fullName: row.customer_name,
+      phone: row.customer_phone,
+      email: row.customer_email,
+      address: row.delivery_address,
+      area: row.delivery_area_text,
+      notes: row.delivery_notes ?? "",
+    },
+    deliveryArea: row.delivery_area,
+    deliveryFeeCents: row.delivery_fee_cents,
+    subtotalCents: safeMoney(row.subtotal_cents),
+    totalCents: safeMoney(row.total_cents),
+    placedAt: row.placed_at,
+    updatedAt: row.updated_at,
+    version: row.version,
+  };
+}
+
+export function createOrderService({
+  pool,
+  emailDeliveryService,
+  orderRateLimitService,
+}) {
+  async function placeOrder(input, idempotencyKey, sourceAddress) {
+    if (
+      typeof idempotencyKey !== "string" ||
+      !UUID_PATTERN.test(idempotencyKey)
+    )
+      throw publicError(
+        400,
+        "A valid Idempotency-Key is required.",
+        "INVALID_IDEMPOTENCY_KEY"
+      );
+    const intent = normalizeIntent(parseCheckout(input));
+    if (intent.paymentMethod === "whish")
+      throw publicError(
+        409,
+        "Whish payment is not available yet.",
+        "PAYMENT_METHOD_UNAVAILABLE"
+      );
+    const requestFingerprint = fingerprint(intent);
+    const replay = await existingIdempotency(
+      pool,
+      idempotencyKey,
+      requestFingerprint
+    );
+    if (replay) return { order: replay, replayed: true };
+    if (!emailDeliveryService)
+      throw publicError(
+        503,
+        "Order confirmation is temporarily unavailable.",
+        "ORDER_EMAIL_UNAVAILABLE"
+      );
+    const rateIdentity = {
+      email: intent.customer.email,
+      phone: intent.customer.phone,
+      sourceAddress,
+    };
+    await orderRateLimitService.assertAllowed(rateIdentity);
+    await orderRateLimitService.recordAttempt(rateIdentity);
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const resolved = await resolveProducts(client, intent.items);
+      const lockedReplay = await existingIdempotency(
+        client,
+        idempotencyKey,
+        requestFingerprint
+      );
+      if (lockedReplay) {
+        await client.query("COMMIT");
+        return { order: lockedReplay, replayed: true };
+      }
+      const cart = await validateCartOnClient(client, intent.items);
+      const invalid = cart.items.find(
+        (row, index) =>
+          row.status !== "valid" ||
+          row.effectiveQuantity !== intent.items[index].quantity
+      );
+      if (invalid)
+        throw publicError(
+          409,
+          invalid.message || "Cart availability changed.",
+          "ORDER_CART_CHANGED",
+          { line: invalid.index }
+        );
+      const store = await client.query(
+        "SELECT beirut_delivery_fee_cents,outside_beirut_delivery_fee_cents FROM store_details WHERE id=1 FOR SHARE"
+      );
+      if (!store.rowCount)
+        throw publicError(
+          409,
+          "Delivery is temporarily unavailable.",
+          "DELIVERY_UNAVAILABLE"
+        );
+      const deliveryFee =
+        intent.deliveryArea === "beirut"
+          ? store.rows[0].beirut_delivery_fee_cents
+          : store.rows[0].outside_beirut_delivery_fee_cents;
+      const total = cart.subtotalCents + deliveryFee;
+      if (!Number.isSafeInteger(total))
+        throw publicError(
+          400,
+          "Order total is too large.",
+          "INVALID_ORDER_TOTAL"
+        );
+      const resolvedLines = await resolveOrderLines(
+        client,
+        resolved,
+        cart.items
+      );
+      await lockInventory(client, resolvedLines.demands);
+      const concurrentReplay = await existingIdempotency(
+        client,
+        idempotencyKey,
+        requestFingerprint
+      );
+      if (concurrentReplay) {
+        await client.query("COMMIT");
+        return { order: concurrentReplay, replayed: true };
+      }
+      const orderId = createId();
+      await insertOrderRow(client, {
+        id: orderId,
+        key: idempotencyKey,
+        fingerprint: requestFingerprint,
+        customer: intent.customer,
+        deliveryArea: intent.deliveryArea,
+        deliveryFee,
+        subtotal: cart.subtotalCents,
+        total,
+      });
+      for (const [index, line] of resolvedLines.lines.entries()) {
+        const itemId = createId();
+        await client.query(
+          `INSERT INTO order_items
+            (id,order_id,display_order,product_id,variant_id,product_name_snapshot,
+             sellable_mode_snapshot,set_type_snapshot,sku_snapshot,selected_options_snapshot,
+             regular_price_cents,sale_price_cents,unit_price_cents,quantity,line_total_cents)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+          [
+            itemId,
+            orderId,
+            index,
+            line.product.id,
+            line.variant?.id ?? null,
+            line.product.name,
+            line.product.sellable_mode,
+            line.product.set_type,
+            line.sku,
+            JSON.stringify(selectionsSnapshot(line.cart.selections)),
+            line.cart.regularPriceCents,
+            line.cart.salePriceCents,
+            line.cart.unitPriceCents,
+            line.item.quantity,
+            line.cart.lineTotalCents,
+          ]
+        );
+        for (const component of line.components)
+          await client.query(
+            `INSERT INTO order_item_components
+              (id,order_item_id,display_order,product_id,variant_id,product_name_snapshot,
+               sku_snapshot,selected_options_snapshot,required_quantity_per_set,total_quantity)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+            [
+              createId(),
+              itemId,
+              component.display_order,
+              component.product_id,
+              component.variant_id,
+              component.product_name,
+              component.component_sku,
+              JSON.stringify(component.selections),
+              component.required_quantity,
+              component.totalQuantity,
+            ]
+          );
+      }
+      await deductInventory(client, orderId, resolvedLines.demands);
+      await client.query(
+        `INSERT INTO order_status_history(id,order_id,event_type,to_value)
+         VALUES($1,$2,'order_status','placed')`,
+        [createId(), orderId]
+      );
+      await emailDeliveryService.enqueue(client, {
+        messageType: "order_confirmation",
+        recipientEmail: intent.customer.email,
+        templateData: {
+          recipientName: intent.customer.fullName,
+          orderReference: (
+            await client.query("SELECT tracking_id FROM orders WHERE id=$1", [
+              orderId,
+            ])
+          ).rows[0].tracking_id,
+          summary: `Total: USD ${(total / 100).toFixed(2)}. Payment: Cash on Delivery.`,
+        },
+        deduplicationKey: `order-confirmation/${orderId}`,
+        sourceReferenceType: "order",
+        sourceReferenceId: orderId,
+      });
+      await client.query("COMMIT");
+      return { order: await loadPublicOrder(pool, orderId), replayed: false };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      if (
+        error.code === "23505" &&
+        error.constraint === "orders_idempotency_key_key"
+      ) {
+        const concurrent = await existingIdempotency(
+          pool,
+          idempotencyKey,
+          requestFingerprint
+        );
+        if (concurrent) return { order: concurrent, replayed: true };
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async function listOrders(query = {}) {
+    const allowed = new Set(["status", "paymentStatus", "q", "page", "limit"]);
+    if (Object.keys(query).some((key) => !allowed.has(key)))
+      throw publicError(400, "Unsupported Order query.", "INVALID_ORDER_QUERY");
+    const page = query.page === undefined ? 1 : Number(query.page);
+    const limit = query.limit === undefined ? 25 : Number(query.limit);
+    if (
+      !Number.isInteger(page) ||
+      page < 1 ||
+      !Number.isInteger(limit) ||
+      limit < 1 ||
+      limit > 100
+    )
+      throw publicError(
+        400,
+        "Order pagination is invalid.",
+        "INVALID_ORDER_QUERY"
+      );
+    const values = [];
+    const where = [];
+    if (query.status) {
+      values.push(query.status);
+      where.push(`status=$${values.length}`);
+    }
+    if (query.paymentStatus) {
+      values.push(query.paymentStatus);
+      where.push(`payment_status=$${values.length}`);
+    }
+    if (query.q) {
+      values.push(`%${String(query.q).trim().slice(0, 160)}%`);
+      where.push(
+        `(tracking_id ILIKE $${values.length} OR customer_name ILIKE $${values.length} OR customer_email ILIKE $${values.length} OR customer_phone ILIKE $${values.length})`
+      );
+    }
+    const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
+    const count = await pool.query(
+      `SELECT count(*)::integer count FROM orders ${clause}`,
+      values
+    );
+    values.push(limit, (page - 1) * limit);
+    const result = await pool.query(
+      `SELECT * FROM orders ${clause} ORDER BY placed_at DESC,id DESC LIMIT $${values.length - 1} OFFSET $${values.length}`,
+      values
+    );
+    return {
+      orders: result.rows.map(mapAdminOrder),
+      pagination: { page, limit, total: count.rows[0].count },
+    };
+  }
+
+  async function getOrder(id) {
+    if (!UUID_PATTERN.test(id))
+      throw publicError(404, "Order not found", "NOT_FOUND");
+    const order = await pool.query("SELECT * FROM orders WHERE id=$1", [id]);
+    if (!order.rowCount) throw publicError(404, "Order not found", "NOT_FOUND");
+    const [items, components, history] = await Promise.all([
+      pool.query(
+        "SELECT * FROM order_items WHERE order_id=$1 ORDER BY display_order",
+        [id]
+      ),
+      pool.query(
+        `SELECT component.* FROM order_item_components component JOIN order_items item ON item.id=component.order_item_id WHERE item.order_id=$1 ORDER BY item.display_order,component.display_order`,
+        [id]
+      ),
+      pool.query(
+        "SELECT * FROM order_status_history WHERE order_id=$1 ORDER BY occurred_at,id",
+        [id]
+      ),
+    ]);
+    return {
+      order: mapAdminOrder(order.rows[0]),
+      items: items.rows,
+      components: components.rows,
+      history: history.rows,
+    };
+  }
+
+  async function updateStatus(id, input, actorUserId) {
+    if (!UUID_PATTERN.test(id))
+      throw publicError(404, "Order not found", "NOT_FOUND");
+    if (
+      !input ||
+      Object.keys(input).some(
+        (key) => !["expectedVersion", "status", "reason"].includes(key)
+      ) ||
+      !Number.isInteger(input.expectedVersion) ||
+      typeof input.status !== "string" ||
+      (input.reason !== undefined &&
+        (typeof input.reason !== "string" || input.reason.trim().length > 500))
+    )
+      throw publicError(
+        400,
+        "Invalid Order status request.",
+        "INVALID_ORDER_STATUS"
+      );
+    if (input.status === "refunded")
+      throw publicError(
+        409,
+        "Refund processing is not available yet.",
+        "REFUND_DEFERRED"
+      );
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const current = await client.query(
+        "SELECT * FROM orders WHERE id=$1 FOR UPDATE",
+        [id]
+      );
+      if (!current.rowCount)
+        throw publicError(404, "Order not found", "NOT_FOUND");
+      const order = current.rows[0];
+      if (order.version !== input.expectedVersion)
+        throw publicError(
+          409,
+          "The Order changed. Reload and try again.",
+          "ORDER_CONFLICT"
+        );
+      if (!TRANSITIONS[order.status]?.has(input.status))
+        throw publicError(
+          409,
+          "That Order status transition is not allowed.",
+          "INVALID_ORDER_TRANSITION"
+        );
+      let inventoryStatus = order.inventory_status;
+      if (input.status === "denied") {
+        const allocations = await client.query(
+          "SELECT * FROM order_inventory_allocations WHERE order_id=$1 ORDER BY sellable_kind_snapshot,COALESCE(product_id,variant_id),id FOR UPDATE",
+          [id]
+        );
+        if (
+          inventoryStatus !== "deducted" ||
+          allocations.rows.some((row) => row.state !== "deducted")
+        )
+          throw publicError(
+            409,
+            "Order inventory was already resolved.",
+            "ORDER_INVENTORY_RESOLVED"
+          );
+        for (const allocation of allocations.rows) {
+          const ownerId = allocation.product_id ?? allocation.variant_id;
+          const simple = allocation.sellable_kind_snapshot === "simple";
+          const level = await client.query(
+            simple
+              ? "SELECT on_hand_quantity,reserved_quantity,available_quantity FROM simple_inventory_levels WHERE product_id=$1 FOR UPDATE"
+              : "SELECT on_hand_quantity,reserved_quantity,available_quantity FROM inventory_levels WHERE variant_id=$1 FOR UPDATE",
+            [ownerId]
+          );
+          if (!level.rowCount)
+            throw new Error("Order inventory owner is missing");
+          const before = level.rows[0];
+          const after = before.on_hand_quantity + allocation.quantity;
+          const historyId = createId();
+          await client.query(
+            `INSERT INTO inventory_history
+              (id,request_id,product_id,variant_id,on_hand_before,on_hand_change,on_hand_after,
+               reserved_before,reserved_change,reserved_after,available_before,available_after,
+               source,reason,source_reference_type,source_reference_id,actor_user_id)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,0,$8,$9,$10,'order_denial_return','order_denial_return','order',$11,$12)`,
+            [
+              historyId,
+              createId(),
+              allocation.product_id,
+              allocation.variant_id,
+              before.on_hand_quantity,
+              allocation.quantity,
+              after,
+              before.reserved_quantity,
+              before.available_quantity,
+              after - before.reserved_quantity,
+              id,
+              actorUserId,
+            ]
+          );
+          await client.query(
+            simple
+              ? "UPDATE simple_inventory_levels SET on_hand_quantity=$2,last_history_id=$3,version=version+1,updated_at=now(),updated_by_user_id=$4 WHERE product_id=$1"
+              : "UPDATE inventory_levels SET on_hand_quantity=$2,last_history_id=$3,version=version+1,updated_at=now(),updated_by_user_id=$4 WHERE variant_id=$1",
+            [ownerId, after, historyId, actorUserId]
+          );
+          await client.query(
+            "UPDATE order_inventory_allocations SET state='restocked',reversal_history_id=$2,updated_at=now() WHERE id=$1",
+            [allocation.id, historyId]
+          );
+        }
+        inventoryStatus = "restocked";
+      } else if (input.status === "delivered") {
+        await client.query(
+          "UPDATE order_inventory_allocations SET state='consumed',updated_at=now() WHERE order_id=$1 AND state='deducted'",
+          [id]
+        );
+        inventoryStatus = "consumed";
+      }
+      const updated = await client.query(
+        `UPDATE orders SET status=$2::varchar,inventory_status=$3::varchar,version=version+1,updated_at=now(),
+           denied_at=CASE WHEN $2::varchar='denied' THEN now() ELSE denied_at END,
+           delivered_at=CASE WHEN $2::varchar='delivered' THEN now() ELSE delivered_at END,
+           inventory_restocked_at=CASE WHEN $3::varchar='restocked' THEN now() ELSE inventory_restocked_at END
+         WHERE id=$1 RETURNING *`,
+        [id, input.status, inventoryStatus]
+      );
+      await client.query(
+        `INSERT INTO order_status_history(id,order_id,event_type,from_value,to_value,reason,actor_user_id)
+         VALUES($1,$2,'order_status',$3,$4,$5,$6)`,
+        [
+          createId(),
+          id,
+          order.status,
+          input.status,
+          input.reason?.trim() || null,
+          actorUserId,
+        ]
+      );
+      await recordAudit(client, {
+        actorUserId,
+        action: `order.${input.status}`,
+        targetType: "order",
+        targetId: id,
+        metadata: { trackingId: order.tracking_id },
+      });
+      await client.query("COMMIT");
+      return { order: mapAdminOrder(updated.rows[0]) };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async function updatePayment(id, input, actorUserId) {
+    if (!UUID_PATTERN.test(id))
+      throw publicError(404, "Order not found", "NOT_FOUND");
+    if (
+      !input ||
+      Object.keys(input).some(
+        (key) =>
+          !["expectedVersion", "status", "externalReference"].includes(key)
+      ) ||
+      !Number.isInteger(input.expectedVersion) ||
+      input.status !== "paid" ||
+      (input.externalReference !== undefined &&
+        typeof input.externalReference !== "string")
+    )
+      throw publicError(
+        409,
+        "That payment transition is not available.",
+        "INVALID_PAYMENT_TRANSITION"
+      );
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const current = await client.query(
+        "SELECT * FROM orders WHERE id=$1 FOR UPDATE",
+        [id]
+      );
+      if (!current.rowCount)
+        throw publicError(404, "Order not found", "NOT_FOUND");
+      const order = current.rows[0];
+      if (order.version !== input.expectedVersion)
+        throw publicError(
+          409,
+          "The Order changed. Reload and try again.",
+          "ORDER_CONFLICT"
+        );
+      if (
+        order.payment_method !== "cash_on_delivery" ||
+        order.payment_status !== "pending" ||
+        order.status !== "delivered"
+      )
+        throw publicError(
+          409,
+          "Cash on Delivery can be marked Paid only after delivery.",
+          "INVALID_PAYMENT_TRANSITION"
+        );
+      const reference = input.externalReference?.trim() || null;
+      if (reference && reference.length > 160)
+        throw publicError(
+          400,
+          "Payment reference is invalid.",
+          "INVALID_PAYMENT_TRANSITION"
+        );
+      const updated = await client.query(
+        "UPDATE orders SET payment_status='paid',payment_external_reference=$2,paid_at=now(),version=version+1,updated_at=now() WHERE id=$1 RETURNING *",
+        [id, reference]
+      );
+      // The financial event is recorded in the same transaction as the payment
+      // transition, so the two can never diverge. Amounts come from the Order
+      // snapshot, never from the client, and a partial unique index makes a
+      // second payment for this Order impossible even under concurrency.
+      await client.query(
+        `INSERT INTO transactions
+          (id,order_id,order_tracking_id_snapshot,type,payment_method,
+           amount_cents,subtotal_cents,delivery_fee_cents,currency,source,
+           actor_user_id)
+         VALUES($1,$2,$3,'payment',$4,$5,$6,$7,$8,'admin_cod_remittance',$9)`,
+        [
+          createId(),
+          id,
+          order.tracking_id,
+          order.payment_method,
+          order.total_cents,
+          order.subtotal_cents,
+          order.delivery_fee_cents,
+          order.currency,
+          actorUserId,
+        ]
+      );
+      await client.query(
+        "INSERT INTO order_status_history(id,order_id,event_type,from_value,to_value,actor_user_id) VALUES($1,$2,'payment_status','pending','paid',$3)",
+        [createId(), id, actorUserId]
+      );
+      await recordAudit(client, {
+        actorUserId,
+        action: "order.payment_paid",
+        targetType: "order",
+        targetId: id,
+        metadata: { trackingId: order.tracking_id },
+      });
+      await client.query("COMMIT");
+      return { order: mapAdminOrder(updated.rows[0]) };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  return { placeOrder, listOrders, getOrder, updateStatus, updatePayment };
+}

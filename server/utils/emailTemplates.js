@@ -2,6 +2,7 @@ const TEMPLATE_KEYS = Object.freeze({
   admin_account_setup: "admin-account-setup-v2",
   admin_password_reset: "admin-password-reset-v2",
   customer_order_placed: "customer-order-placed-v2",
+  order_confirmation: "order-confirmation-v2",
   customer_order_cancelled: "customer-order-cancelled-v2",
   customer_refund_completed: "customer-refund-completed-v2",
   internal_new_order: "internal-new-order-v2",
@@ -140,7 +141,8 @@ function templateContent(messageType, payload) {
         action: { label: "Reset password", url },
       };
     }
-    case "customer_order_placed": {
+    case "customer_order_placed":
+    case "order_confirmation": {
       const orderReference = required(payload, "orderReference");
       return {
         subject: `Cosmic Beauty order ${orderReference} received`,

@@ -6,6 +6,7 @@ import { loadConfig } from "../config/env.js";
 import { createAdminUserService } from "../services/adminUserService.js";
 import { createEmailDeliveryService } from "../services/emailDeliveryService.js";
 import { createResendEmailProvider } from "../services/resendEmailProvider.js";
+import { createConsoleEmailProvider } from "../services/consoleEmailProvider.js";
 import { createEmailPayloadCrypto } from "../utils/emailPayloadCrypto.js";
 
 loadEnvironment();
@@ -35,14 +36,17 @@ try {
   );
   if (confirmation !== "CREATE") throw new Error("Bootstrap cancelled.");
 
-  const emailProvider = createResendEmailProvider({
-    apiKey: config.email.apiKey,
-    fromName: config.email.fromName,
-    fromAddress: config.email.fromAddress,
-    replyToAddress: config.email.replyToAddress,
-    webhookSigningSecret: config.email.webhookSigningSecret,
-    timeoutMilliseconds: config.email.providerTimeoutMilliseconds,
-  });
+  const emailProvider =
+    config.email.provider === "console"
+      ? createConsoleEmailProvider()
+      : createResendEmailProvider({
+          apiKey: config.email.apiKey,
+          fromName: config.email.fromName,
+          fromAddress: config.email.fromAddress,
+          replyToAddress: config.email.replyToAddress,
+          webhookSigningSecret: config.email.webhookSigningSecret,
+          timeoutMilliseconds: config.email.providerTimeoutMilliseconds,
+        });
   const emailDeliveryService = createEmailDeliveryService({
     pool,
     emailProvider,

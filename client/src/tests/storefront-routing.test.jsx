@@ -26,7 +26,6 @@ describe("public storefront route boundaries", () => {
 
   it.each([
     ["/about", "About Cosmic Beauty", "Our story is coming soon."],
-    ["/track-order", "Track Order", "Order tracking is coming soon."],
     [
       "/missing-public-page",
       "Page not found",
@@ -48,4 +47,17 @@ describe("public storefront route boundaries", () => {
       expect(await screen.findByText("help@example.test")).toBeVisible();
     }
   );
+
+  it("renders the real public Track Order route", async () => {
+    render(
+      <MemoryRouter initialEntries={["/track-order"]}>
+        <App />
+      </MemoryRouter>
+    );
+    expect(
+      await screen.findByRole("heading", { name: "Track Your Order" })
+    ).toBeVisible();
+    expect(screen.getByLabelText("Tracking ID")).toBeRequired();
+    expect(screen.getByLabelText("Phone number")).toBeRequired();
+  });
 });

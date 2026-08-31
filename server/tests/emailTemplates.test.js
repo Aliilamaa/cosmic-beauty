@@ -21,6 +21,11 @@ const PAYLOADS = {
     orderReference: "ORDER-TEST",
     summary: "One synthetic item.",
   },
+  order_confirmation: {
+    recipientName: "Synthetic Customer",
+    orderReference: "CB-0123456789ABCDEFGHJK",
+    summary: "One synthetic item.",
+  },
   customer_order_cancelled: {
     recipientName: "Synthetic Customer",
     orderReference: "ORDER-TEST",
@@ -38,7 +43,7 @@ const PAYLOADS = {
 };
 
 test("all approved transactional templates produce semantic v2 HTML and plain text", () => {
-  assert.equal(EMAIL_MESSAGE_TYPES.length, 6);
+  assert.equal(EMAIL_MESSAGE_TYPES.length, 7);
   for (const messageType of EMAIL_MESSAGE_TYPES) {
     assert.match(getEmailTemplateKey(messageType), /-v2$/);
     const rendered = renderEmailTemplate(messageType, PAYLOADS[messageType]);

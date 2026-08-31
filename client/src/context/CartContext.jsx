@@ -15,6 +15,7 @@ const EMPTY_CART = {
   addItem: () => false,
   updateQuantity: () => {},
   removeItem: () => {},
+  removePurchasedItems: () => {},
   identity: (item) => `${item.slug}:`,
   announcement: "",
   validation: { data: null, error: null, loading: false },
@@ -226,6 +227,23 @@ export function CartProvider({ children }) {
       setItems((current) => current.filter((item) => identity(item) !== key)),
     []
   );
+  const removePurchasedItems = useCallback((purchasedItems) => {
+    const purchased = new Map();
+    for (const raw of purchasedItems) {
+      const item = canonical(raw);
+      if (!item) continue;
+      const key = identity(item);
+      purchased.set(key, (purchased.get(key) ?? 0) + item.quantity);
+    }
+    setItems((current) => {
+      const next = current.flatMap((item) => {
+        const remaining = item.quantity - (purchased.get(identity(item)) ?? 0);
+        return remaining > 0 ? [{ ...item, quantity: remaining }] : [];
+      });
+      persist(next);
+      return next;
+    });
+  }, []);
   const reconcileValidatedCart = useCallback((data) => {
     setValidation({ data, error: null, loading: false });
     if (data.items?.some((item) => item.quantityAdjusted))
@@ -251,6 +269,7 @@ export function CartProvider({ children }) {
       addItem,
       updateQuantity,
       removeItem,
+      removePurchasedItems,
       identity,
       announcement,
       validation,
@@ -262,6 +281,7 @@ export function CartProvider({ children }) {
       addItem,
       updateQuantity,
       removeItem,
+      removePurchasedItems,
       announcement,
       validation,
       retryValidation,

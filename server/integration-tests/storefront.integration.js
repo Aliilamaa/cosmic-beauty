@@ -10,6 +10,9 @@ import { createCatalogProductService } from "../services/catalogProductService.j
 import { createInventoryService } from "../services/inventoryService.js";
 import { createStorefrontCartService } from "../services/storefrontCartService.js";
 import { createStorefrontService } from "../services/storefrontService.js";
+import { createOrderService } from "../services/orderService.js";
+import { createEmailDeliveryService } from "../services/emailDeliveryService.js";
+import { createEmailPayloadCrypto } from "../utils/emailPayloadCrypto.js";
 
 loadEnvironment({
   path: fileURLToPath(new URL("../.env.test", import.meta.url)),
@@ -162,7 +165,7 @@ test("current schema supports sanitized storefront, Cart, Checkout, and image re
   assert.equal(
     (await pool.query("SELECT count(*)::integer count FROM pgmigrations"))
       .rows[0].count,
-    13
+    16
   );
 
   const marker = `gate4-${randomUUID().slice(0, 8)}`;
@@ -218,6 +221,21 @@ test("current schema supports sanitized storefront, Cart, Checkout, and image re
       random: () => 0.5,
     });
     const cartService = createStorefrontCartService({ pool: db });
+    const emailDeliveryService = createEmailDeliveryService({
+      pool: db,
+      emailProvider: { send: async () => ({ providerMessageId: "unused" }) },
+      payloadCrypto: createEmailPayloadCrypto(
+        Buffer.alloc(32, 31).toString("base64")
+      ),
+    });
+    const orderService = createOrderService({
+      pool: db,
+      emailDeliveryService,
+      orderRateLimitService: {
+        assertAllowed: async () => {},
+        recordAttempt: async () => {},
+      },
+    });
     const imageService = createCatalogImageService({
       pool: db,
       imageStorage: storage,
@@ -563,14 +581,200 @@ test("current schema supports sanitized storefront, Cart, Checkout, and image re
       [productIds]
     );
     assert.deepEqual(afterWrites.rows[0], beforeWrites.rows[0]);
+
+    const orderItems = references.map((reference) => ({
+      ...reference,
+      quantity: 1,
+    }));
+    const placement = {
+      items: orderItems,
+      customer,
+      deliveryArea: "beirut",
+      paymentMethod: "cash_on_delivery",
+    };
+    const idempotencyKey = randomUUID();
+    const placed = await orderService.placeOrder(
+      placement,
+      idempotencyKey,
+      "127.0.0.1"
+    );
+    assert.equal(placed.replayed, false);
+    assert.match(placed.order.trackingId, /^CB-[0-9A-HJKMNP-TV-Z]{20}$/);
+    assert.equal(placed.order.items.length, 4);
+    assert.equal(placed.order.status, "placed");
+    assert.equal(placed.order.paymentStatus, "pending");
+    assertPublic(placed);
+    assert.equal(JSON.stringify(placed).includes("G4-SIMPLE"), false);
+    const replayed = await orderService.placeOrder(
+      placement,
+      idempotencyKey,
+      "127.0.0.1"
+    );
+    assert.equal(replayed.replayed, true);
+    assert.deepEqual(replayed.order, placed.order);
+    await assert.rejects(
+      orderService.placeOrder(
+        { ...placement, deliveryArea: "outside_beirut" },
+        idempotencyKey,
+        "127.0.0.1"
+      ),
+      (error) => error.code === "IDEMPOTENCY_CONFLICT"
+    );
+    await assert.rejects(
+      orderService.placeOrder(
+        { ...placement, paymentMethod: "whish" },
+        randomUUID(),
+        "127.0.0.1"
+      ),
+      (error) => error.code === "PAYMENT_METHOD_UNAVAILABLE"
+    );
+    const persistedOrder = await db.query(
+      "SELECT id,version FROM orders WHERE tracking_id=$1",
+      [placed.order.trackingId]
+    );
+    const orderId = persistedOrder.rows[0].id;
+    const listed = await orderService.listOrders({ page: "1", limit: "10" });
+    assert(listed.orders.some(({ id }) => id === orderId));
+    const detail = await orderService.getOrder(orderId);
+    assert.equal(detail.items.length, 4);
+    assert.equal(detail.components.length, 2);
+    let lifecycle = await orderService.updateStatus(
+      orderId,
+      { expectedVersion: persistedOrder.rows[0].version, status: "confirmed" },
+      actorId
+    );
+    lifecycle = await orderService.updateStatus(
+      orderId,
+      {
+        expectedVersion: lifecycle.order.version,
+        status: "out_for_delivery",
+      },
+      actorId
+    );
+    lifecycle = await orderService.updateStatus(
+      orderId,
+      {
+        expectedVersion: lifecycle.order.version,
+        status: "denied",
+        reason: "Synthetic denial",
+      },
+      actorId
+    );
+    assert.equal(lifecycle.order.inventoryStatus, "restocked");
+    await assert.rejects(
+      orderService.updateStatus(
+        orderId,
+        { expectedVersion: lifecycle.order.version, status: "denied" },
+        actorId
+      ),
+      (error) => error.code === "INVALID_ORDER_TRANSITION"
+    );
+    const orderWrites = await db.query(
+      `SELECT
+        (SELECT count(*)::integer FROM orders WHERE id=$1) orders,
+        (SELECT count(*)::integer FROM order_inventory_allocations WHERE order_id=$1) allocations,
+        (SELECT count(*)::integer FROM inventory_history WHERE source='order_placement' AND source_reference_id=$1::text) placements,
+        (SELECT count(*)::integer FROM inventory_history WHERE source='order_denial_return' AND source_reference_id=$1::text) returns,
+        (SELECT count(*)::integer FROM email_deliveries WHERE source_reference_type='order' AND source_reference_id=$1::text) emails,
+        (SELECT bool_and(message_type='order_confirmation' AND payload_ciphertext IS NOT NULL)
+           FROM email_deliveries WHERE source_reference_type='order' AND source_reference_id=$1::text) email_secure`,
+      [orderId]
+    );
+    assert.deepEqual(orderWrites.rows[0], {
+      orders: 1,
+      allocations: 5,
+      placements: 5,
+      returns: 5,
+      emails: 1,
+      email_secure: true,
+    });
+    const restoredStock = await db.query(
+      `SELECT
+        (SELECT COALESCE(sum(on_hand_quantity),0)::integer FROM simple_inventory_levels
+          WHERE product_id=ANY($1::uuid[])) simple_stock,
+        (SELECT COALESCE(sum(level.on_hand_quantity),0)::integer FROM inventory_levels level
+          JOIN product_variants variant ON variant.id=level.variant_id
+          WHERE variant.product_id=ANY($1::uuid[])) variant_stock`,
+      [productIds]
+    );
+    assert.equal(
+      restoredStock.rows[0].simple_stock,
+      afterWrites.rows[0].simple_stock
+    );
+    assert.equal(
+      restoredStock.rows[0].variant_stock,
+      afterWrites.rows[0].variant_stock
+    );
+    const cod = await orderService.placeOrder(
+      {
+        ...placement,
+        items: [{ slug: simple.slug, quantity: 1, selections: [] }],
+        deliveryArea: "outside_beirut",
+      },
+      randomUUID(),
+      "127.0.0.2"
+    );
+    const codRow = await db.query(
+      "SELECT id,version FROM orders WHERE tracking_id=$1",
+      [cod.order.trackingId]
+    );
+    let codState = await orderService.updateStatus(
+      codRow.rows[0].id,
+      { expectedVersion: codRow.rows[0].version, status: "confirmed" },
+      actorId
+    );
+    codState = await orderService.updateStatus(
+      codRow.rows[0].id,
+      { expectedVersion: codState.order.version, status: "out_for_delivery" },
+      actorId
+    );
+    await assert.rejects(
+      orderService.updatePayment(
+        codRow.rows[0].id,
+        { expectedVersion: codState.order.version, status: "paid" },
+        actorId
+      ),
+      (error) => error.code === "INVALID_PAYMENT_TRANSITION"
+    );
+    codState = await orderService.updateStatus(
+      codRow.rows[0].id,
+      { expectedVersion: codState.order.version, status: "delivered" },
+      actorId
+    );
+    const paid = await orderService.updatePayment(
+      codRow.rows[0].id,
+      {
+        expectedVersion: codState.order.version,
+        status: "paid",
+        externalReference: "driver-remittance-test",
+      },
+      actorId
+    );
+    assert.equal(paid.order.paymentStatus, "paid");
+    assert.equal(paid.order.inventoryStatus, "consumed");
+    await assert.rejects(
+      orderService.updateStatus(
+        codRow.rows[0].id,
+        { expectedVersion: paid.order.version, status: "refunded" },
+        actorId
+      ),
+      (error) => error.code === "REFUND_DEFERRED"
+    );
+    // The Transactions ledger now exists (migration 015), but a denied Order
+    // must still never produce a financial event, and no payments table has
+    // been introduced.
     const absentTables = await db.query(
-      "SELECT to_regclass('public.orders') orders,to_regclass('public.payments') payments,to_regclass('public.transactions') transactions"
+      "SELECT to_regclass('public.payments') payments,to_regclass('public.transactions') transactions"
     );
     assert.deepEqual(absentTables.rows[0], {
-      orders: null,
       payments: null,
-      transactions: null,
+      transactions: "transactions",
     });
+    const ledgerRows = await db.query(
+      "SELECT count(*)::integer count FROM transactions WHERE order_id=$1",
+      [orderId]
+    );
+    assert.equal(ledgerRows.rows[0].count, 0);
 
     assert.equal(
       (

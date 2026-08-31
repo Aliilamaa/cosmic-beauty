@@ -1,10 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import StorefrontFooter from "../components/StorefrontFooter.jsx";
 import StorefrontHeader from "../components/StorefrontHeader.jsx";
 import { useCart } from "../context/CartContext.jsx";
 import * as storefrontApi from "../services/storefrontApi.js";
 import { centsToDollars } from "../utils/money.js";
+import {
+  clearPlacement,
+  resolvePlacement,
+  saveConfirmation,
+} from "../utils/orderSession.js";
 
 const blank = {
   fullName: "",
@@ -18,12 +23,14 @@ const money = (value) =>
   Number.isSafeInteger(value) ? `USD ${centsToDollars(value)}` : "—";
 
 export default function StorefrontCheckoutPage() {
+  const navigate = useNavigate();
   const {
     items,
     updateQuantity,
     removeItem,
     identity,
     reconcileValidatedCart,
+    removePurchasedItems,
   } = useCart();
   const [customer, setCustomer] = useState(blank);
   const [deliveryArea, setDeliveryArea] = useState(null);
@@ -34,14 +41,24 @@ export default function StorefrontCheckoutPage() {
     loading: false,
   });
   const [notice, setNotice] = useState("");
+  const [placementError, setPlacementError] = useState(null);
+  const [placing, setPlacing] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
   const [emptyShell, setEmptyShell] = useState(null);
   const formRef = useRef(null);
+  const placementPending = useRef(false);
+  const placementErrorRef = useRef(null);
+  function failPlacement(message, retryable) {
+    setPlacementError({ message, retryable });
+    setNotice(message);
+    window.requestAnimationFrame(() => placementErrorRef.current?.focus());
+  }
   const payload = useMemo(
     () => ({ items, customer, deliveryArea, paymentMethod }),
     [items, customer, deliveryArea, paymentMethod]
   );
   useEffect(() => {
+    if (placing) return undefined;
     if (!items.length) {
       let active = true;
       storefrontApi.getLanding().then(
@@ -68,26 +85,100 @@ export default function StorefrontCheckoutPage() {
       active = false;
       clearTimeout(timer);
     };
-  }, [items, payload, reconcileValidatedCart, retryCount]);
+  }, [items, payload, placing, reconcileValidatedCart, retryCount]);
   const data = state.data;
   const navigation = data?.navigation ?? { categories: [], brands: [] };
   const setField = (field) => (event) =>
     setCustomer((value) => ({ ...value, [field]: event.target.value }));
   async function placeOrder(event) {
     event.preventDefault();
-    setNotice("");
-    setState({ data: null, loading: true, error: null });
+    if (placementPending.current) return;
+    placementPending.current = true;
+    setPlacing(true);
+    setNotice("Placing your Order…");
+    setPlacementError(null);
     try {
       const fresh = await storefrontApi.validateCheckout(payload);
       reconcileValidatedCart(fresh);
-      setState({ data: fresh, error: null, loading: false });
-      if (fresh.readyToPlace) setNotice("Order placement is coming soon.");
-      else
+      if (!fresh.readyToPlace) {
+        setState({ data: fresh, error: null, loading: false });
+        setNotice("Check the highlighted Checkout details before continuing.");
         window.requestAnimationFrame(() =>
           formRef.current?.querySelector('[aria-invalid="true"]')?.focus()
         );
+        return;
+      }
+      const submittedItems = fresh.items.map((row) => ({
+        slug: row.reference.slug,
+        quantity: row.effectiveQuantity,
+        selections: row.reference.selections ?? [],
+      }));
+      const placement = await resolvePlacement({
+        items: submittedItems,
+        customer: fresh.customer,
+        deliveryArea,
+        paymentMethod,
+      });
+      setState({ data: fresh, error: null, loading: false });
+      const result = await storefrontApi.placeOrder(
+        placement.intent,
+        placement.idempotencyKey
+      );
+      saveConfirmation(result.order);
+      removePurchasedItems(placement.intent.items);
+      clearPlacement();
+      setNotice("Order placed successfully.");
+      navigate("/order-confirmation", { replace: true });
     } catch (error) {
-      setState({ data: null, error, loading: false });
+      const fields = error.details?.fields;
+      if (fields && typeof fields === "object") {
+        setState((current) => ({
+          data: { ...(current.data ?? {}), fieldErrors: fields },
+          error: null,
+          loading: false,
+        }));
+        setNotice("Check the highlighted Checkout details before continuing.");
+        window.requestAnimationFrame(() =>
+          formRef.current?.querySelector('[aria-invalid="true"]')?.focus()
+        );
+      } else if (error.code === "IDEMPOTENCY_CONFLICT") {
+        clearPlacement();
+        failPlacement(
+          "Your Checkout changed. Review it before trying again.",
+          false
+        );
+        setRetryCount((count) => count + 1);
+      } else if (error.code === "PAYMENT_METHOD_UNAVAILABLE") {
+        failPlacement(
+          "Whish is temporarily unavailable. Choose Cash on Delivery.",
+          false
+        );
+      } else if (
+        [
+          "ORDER_CART_CHANGED",
+          "ORDER_ITEM_UNAVAILABLE",
+          "ORDER_VARIATION_UNAVAILABLE",
+          "ORDER_SET_UNAVAILABLE",
+          "ORDER_STOCK_CONFLICT",
+          "DELIVERY_UNAVAILABLE",
+        ].includes(error.code)
+      ) {
+        failPlacement(
+          "Your Cart or delivery availability changed. Review the updated Checkout.",
+          false
+        );
+        setRetryCount((count) => count + 1);
+      } else {
+        failPlacement(
+          error.code === "ORDER_THROTTLED"
+            ? "Too many attempts. Please wait before trying again."
+            : "We couldn't place your Order. Your Cart is safe; try again.",
+          true
+        );
+      }
+    } finally {
+      placementPending.current = false;
+      setPlacing(false);
     }
   }
   if (!items.length)
@@ -118,7 +209,12 @@ export default function StorefrontCheckoutPage() {
           <Link to="/cart">‹ Back to Cart</Link>
           <h1>Checkout</h1>
         </div>
-        <form ref={formRef} onSubmit={placeOrder} noValidate>
+        <form
+          ref={formRef}
+          onSubmit={placeOrder}
+          noValidate
+          aria-busy={placing}
+        >
           <div className="storefront-checkout-main">
             <section className="storefront-checkout-card">
               <h2>Customer</h2>
@@ -128,6 +224,7 @@ export default function StorefrontCheckoutPage() {
                   name="name"
                   autoComplete="name"
                   value={customer.fullName}
+                  disabled={placing}
                   maxLength="120"
                   onChange={setField("fullName")}
                   aria-invalid={Boolean(data?.fieldErrors.fullName)}
@@ -151,6 +248,7 @@ export default function StorefrontCheckoutPage() {
                     name="tel"
                     autoComplete="tel-national"
                     value={customer.phone}
+                    disabled={placing}
                     inputMode="tel"
                     maxLength="12"
                     onChange={setField("phone")}
@@ -175,6 +273,7 @@ export default function StorefrontCheckoutPage() {
                   name="email"
                   autoComplete="email"
                   value={customer.email}
+                  disabled={placing}
                   maxLength="254"
                   onChange={setField("email")}
                   aria-invalid={Boolean(data?.fieldErrors.email)}
@@ -194,6 +293,7 @@ export default function StorefrontCheckoutPage() {
                   name="street-address"
                   autoComplete="street-address"
                   value={customer.address}
+                  disabled={placing}
                   maxLength="500"
                   onChange={setField("address")}
                   aria-invalid={Boolean(data?.fieldErrors.address)}
@@ -218,6 +318,7 @@ export default function StorefrontCheckoutPage() {
                   name="address-level1"
                   autoComplete="address-level1"
                   value={customer.area}
+                  disabled={placing}
                   maxLength="120"
                   onChange={setField("area")}
                   aria-invalid={Boolean(data?.fieldErrors.area)}
@@ -236,6 +337,7 @@ export default function StorefrontCheckoutPage() {
                 <textarea
                   name="delivery-notes"
                   value={customer.notes}
+                  disabled={placing}
                   maxLength="500"
                   onChange={setField("notes")}
                 />
@@ -256,6 +358,7 @@ export default function StorefrontCheckoutPage() {
                     type="radio"
                     name="delivery"
                     checked={deliveryArea === option.id}
+                    disabled={placing}
                     onChange={() => setDeliveryArea(option.id)}
                     aria-invalid={Boolean(data?.fieldErrors.deliveryArea)}
                     aria-describedby={
@@ -318,7 +421,7 @@ export default function StorefrontCheckoutPage() {
                         <button
                           type="button"
                           aria-label={`Decrease ${row?.product?.name || "item"} quantity`}
-                          disabled={item.quantity <= 1}
+                          disabled={placing || item.quantity <= 1}
                           onClick={() => updateQuantity(key, item.quantity - 1)}
                         >
                           −
@@ -330,7 +433,9 @@ export default function StorefrontCheckoutPage() {
                           type="button"
                           aria-label={`Increase ${row?.product?.name || "item"} quantity`}
                           disabled={
-                            item.quantity >= 99 || row?.canIncrement === false
+                            placing ||
+                            item.quantity >= 99 ||
+                            row?.canIncrement === false
                           }
                           onClick={() => updateQuantity(key, item.quantity + 1)}
                         >
@@ -352,6 +457,7 @@ export default function StorefrontCheckoutPage() {
                     <button
                       type="button"
                       aria-label="Remove item"
+                      disabled={placing}
                       onClick={() => removeItem(key)}
                     >
                       ×
@@ -383,6 +489,7 @@ export default function StorefrontCheckoutPage() {
                   type="radio"
                   name="payment"
                   checked={paymentMethod === "cash_on_delivery"}
+                  disabled={placing}
                   onChange={() => setPaymentMethod("cash_on_delivery")}
                   aria-invalid={Boolean(data?.fieldErrors.paymentMethod)}
                   aria-describedby={
@@ -396,22 +503,23 @@ export default function StorefrontCheckoutPage() {
                   <small>Pay when your order arrives.</small>
                 </span>
               </label>
-              <label className="storefront-choice">
+              <label className="storefront-choice storefront-choice-unavailable">
                 <input
                   type="radio"
                   name="payment"
-                  checked={paymentMethod === "whish"}
-                  onChange={() => setPaymentMethod("whish")}
-                  aria-invalid={Boolean(data?.fieldErrors.paymentMethod)}
-                  aria-describedby={
-                    data?.fieldErrors.paymentMethod
-                      ? "checkout-payment-error"
-                      : undefined
-                  }
+                  checked={false}
+                  readOnly
+                  disabled
+                  aria-describedby="checkout-whish-unavailable"
                 />
                 <span>
                   <strong>Whish Money</strong>
-                  <small>Payment instructions will be provided later.</small>
+                  <small id="checkout-whish-unavailable">
+                    <span className="storefront-unavailable-pill">
+                      Temporarily unavailable
+                    </span>
+                    Online payment is coming soon.
+                  </small>
                 </span>
               </label>
               {data?.fieldErrors.paymentMethod ? (
@@ -434,15 +542,38 @@ export default function StorefrontCheckoutPage() {
                 </button>
               </div>
             ) : null}
+            {placementError ? (
+              <div
+                role="alert"
+                className="storefront-form-alert"
+                tabIndex={-1}
+                ref={placementErrorRef}
+              >
+                <p>{placementError.message}</p>
+                {placementError.retryable ? (
+                  <button
+                    type="button"
+                    disabled={placing}
+                    onClick={() => formRef.current?.requestSubmit()}
+                  >
+                    Try again
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
             <button
               className="storefront-primary-action"
-              disabled={!data?.readyToPlace || state.loading}
+              disabled={!data?.readyToPlace || state.loading || placing}
               type="submit"
             >
-              {state.loading ? "Validating…" : "Place Order"}
+              {placing
+                ? "Placing Order…"
+                : state.loading
+                  ? "Validating…"
+                  : "Place Order"}
             </button>
             <p className="storefront-checkout-note">
-              Final placement and payment are not active yet.
+              Cash on Delivery Orders are confirmed after successful placement.
             </p>
             <p aria-live="polite">{notice}</p>
           </aside>

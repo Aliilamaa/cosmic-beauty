@@ -16,6 +16,7 @@ import * as storefrontApi from "../services/storefrontApi.js";
 vi.mock("../services/storefrontApi.js", () => ({
   validateCart: vi.fn(),
   validateCheckout: vi.fn(),
+  placeOrder: vi.fn(),
   getProducts: vi.fn(),
   getLanding: vi.fn(),
   storefrontImageUrl: (id, rendition, version) =>
@@ -60,9 +61,23 @@ function CartProbe() {
   );
 }
 
+function SelectiveClearProbe({ purchased }) {
+  const { items, itemCount, removePurchasedItems } = useCart();
+  return (
+    <>
+      <button type="button" onClick={() => removePurchasedItems(purchased)}>
+        Complete purchase
+      </button>
+      <output aria-label="Remaining Cart">{JSON.stringify(items)}</output>
+      <output aria-label="Remaining count">{itemCount}</output>
+    </>
+  );
+}
+
 describe("guest cart and checkout", () => {
   beforeEach(() => {
     localStorage.clear();
+    sessionStorage.clear();
     vi.clearAllMocks();
     localStorage.setItem("cosmicBeauty.guestCart.v1", JSON.stringify([item]));
     storefrontApi.getLanding.mockResolvedValue({
@@ -97,6 +112,31 @@ describe("guest cart and checkout", () => {
           primaryImage: null,
         },
       ],
+    });
+    storefrontApi.placeOrder.mockResolvedValue({
+      replayed: false,
+      order: {
+        trackingId: "CB-0123456789ABCDEFGHJK",
+        status: "placed",
+        paymentMethod: "cash_on_delivery",
+        paymentStatus: "pending",
+        placedAt: "2026-08-31T12:00:00.000Z",
+        deliveryArea: "beirut",
+        deliveryFeeCents: 500,
+        subtotalCents: 2500,
+        totalCents: 3000,
+        items: [
+          {
+            name: "Moon Serum",
+            selections: [],
+            regularPriceCents: 3000,
+            salePriceCents: 2500,
+            unitPriceCents: 2500,
+            quantity: 1,
+            lineTotalCents: 2500,
+          },
+        ],
+      },
     });
   });
 
@@ -137,7 +177,48 @@ describe("guest cart and checkout", () => {
     );
   });
 
-  it("uses dynamic Beirut delivery, explicit payment selection, and performs no placement write", async () => {
+  it("subtracts purchased canonical identities while preserving increases and new items", async () => {
+    const selections = [
+      {
+        optionTypeId: "11111111-1111-4111-8111-111111111111",
+        optionValueId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      },
+    ];
+    localStorage.setItem(
+      "cosmicBeauty.guestCart.v1",
+      JSON.stringify([
+        { slug: "moon-serum", quantity: 3, selections },
+        { slug: "rose-mist", quantity: 1, selections: [] },
+      ])
+    );
+    const user = userEvent.setup();
+    renderPage(
+      <SelectiveClearProbe
+        purchased={[
+          {
+            slug: "moon-serum",
+            quantity: 2,
+            selections: [...selections].reverse(),
+          },
+        ]}
+      />
+    );
+    await user.click(screen.getByRole("button", { name: "Complete purchase" }));
+    await waitFor(() =>
+      expect(JSON.parse(screen.getByLabelText("Remaining Cart").value)).toEqual(
+        [
+          { slug: "moon-serum", quantity: 1, selections },
+          { slug: "rose-mist", quantity: 1, selections: [] },
+        ]
+      )
+    );
+    expect(screen.getByLabelText("Remaining count")).toHaveTextContent("2");
+    expect(
+      JSON.parse(localStorage.getItem("cosmicBeauty.guestCart.v1"))
+    ).toHaveLength(2);
+  });
+
+  it("validates dynamic Beirut delivery and places a real COD Order", async () => {
     storefrontApi.validateCheckout.mockImplementation(async (payload) => {
       const ready = Boolean(
         payload.customer.fullName &&
@@ -161,6 +242,14 @@ describe("guest cart and checkout", () => {
         totalCents: payload.deliveryArea === "beirut" ? 3000 : null,
         fieldErrors: {},
         readyToPlace: ready,
+        customer: {
+          fullName: payload.customer.fullName.trim(),
+          phone: payload.customer.phone,
+          email: payload.customer.email,
+          address: payload.customer.address,
+          area: payload.customer.area,
+          notes: payload.customer.notes,
+        },
       };
     });
     const user = userEvent.setup();
@@ -190,9 +279,106 @@ describe("guest cart and checkout", () => {
       expect(screen.getByRole("button", { name: "Place Order" })).toBeEnabled()
     );
     await user.click(screen.getByRole("button", { name: "Place Order" }));
+    await waitFor(() =>
+      expect(storefrontApi.placeOrder).toHaveBeenCalledOnce()
+    );
+    expect(storefrontApi.placeOrder.mock.calls[0][0]).toEqual({
+      items: [item],
+      customer: expect.objectContaining({ email: "luna@example.test" }),
+      deliveryArea: "beirut",
+      paymentMethod: "cash_on_delivery",
+    });
+    expect(storefrontApi.placeOrder.mock.calls[0][1]).toMatch(
+      /^[0-9a-f-]{36}$/i
+    );
+    expect(localStorage.getItem("cosmicBeauty.guestCart.v1")).toBe("[]");
     expect(
-      await screen.findByText("Order placement is coming soon.")
+      JSON.parse(sessionStorage.getItem("cosmicBeauty.orderConfirmation.v1"))
+        .trackingId
+    ).toBe("CB-0123456789ABCDEFGHJK");
+  });
+
+  it("announces placement failure politely and focuses the placement alert", async () => {
+    storefrontApi.validateCheckout.mockImplementation(async (payload) => ({
+      ...shell,
+      items: [row],
+      subtotalCents: 2500,
+      allPurchasable: true,
+      deliveryOptions: [
+        { id: "beirut", label: "Inside Beirut", feeCents: 500 },
+      ],
+      deliveryFeeCents: 500,
+      totalCents: 3000,
+      fieldErrors: {},
+      readyToPlace: Boolean(
+        payload.customer.fullName &&
+        payload.customer.phone &&
+        payload.customer.email &&
+        payload.customer.address &&
+        payload.customer.area &&
+        payload.deliveryArea &&
+        payload.paymentMethod
+      ),
+      customer: { ...payload.customer },
+    }));
+    storefrontApi.placeOrder.mockRejectedValue(
+      Object.assign(new Error("boom"), { code: "ORDER_STOCK_CONFLICT" })
+    );
+    const user = userEvent.setup();
+    renderPage(<StorefrontCheckoutPage />);
+    expect(
+      await screen.findByRole("heading", { name: "Customer" })
     ).toBeInTheDocument();
+    for (const [label, value] of [
+      [/Full Name/, "Luna Moon"],
+      [/WhatsApp Number/, "70123456"],
+      [/Email/, "luna@example.test"],
+      [/Delivery Address/, "Main Street 10"],
+      [/Area\/Region/, "Beirut"],
+    ])
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    await user.click(screen.getByRole("radio", { name: /Inside Beirut/ }));
+    await user.click(screen.getByRole("radio", { name: /Cash on Delivery/ }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Place Order" })).toBeEnabled()
+    );
+    await user.click(screen.getByRole("button", { name: "Place Order" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/Cart or delivery availability changed/i);
+    await waitFor(() => expect(alert).toHaveFocus());
+    // The customer's input and Cart both survive a recoverable failure.
+    expect(screen.getByLabelText(/Full Name/)).toHaveValue("Luna Moon");
+    expect(
+      JSON.parse(localStorage.getItem("cosmicBeauty.guestCart.v1"))
+    ).toEqual([item]);
+    // No backend error code is ever surfaced to the customer.
+    expect(document.body.textContent).not.toMatch(/ORDER_STOCK_CONFLICT/);
+  });
+
+  it("presents Whish as deliberately unavailable without blocking COD", async () => {
+    storefrontApi.validateCheckout.mockResolvedValue({
+      ...shell,
+      items: [row],
+      subtotalCents: 2500,
+      allPurchasable: true,
+      deliveryOptions: [
+        { id: "beirut", label: "Inside Beirut", feeCents: 500 },
+      ],
+      deliveryFeeCents: 500,
+      totalCents: 3000,
+      fieldErrors: {},
+      readyToPlace: false,
+      customer: {},
+    });
+    renderPage(<StorefrontCheckoutPage />);
+    const whish = await screen.findByRole("radio", { name: /Whish Money/ });
+    expect(whish).toBeDisabled();
+    expect(whish).not.toBeChecked();
+    expect(screen.getByText("Temporarily unavailable")).toBeInTheDocument();
+    expect(
+      screen.getByRole("radio", { name: /Cash on Delivery/ })
+    ).toBeEnabled();
   });
 
   it("reconciles Checkout quantities before displaying authoritative totals", async () => {

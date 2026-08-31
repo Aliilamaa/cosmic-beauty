@@ -1,7 +1,7 @@
 const DEFAULT_PORT = 5000;
 const DEFAULT_CLIENT_URL = "http://localhost:5173";
 const VALID_NODE_ENVIRONMENTS = new Set(["development", "test", "production"]);
-const VALID_EMAIL_PROVIDERS = new Set(["disabled", "resend"]);
+const VALID_EMAIL_PROVIDERS = new Set(["disabled", "resend", "console"]);
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function containsHeaderControl(value) {
@@ -66,16 +66,50 @@ function readEmailAddress(environment, key) {
   return value;
 }
 
-function readEmailConfig(environment) {
+function readEmailPayloadEncryptionKey(environment) {
+  const encryptionKey = readRequiredValue(
+    environment,
+    "EMAIL_PAYLOAD_ENCRYPTION_KEY",
+    { preserveWhitespace: true }
+  );
+  const decoded = Buffer.from(encryptionKey, "base64");
+  if (decoded.length !== 32 || decoded.toString("base64") !== encryptionKey) {
+    throw new Error(
+      "EMAIL_PAYLOAD_ENCRYPTION_KEY must be exactly 32 base64-encoded bytes"
+    );
+  }
+  return encryptionKey;
+}
+
+function readEmailConfig(environment, nodeEnvironment) {
   const provider = readRequiredValue(
     environment,
     "EMAIL_PROVIDER"
   ).toLowerCase();
   if (!VALID_EMAIL_PROVIDERS.has(provider)) {
-    throw new Error("EMAIL_PROVIDER must be disabled or resend");
+    throw new Error("EMAIL_PROVIDER must be disabled, resend, or console");
   }
   if (provider === "disabled") {
     return Object.freeze({ provider, enabled: false });
+  }
+  if (provider === "console") {
+    // The console provider prints a local preview instead of delivering mail,
+    // so it must never be reachable in production.
+    if (nodeEnvironment === "production") {
+      throw new Error(
+        "EMAIL_PROVIDER=console is not allowed when NODE_ENV is production"
+      );
+    }
+    // Still encrypted: console reuses the same durable outbox, so the payload
+    // encryption key remains mandatory. Resend credentials are not.
+    return Object.freeze({
+      provider,
+      enabled: true,
+      payloadEncryptionKey: readEmailPayloadEncryptionKey(environment),
+      providerTimeoutMilliseconds: 10_000,
+      workerPollMilliseconds: 30_000,
+      terminalRetentionDays: 90,
+    });
   }
 
   const fromName = readRequiredValue(environment, "EMAIL_FROM_NAME");
@@ -84,20 +118,7 @@ function readEmailConfig(environment) {
       "EMAIL_FROM_NAME must contain at most 100 characters and no control characters"
     );
   }
-  const encryptionKey = readRequiredValue(
-    environment,
-    "EMAIL_PAYLOAD_ENCRYPTION_KEY",
-    { preserveWhitespace: true }
-  );
-  const decodedEncryptionKey = Buffer.from(encryptionKey, "base64");
-  if (
-    decodedEncryptionKey.length !== 32 ||
-    decodedEncryptionKey.toString("base64") !== encryptionKey
-  ) {
-    throw new Error(
-      "EMAIL_PAYLOAD_ENCRYPTION_KEY must be exactly 32 base64-encoded bytes"
-    );
-  }
+  const encryptionKey = readEmailPayloadEncryptionKey(environment);
 
   return Object.freeze({
     provider,
@@ -163,7 +184,7 @@ export function loadConfig(environment = process.env) {
     catalog: Object.freeze({
       imageStorageDirectory: catalogImageStorageDirectory,
     }),
-    email: readEmailConfig(environment),
+    email: readEmailConfig(environment, nodeEnvironment),
     database: Object.freeze({
       host: readRequiredValue(environment, "DB_HOST"),
       port: readPort(environment.DB_PORT, "DB_PORT"),

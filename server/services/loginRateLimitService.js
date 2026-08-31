@@ -110,3 +110,94 @@ export function createPasswordRecoveryRateLimitService({ pool, hmacKey }) {
     recordAttempt: service.recordAttempt,
   };
 }
+
+export function createOrderRateLimitService({ pool, hmacKey }) {
+  const limits = { order_source: 20, order_phone: 8, order_email: 8 };
+  const keyFor = (scope, value) => ({
+    scope,
+    key: hmacIdentifier(`${scope}:${value || "unknown"}`, hmacKey),
+  });
+  const keysFor = ({ email, phone, sourceAddress }) => [
+    keyFor("order_source", sourceAddress),
+    keyFor("order_phone", phone),
+    keyFor("order_email", email),
+  ];
+  async function assertAllowed(identity) {
+    const result = await pool.query(
+      `SELECT 1 FROM auth_rate_limits
+       WHERE key_hash=ANY($1::char(64)[]) AND blocked_until>now() LIMIT 1`,
+      [keysFor(identity).map(({ key }) => key)]
+    );
+    if (result.rowCount)
+      throw new AppError(
+        429,
+        "Unable to place the Order. Try again later.",
+        "ORDER_THROTTLED"
+      );
+  }
+  async function recordAttempt(identity) {
+    for (const { scope, key } of keysFor(identity)) {
+      await pool.query(
+        `INSERT INTO auth_rate_limits
+          (key_hash,scope,window_started_at,expires_at,attempt_count,blocked_until,updated_at)
+         VALUES($1,$2,now(),now()+interval '30 minutes',1,NULL,now())
+         ON CONFLICT(key_hash) DO UPDATE SET
+           scope=EXCLUDED.scope,
+           window_started_at=CASE WHEN auth_rate_limits.expires_at<=now() THEN now() ELSE auth_rate_limits.window_started_at END,
+           attempt_count=CASE WHEN auth_rate_limits.expires_at<=now() THEN 1 ELSE auth_rate_limits.attempt_count+1 END,
+           blocked_until=CASE WHEN (CASE WHEN auth_rate_limits.expires_at<=now() THEN 1 ELSE auth_rate_limits.attempt_count+1 END)>=$3
+             THEN now()+interval '30 minutes' ELSE NULL END,
+           expires_at=CASE WHEN auth_rate_limits.expires_at<=now() THEN now()+interval '30 minutes' ELSE auth_rate_limits.expires_at END,
+           updated_at=now()`,
+        [key, scope, limits[scope]]
+      );
+    }
+  }
+  return { assertAllowed, recordAttempt };
+}
+
+export function createTrackOrderRateLimitService({ pool, hmacKey }) {
+  // The target scope is keyed by Tracking ID so brute-forcing the phone number
+  // for one known Order is blocked even when attempts come from many addresses.
+  const limits = { track_order_source: 30, track_order_target: 10 };
+  const keyFor = (scope, value) => ({
+    scope,
+    key: hmacIdentifier(`${scope}:${value || "unknown"}`, hmacKey),
+  });
+  const keysFor = ({ trackingId, sourceAddress }) => [
+    keyFor("track_order_source", sourceAddress),
+    keyFor("track_order_target", trackingId),
+  ];
+  async function assertAllowed(identity) {
+    const result = await pool.query(
+      `SELECT 1 FROM auth_rate_limits
+       WHERE key_hash=ANY($1::char(64)[]) AND blocked_until>now() LIMIT 1`,
+      [keysFor(identity).map(({ key }) => key)]
+    );
+    if (result.rowCount)
+      throw new AppError(
+        429,
+        "Too many lookups. Try again later.",
+        "TRACK_ORDER_THROTTLED"
+      );
+  }
+  async function recordAttempt(identity) {
+    for (const { scope, key } of keysFor(identity)) {
+      await pool.query(
+        `INSERT INTO auth_rate_limits
+          (key_hash,scope,window_started_at,expires_at,attempt_count,blocked_until,updated_at)
+         VALUES($1,$2,now(),now()+interval '30 minutes',1,NULL,now())
+         ON CONFLICT(key_hash) DO UPDATE SET
+           scope=EXCLUDED.scope,
+           window_started_at=CASE WHEN auth_rate_limits.expires_at<=now() THEN now() ELSE auth_rate_limits.window_started_at END,
+           attempt_count=CASE WHEN auth_rate_limits.expires_at<=now() THEN 1 ELSE auth_rate_limits.attempt_count+1 END,
+           blocked_until=CASE WHEN (CASE WHEN auth_rate_limits.expires_at<=now() THEN 1 ELSE auth_rate_limits.attempt_count+1 END)>=$3
+             THEN now()+interval '30 minutes' ELSE NULL END,
+           expires_at=CASE WHEN auth_rate_limits.expires_at<=now() THEN now()+interval '30 minutes' ELSE auth_rate_limits.expires_at END,
+           updated_at=now()`,
+        [key, scope, limits[scope]]
+      );
+    }
+  }
+  return { assertAllowed, recordAttempt };
+}

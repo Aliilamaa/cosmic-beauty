@@ -1,0 +1,518 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import test, { after } from "node:test";
+import { config as loadEnvironment } from "dotenv";
+import pg from "pg";
+import { runner } from "node-pg-migrate";
+import { createCatalogProductService } from "../services/catalogProductService.js";
+import { createInventoryService } from "../services/inventoryService.js";
+import { createOrderService } from "../services/orderService.js";
+import { createEmailDeliveryService } from "../services/emailDeliveryService.js";
+import { createEmailPayloadCrypto } from "../utils/emailPayloadCrypto.js";
+
+loadEnvironment({
+  path: fileURLToPath(new URL("../.env.test", import.meta.url)),
+  quiet: true,
+});
+
+const REQUIRED_DATABASE = "cosmic_beauty_test";
+const REQUIRED_ROLE = "cosmic_beauty_app";
+if (
+  process.env.NODE_ENV !== "test" ||
+  process.env.TEST_DB_NAME !== REQUIRED_DATABASE ||
+  process.env.TEST_DB_USER !== REQUIRED_ROLE ||
+  process.env.CONFIRM_DISPOSABLE_DATABASE !== REQUIRED_DATABASE
+)
+  throw new Error("Disposable Orders database safety identity is invalid");
+
+const databaseUrl = {
+  host: process.env.TEST_DB_HOST,
+  port: Number(process.env.TEST_DB_PORT),
+  database: process.env.TEST_DB_NAME,
+  user: process.env.TEST_DB_USER,
+  password: process.env.TEST_DB_PASSWORD,
+};
+const migrationsDirectory = fileURLToPath(
+  new URL("../db/migrations", import.meta.url)
+);
+const pool = new pg.Pool(databaseUrl);
+
+after(async () => {
+  await pool.end();
+});
+
+// Orders are immutable financial records and migration 014 refuses to roll back
+// while any Order exists, so a committed concurrency fixture cannot be deleted
+// by any sanctioned means. Rebuilding the schema of this explicitly disposable
+// database is the only clean teardown, and it weakens no production control.
+async function resetDisposableSchema() {
+  if (
+    process.env.TEST_DB_NAME !== REQUIRED_DATABASE ||
+    process.env.CONFIRM_DISPOSABLE_DATABASE !== REQUIRED_DATABASE
+  )
+    throw new Error("Refusing to reset a non-disposable database");
+  await pool.query("DROP SCHEMA public CASCADE");
+  await pool.query("CREATE SCHEMA public");
+  await migrate("up");
+}
+
+async function migrate(direction, count) {
+  await runner({
+    databaseUrl,
+    dir: migrationsDirectory,
+    migrationsTable: "pgmigrations",
+    direction,
+    count,
+    checkOrder: true,
+    verbose: false,
+  });
+}
+
+test("migration 014 provides a reversible constrained Orders foundation", async () => {
+  try {
+    await migrate("up");
+    // Migrations 015-016 sit on top of 014, so both are rolled back first in
+    // order to exercise 014's own down/up lifecycle with 014 as the head.
+    await migrate("down", 1);
+    await migrate("down", 1);
+    await migrate("down", 1);
+    await migrate("up", 1);
+    const identity = await pool.query(
+      "SELECT current_database() database,current_user role"
+    );
+    assert.deepEqual(identity.rows[0], {
+      database: REQUIRED_DATABASE,
+      role: REQUIRED_ROLE,
+    });
+    assert.equal(
+      (await pool.query("SELECT count(*)::integer count FROM pgmigrations"))
+        .rows[0].count,
+      14
+    );
+    const tables = await pool.query(
+      `SELECT to_regclass('orders') orders,to_regclass('order_items') items,
+              to_regclass('order_item_components') components,
+              to_regclass('order_inventory_allocations') allocations,
+              to_regclass('order_status_history') history`
+    );
+    assert.deepEqual(tables.rows[0], {
+      orders: "orders",
+      items: "order_items",
+      components: "order_item_components",
+      allocations: "order_inventory_allocations",
+      history: "order_status_history",
+    });
+    const constraints = await pool.query(
+      `SELECT conname FROM pg_constraint WHERE conname=ANY($1::text[])`,
+      [
+        [
+          "orders_tracking_id_check",
+          "orders_status_check",
+          "orders_money_check",
+          "inventory_history_order_check",
+          "auth_rate_limits_scope_check",
+        ],
+      ]
+    );
+    assert.equal(constraints.rowCount, 5);
+    const orderEmailConstraint = await pool.query(
+      `SELECT pg_get_constraintdef(oid) definition FROM pg_constraint
+       WHERE conname='email_deliveries_message_type_check'`
+    );
+    assert.match(orderEmailConstraint.rows[0].definition, /order_confirmation/);
+    await migrate("down", 1);
+    assert.equal(
+      (await pool.query("SELECT to_regclass('orders') value")).rows[0].value,
+      null
+    );
+    const inventorySource = await pool.query(
+      `SELECT pg_get_constraintdef(oid) definition FROM pg_constraint
+       WHERE conname='inventory_history_source_check'`
+    );
+    assert.doesNotMatch(inventorySource.rows[0].definition, /order_placement/);
+    const rateScopes = await pool.query(
+      `SELECT pg_get_constraintdef(oid) definition FROM pg_constraint
+       WHERE conname='auth_rate_limits_scope_check'`
+    );
+    assert.doesNotMatch(rateScopes.rows[0].definition, /order_phone/);
+    const restoredEmailConstraint = await pool.query(
+      `SELECT pg_get_constraintdef(oid) definition FROM pg_constraint
+       WHERE conname='email_deliveries_message_type_check'`
+    );
+    assert.doesNotMatch(
+      restoredEmailConstraint.rows[0].definition,
+      /order_confirmation/
+    );
+    await migrate("up", 1);
+    assert.equal(
+      (await pool.query("SELECT count(*)::integer count FROM pgmigrations"))
+        .rows[0].count,
+      14
+    );
+    // Restore migrations 015-016 so the database is left at the current head.
+    await migrate("up", 2);
+  } catch (error) {
+    await migrate("up").catch(() => {});
+    throw error;
+  }
+});
+
+test("Orders survive concurrency and roll back cleanly under stock pressure", async () => {
+  await migrate("up");
+  const marker = `g4c-${randomUUID().slice(0, 8)}`;
+  // Admin accounts are undeletable and audit events immutable by design, so the
+  // actor is a single fixed reusable fixture rather than a fresh row per run.
+  // Everything else below is disposable and fully removed in the finally block.
+  const actorId = "00000000-0000-4000-8000-000000000f04";
+  const categoryId = randomUUID();
+  const brandId = randomUUID();
+  const createdOrderIds = new Set();
+  const productIds = [];
+
+  const customer = {
+    fullName: "Concurrent Guest",
+    phone: "70123456",
+    email: `${marker}@example.test`,
+    address: "Main Street 10",
+    area: "Beirut",
+    notes: "",
+  };
+
+  // The real pool is used deliberately: the savepoint harness in
+  // storefront.integration.js serializes every statement onto a single client,
+  // which cannot exercise the row locks these assertions depend on.
+  const productService = createCatalogProductService({ pool });
+  const inventoryService = createInventoryService({ pool });
+  const emailDeliveryService = createEmailDeliveryService({
+    pool,
+    emailProvider: { send: async () => ({ providerMessageId: "unused" }) },
+    payloadCrypto: createEmailPayloadCrypto(
+      Buffer.alloc(32, 31).toString("base64")
+    ),
+  });
+  const orderService = createOrderService({
+    pool,
+    emailDeliveryService,
+    orderRateLimitService: {
+      assertAllowed: async () => {},
+      recordAttempt: async () => {},
+    },
+  });
+
+  async function seedProduct(label, sku, stock) {
+    let product = await productService.createProduct(
+      {
+        name: `${label} ${marker}`,
+        brandId,
+        categoryId,
+        description: `${label} description.`,
+        basePriceCents: 3000,
+        simpleSalePriceCents: 2500,
+        sellableMode: "simple",
+        setType: "none",
+        simpleSku: `${sku}-${marker}`.toUpperCase(),
+      },
+      actorId
+    );
+    productIds.push(product.id);
+    // Activation requires at least one active image; storage bytes are
+    // irrelevant here because no rendition is ever read back.
+    await pool.query(
+      `INSERT INTO product_images
+        (id,product_id,main_storage_key,thumbnail_storage_key,media_type,
+         main_width,main_height,main_byte_size,thumbnail_width,thumbnail_height,
+         thumbnail_byte_size,alt_text,display_order,created_by_user_id,updated_by_user_id)
+       VALUES($1,$2,$3,$4,'image/webp',800,800,100,320,320,50,$5,0,$6,$6)`,
+      [
+        randomUUID(),
+        product.id,
+        `${product.id}/main.webp`,
+        `${product.id}/thumbnail.webp`,
+        `${label} image`,
+        actorId,
+      ]
+    );
+    product = await productService.transitionProduct(
+      product.id,
+      "activate",
+      product.version,
+      actorId
+    );
+    if (stock)
+      await inventoryService.adjustInventory(
+        product.id,
+        {
+          requestId: randomUUID(),
+          quantityChange: stock,
+          reason: "new_stock_received",
+        },
+        actorId
+      );
+    return productService.getProduct(product.id);
+  }
+
+  // Fixture-scoped counters: the shared test database legitimately holds other
+  // fixtures, so every assertion counts only rows owned by this marker.
+  async function fixtureCounts(productId) {
+    const result = await pool.query(
+      `SELECT
+        (SELECT count(*)::integer FROM order_items WHERE product_id=$1) items,
+        (SELECT count(*)::integer FROM order_inventory_allocations WHERE product_id=$1) allocations,
+        (SELECT count(*)::integer FROM inventory_history
+          WHERE product_id=$1 AND source='order_placement') placements,
+        (SELECT count(*)::integer FROM inventory_history
+          WHERE product_id=$1 AND source='order_denial_return') returns,
+        (SELECT COALESCE(on_hand_quantity,0)::integer FROM simple_inventory_levels
+          WHERE product_id=$1) on_hand`,
+      [productId]
+    );
+    return result.rows[0];
+  }
+
+  // Recipient addresses are encrypted at rest, so Order emails are counted by
+  // their source reference instead.
+  async function emailCountForOrder(orderId) {
+    return (
+      await pool.query(
+        `SELECT count(*)::integer count FROM email_deliveries
+         WHERE source_reference_type='order' AND source_reference_id=$1::text`,
+        [orderId]
+      )
+    ).rows[0].count;
+  }
+
+  async function orderEmailTotal() {
+    return (
+      await pool.query(
+        `SELECT count(*)::integer count FROM email_deliveries
+         WHERE source_reference_type='order'`
+      )
+    ).rows[0].count;
+  }
+
+  async function trackOrder(result) {
+    const row = await pool.query("SELECT id FROM orders WHERE tracking_id=$1", [
+      result.order.trackingId,
+    ]);
+    if (row.rowCount) createdOrderIds.add(row.rows[0].id);
+    return row.rows[0]?.id;
+  }
+
+  try {
+    await pool.query(
+      `INSERT INTO admin_users(id,name,username,email,role)
+       VALUES($1,'Orders Gate 4 Fixture','orders-gate4-fixture',
+              'orders-gate4-fixture@example.test','admin')
+       ON CONFLICT(id) DO NOTHING`,
+      [actorId]
+    );
+    await pool.query(
+      `INSERT INTO catalog_categories
+        (id,name,parent_id,display_order,created_by_user_id,updated_by_user_id)
+       VALUES($1,$2,NULL,95,$3,$3)`,
+      [categoryId, `Gate4 Concurrency ${marker}`, actorId]
+    );
+    await pool.query(
+      `INSERT INTO catalog_brands(id,name,created_by_user_id,updated_by_user_id)
+       VALUES($1,$2,$3,$3)`,
+      [brandId, `Gate4 Brand ${marker}`, actorId]
+    );
+    await pool.query(
+      `INSERT INTO store_details
+        (id,support_email,business_phone,instagram_url,order_notification_email,
+         beirut_delivery_fee_cents,outside_beirut_delivery_fee_cents,updated_by)
+       VALUES(1,'public@example.test','+9611000000','https://instagram.com/cosmicgate',
+              'private@example.test',500,800,$1)
+       ON CONFLICT(id) DO UPDATE SET beirut_delivery_fee_cents=500,
+         outside_beirut_delivery_fee_cents=800,updated_by=EXCLUDED.updated_by`,
+      [actorId]
+    );
+
+    // 1. The same idempotency key submitted concurrently must yield one Order.
+    const replaySubject = await seedProduct("Replay", "G4C-REPLAY", 5);
+    const sharedKey = randomUUID();
+    const sharedIntent = {
+      items: [{ slug: replaySubject.slug, quantity: 2, selections: [] }],
+      customer,
+      deliveryArea: "beirut",
+      paymentMethod: "cash_on_delivery",
+    };
+    const sameKeyOutcomes = await Promise.allSettled([
+      orderService.placeOrder(sharedIntent, sharedKey, "127.0.0.1"),
+      orderService.placeOrder(sharedIntent, sharedKey, "127.0.0.1"),
+    ]);
+    const sameKeyFulfilled = sameKeyOutcomes.filter(
+      (outcome) => outcome.status === "fulfilled"
+    );
+    assert.equal(
+      sameKeyFulfilled.length,
+      2,
+      "both same-key submissions should resolve through the idempotency contract"
+    );
+    const trackingIds = new Set(
+      sameKeyFulfilled.map((outcome) => outcome.value.order.trackingId)
+    );
+    assert.equal(trackingIds.size, 1, "same key must resolve to one Order");
+    let replayOrderId;
+    for (const outcome of sameKeyFulfilled)
+      replayOrderId = (await trackOrder(outcome.value)) ?? replayOrderId;
+    const replayCounts = await fixtureCounts(replaySubject.id);
+    assert.deepEqual(
+      {
+        items: replayCounts.items,
+        allocations: replayCounts.allocations,
+        placements: replayCounts.placements,
+        on_hand: replayCounts.on_hand,
+      },
+      { items: 1, allocations: 1, placements: 1, on_hand: 3 },
+      "one Order, one allocation, one deduction"
+    );
+    assert.equal(
+      await emailCountForOrder(replayOrderId),
+      1,
+      "one confirmation email enqueued"
+    );
+
+    // 2. Two distinct keys racing for a single remaining unit.
+    const lastUnit = await seedProduct("LastUnit", "G4C-LAST", 1);
+    const raceIntent = {
+      items: [{ slug: lastUnit.slug, quantity: 1, selections: [] }],
+      customer,
+      deliveryArea: "beirut",
+      paymentMethod: "cash_on_delivery",
+    };
+    const raceOutcomes = await Promise.allSettled([
+      orderService.placeOrder(raceIntent, randomUUID(), "127.0.0.1"),
+      orderService.placeOrder(raceIntent, randomUUID(), "127.0.0.2"),
+    ]);
+    const winners = raceOutcomes.filter(
+      (outcome) => outcome.status === "fulfilled"
+    );
+    const losers = raceOutcomes.filter(
+      (outcome) => outcome.status === "rejected"
+    );
+    assert.equal(winners.length, 1, "exactly one placement may win");
+    assert.equal(losers.length, 1, "exactly one placement must lose");
+    // Either safe-conflict code is correct: the loser is rejected at cart
+    // re-validation or at the inventory lock depending on which side of the
+    // winner's commit it lands on. The business outcome below is what matters.
+    assert.ok(
+      ["ORDER_STOCK_CONFLICT", "ORDER_CART_CHANGED"].includes(
+        losers[0].reason.code
+      ),
+      `unexpected losing placement code: ${losers[0].reason.code}`
+    );
+    await trackOrder(winners[0].value);
+    const raceCounts = await fixtureCounts(lastUnit.id);
+    assert.deepEqual(
+      {
+        items: raceCounts.items,
+        allocations: raceCounts.allocations,
+        placements: raceCounts.placements,
+        on_hand: raceCounts.on_hand,
+      },
+      { items: 1, allocations: 1, placements: 1, on_hand: 0 },
+      "the losing placement leaves no Order, allocation, or movement behind"
+    );
+    assert.ok(raceCounts.on_hand >= 0, "inventory must never go negative");
+
+    // 3. Insufficient stock must roll every write back.
+    const scarce = await seedProduct("Scarce", "G4C-SCARCE", 2);
+    const beforeScarce = await fixtureCounts(scarce.id);
+    const emailsBeforeScarce = await orderEmailTotal();
+    await assert.rejects(
+      orderService.placeOrder(
+        {
+          items: [{ slug: scarce.slug, quantity: 5, selections: [] }],
+          customer,
+          deliveryArea: "beirut",
+          paymentMethod: "cash_on_delivery",
+        },
+        randomUUID(),
+        "127.0.0.3"
+      ),
+      (error) =>
+        error.code === "ORDER_STOCK_CONFLICT" ||
+        error.code === "ORDER_CART_CHANGED"
+    );
+    assert.deepEqual(
+      await fixtureCounts(scarce.id),
+      beforeScarce,
+      "a rejected placement must leave inventory and Order state untouched"
+    );
+    assert.equal(
+      await orderEmailTotal(),
+      emailsBeforeScarce,
+      "a rejected placement must not enqueue a confirmation email"
+    );
+
+    // 4. Concurrent Deny may restock only once.
+    const denySubject = await seedProduct("Deny", "G4C-DENY", 4);
+    const denyPlacement = await orderService.placeOrder(
+      {
+        items: [{ slug: denySubject.slug, quantity: 3, selections: [] }],
+        customer,
+        deliveryArea: "beirut",
+        paymentMethod: "cash_on_delivery",
+      },
+      randomUUID(),
+      "127.0.0.4"
+    );
+    const denyOrderId = await trackOrder(denyPlacement);
+    const deducted = await fixtureCounts(denySubject.id);
+    assert.equal(deducted.on_hand, 1, "placement deducted the ordered units");
+    const version = (
+      await pool.query("SELECT version FROM orders WHERE id=$1", [denyOrderId])
+    ).rows[0].version;
+    const denyOutcomes = await Promise.allSettled([
+      orderService.updateStatus(
+        denyOrderId,
+        { expectedVersion: version, status: "denied" },
+        actorId
+      ),
+      orderService.updateStatus(
+        denyOrderId,
+        { expectedVersion: version, status: "denied" },
+        actorId
+      ),
+    ]);
+    assert.equal(
+      denyOutcomes.filter((outcome) => outcome.status === "fulfilled").length,
+      1,
+      "exactly one Deny may succeed"
+    );
+    const denyLoser = denyOutcomes.find(
+      (outcome) => outcome.status === "rejected"
+    );
+    assert.ok(
+      ["ORDER_CONFLICT", "INVALID_ORDER_TRANSITION"].includes(
+        denyLoser.reason.code
+      ),
+      `unexpected losing Deny code: ${denyLoser.reason.code}`
+    );
+    const restored = await fixtureCounts(denySubject.id);
+    assert.equal(restored.returns, 1, "exactly one denial return movement");
+    assert.equal(restored.on_hand, 4, "stock restored exactly once, not twice");
+    const finalOrder = await pool.query(
+      "SELECT status,inventory_status FROM orders WHERE id=$1",
+      [denyOrderId]
+    );
+    assert.deepEqual(finalOrder.rows[0], {
+      status: "denied",
+      inventory_status: "restocked",
+    });
+    const allocationStates = await pool.query(
+      "SELECT DISTINCT state FROM order_inventory_allocations WHERE order_id=$1",
+      [denyOrderId]
+    );
+    assert.deepEqual(allocationStates.rows, [{ state: "restocked" }]);
+  } finally {
+    // Every fixture this test commits — Orders, their immutable children, the
+    // fixture admin, its append-only audit trail, products, inventory and
+    // email rows — is removed by rebuilding the schema. Granular deletes cannot
+    // work here: Orders are undeletable and 014 will not roll back while any
+    // Order exists, so this is the only complete teardown available.
+    await resetDisposableSchema();
+  }
+});

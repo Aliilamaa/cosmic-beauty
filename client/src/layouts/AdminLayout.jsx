@@ -43,7 +43,13 @@ export default function AdminLayout() {
       ) : null}
       <div className="admin-workspace">
         <AdminTopBar
-          title={titles[pathname] || "Admin"}
+          title={
+            pathname.startsWith("/admin/orders/")
+              ? "Order details"
+              : pathname.startsWith("/admin/transactions/")
+                ? "Transaction details"
+                : titles[pathname] || "Admin"
+          }
           menuOpen={menuOpen}
           onMenu={() => setMenuOpen(true)}
           onLogout={handleLogout}

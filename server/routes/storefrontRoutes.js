@@ -1,10 +1,12 @@
 import express, { Router } from "express";
 import { createStorefrontController } from "../controllers/storefrontController.js";
+import { createTrackOrderController } from "../controllers/trackOrderController.js";
 
 export function createStorefrontRoutes({
   storefrontService,
   cartService,
   imageService,
+  trackOrderService,
 }) {
   const router = Router();
   const controller = createStorefrontController({
@@ -12,6 +14,7 @@ export function createStorefrontRoutes({
     cartService,
     imageService,
   });
+  const trackOrder = createTrackOrderController({ trackOrderService });
   router.get("/landing", controller.landing);
   router.get("/products", controller.products);
   router.get("/products/:slug", controller.product);
@@ -24,6 +27,15 @@ export function createStorefrontRoutes({
     "/checkout/validate",
     express.json({ limit: "32kb" }),
     controller.checkout
+  );
+  router.post(
+    "/track-order",
+    (_request, response, next) => {
+      response.set("Cache-Control", "no-store");
+      next();
+    },
+    express.json({ limit: "8kb" }),
+    trackOrder.track
   );
   router.get("/images/:imageId/:rendition", controller.image);
   return router;

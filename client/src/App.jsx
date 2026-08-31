@@ -29,6 +29,7 @@ import StorefrontCheckoutPage from "./pages/StorefrontCheckoutPage.jsx";
 import StorefrontOrderConfirmationPage from "./pages/StorefrontOrderConfirmationPage.jsx";
 import StorefrontTrackOrderPage from "./pages/StorefrontTrackOrderPage.jsx";
 import AdminTransactionsPage from "./pages/AdminTransactionsPage.jsx";
+import AdminRevenuePage from "./pages/AdminRevenuePage.jsx";
 import AdminTransactionDetailPage from "./pages/AdminTransactionDetailPage.jsx";
 import StorefrontMessagePage from "./pages/StorefrontMessagePage.jsx";
 import { CartProvider } from "./context/CartContext.jsx";
@@ -89,10 +90,7 @@ function App() {
                   path="transactions/:id"
                   element={<AdminTransactionDetailPage />}
                 />
-                <Route
-                  path="revenue"
-                  element={<UnavailableAdminSectionPage />}
-                />
+                <Route path="revenue" element={<AdminRevenuePage />} />
                 <Route path="settings/users" element={<AdminUsersPage />} />
                 <Route
                   path="settings/store-details"

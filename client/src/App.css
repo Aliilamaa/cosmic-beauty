@@ -743,6 +743,189 @@ td {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-weight: 700;
 }
+.admin-revenue-months {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.75rem;
+  margin-bottom: 0.5rem;
+}
+.admin-revenue-months label {
+  display: grid;
+  gap: 0.25rem;
+}
+.admin-revenue-months button {
+  min-height: 44px;
+}
+.admin-revenue-period {
+  margin-top: 0;
+  color: var(--muted, #6b6b6b);
+}
+.admin-revenue-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  gap: 1rem;
+  margin: 1.25rem 0;
+}
+.admin-revenue-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  /* Keeps the four figures aligned when the grid reflows to two columns. */
+  min-height: 8.5rem;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.admin-revenue-card h3 {
+  margin-top: 0;
+  font-size: 0.95rem;
+}
+.admin-revenue-card p {
+  margin: 0;
+}
+.admin-revenue-card-primary {
+  border-color: var(--accent-dark);
+  background: #faf6f8;
+}
+.admin-revenue-figure {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  /* A very large grouped total must wrap rather than widen its column. */
+  overflow-wrap: anywhere;
+}
+.admin-revenue-card-primary .admin-revenue-figure {
+  color: var(--accent-dark);
+}
+/* Revenue composition chart.
+   Green = Revenue, red = delivery fees excluded. The pair is lightness-separated
+   so it stays distinguishable with colour-vision deficiency (deutan dE 22.5),
+   and identity never depends on hue: every segment is named, valued and shown
+   as a share below the bar, and the fee segment carries a stripe of its own. */
+.admin-revenue-chart {
+  margin: 1.25rem 0;
+}
+.admin-revenue-chart h3 {
+  margin-bottom: 0.6rem;
+}
+.admin-revenue-bar {
+  display: flex;
+  /* The 2px surface gap between stacked segments. */
+  gap: 2px;
+  height: 14px;
+  border-radius: 4px;
+  /* Any remainder stays visibly unfilled rather than stretching a segment. */
+  background: #efeaef;
+  overflow: hidden;
+}
+.admin-revenue-bar-segment {
+  /* A small but non-zero fee must never collapse to an invisible sliver. */
+  min-width: 6px;
+}
+.admin-revenue-bar-segment.is-revenue {
+  background: #5cab77;
+}
+.admin-revenue-bar-segment.is-delivery {
+  background: #932330;
+  background-image: repeating-linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.4) 0 3px,
+    transparent 3px 6px
+  );
+}
+.admin-revenue-legend {
+  display: grid;
+  gap: 0.4rem;
+  margin: 0.75rem 0 0;
+}
+.admin-revenue-legend > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.35rem 1rem;
+}
+.admin-revenue-legend dt {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 600;
+}
+.admin-revenue-legend dd {
+  display: flex;
+  gap: 0.75rem;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.admin-revenue-legend-total {
+  padding-top: 0.4rem;
+  border-top: 1px solid var(--line);
+}
+.admin-revenue-share {
+  min-width: 3.5rem;
+  text-align: right;
+  color: var(--muted);
+}
+.admin-revenue-swatch {
+  width: 0.8rem;
+  height: 0.8rem;
+  border-radius: 3px;
+  flex: none;
+}
+.admin-revenue-swatch.is-revenue {
+  background: #5cab77;
+}
+.admin-revenue-swatch.is-delivery {
+  background: #932330;
+  background-image: repeating-linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.4) 0 2px,
+    transparent 2px 4px
+  );
+}
+/* Where fills flatten, shape carries the distinction instead of hue. */
+@media (forced-colors: active) {
+  .admin-revenue-bar-segment,
+  .admin-revenue-swatch {
+    border: 1px solid CanvasText;
+  }
+  .admin-revenue-bar-segment.is-delivery,
+  .admin-revenue-swatch.is-delivery {
+    border-style: dashed;
+  }
+}
+.admin-revenue-breakdown-table {
+  min-width: 680px;
+}
+.admin-revenue-table {
+  min-width: 900px;
+}
+.admin-revenue-breakdown-table td,
+.admin-revenue-breakdown-table th,
+.admin-revenue-table td,
+.admin-revenue-table th {
+  vertical-align: top;
+  white-space: nowrap;
+}
+.admin-revenue-money {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.admin-revenue-contribution {
+  color: var(--accent-dark);
+  background: #faf6f8;
+}
+.admin-revenue-table a {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 700;
+}
+.admin-revenue-breakdown-wrap:focus-visible,
+.admin-revenue-table-wrap:focus-visible {
+  outline: 3px solid #8d627b;
+  outline-offset: 3px;
+}
 .admin-transaction-summary-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1283,6 +1466,17 @@ td {
 }
 
 @media (max-width: 600px) {
+  .admin-revenue-months {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .admin-revenue-months label {
+    grid-column: 1 / -1;
+    order: -1;
+  }
+  .admin-revenue-months input {
+    width: 100%;
+  }
   .admin-transaction-filters {
     grid-template-columns: 1fr;
   }

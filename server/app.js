@@ -17,8 +17,10 @@ import { createInventoryRoutes } from "./routes/inventoryRoutes.js";
 import { createEmailWebhookRoutes } from "./routes/emailWebhookRoutes.js";
 import { createStorefrontRoutes } from "./routes/storefrontRoutes.js";
 import { createTransactionRoutes } from "./routes/transactionRoutes.js";
+import { createRevenueRoutes } from "./routes/revenueRoutes.js";
 import { createTrackOrderService } from "./services/trackOrderService.js";
 import { createTransactionService } from "./services/transactionService.js";
+import { createRevenueService } from "./services/revenueService.js";
 import { createAdminUserService } from "./services/adminUserService.js";
 import { createAuthService } from "./services/authService.js";
 import {
@@ -127,6 +129,7 @@ export function createApp({
     trackOrderRateLimitService,
   });
   const transactionService = createTransactionService({ pool });
+  const revenueService = createRevenueService({ pool });
   app.use(
     "/api/storefront",
     createStorefrontRoutes({
@@ -187,6 +190,10 @@ export function createApp({
   app.use(
     "/api/admin/transactions",
     createTransactionRoutes({ transactionService, authenticateAdmin })
+  );
+  app.use(
+    "/api/admin/revenue",
+    createRevenueRoutes({ revenueService, authenticateAdmin })
   );
   app.use(
     "/api/admin/users",

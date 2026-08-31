@@ -18,6 +18,8 @@ import { createEmailWebhookRoutes } from "./routes/emailWebhookRoutes.js";
 import { createStorefrontRoutes } from "./routes/storefrontRoutes.js";
 import { createTransactionRoutes } from "./routes/transactionRoutes.js";
 import { createRevenueRoutes } from "./routes/revenueRoutes.js";
+import { createAdminOverviewRoutes } from "./routes/adminOverviewRoutes.js";
+import { createAdminOverviewService } from "./services/adminOverviewService.js";
 import { createTrackOrderService } from "./services/trackOrderService.js";
 import { createTransactionService } from "./services/transactionService.js";
 import { createRevenueService } from "./services/revenueService.js";
@@ -136,6 +138,11 @@ export function createApp({
   });
   const transactionService = createTransactionService({ pool });
   const revenueService = createRevenueService({ pool });
+  const adminOverviewService = createAdminOverviewService({
+    revenueService,
+    orderService,
+    inventoryService,
+  });
   const contentService = contentImageStorage
     ? createContentService({ pool })
     : null;
@@ -213,6 +220,10 @@ export function createApp({
   app.use(
     "/api/admin/revenue",
     createRevenueRoutes({ revenueService, authenticateAdmin })
+  );
+  app.use(
+    "/api/admin/overview",
+    createAdminOverviewRoutes({ adminOverviewService, authenticateAdmin })
   );
   app.use(
     "/api/admin/users",

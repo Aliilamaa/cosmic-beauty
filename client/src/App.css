@@ -799,6 +799,142 @@ td {
 .admin-revenue-card-primary .admin-revenue-figure {
   color: var(--accent-dark);
 }
+/* Admin Overview dashboard. Reuses the existing admin card/panel language:
+   a summary row, then Recent Orders beside the attention panels. */
+.admin-overview {
+  display: grid;
+  gap: 1.25rem;
+}
+.admin-overview-heading {
+  align-items: center;
+}
+.admin-overview-heading p {
+  margin: 0.25rem 0 0;
+  color: var(--muted);
+}
+.admin-overview-heading button {
+  min-height: 44px;
+}
+.admin-overview-partial {
+  margin: 0;
+  padding: 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #faf6f8;
+}
+.admin-overview-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  gap: 1rem;
+}
+.admin-overview-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-height: 8.5rem;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--paper);
+}
+.admin-overview-card h3 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+.admin-overview-card p {
+  margin: 0;
+}
+.admin-overview-card-primary {
+  border-color: var(--accent-dark);
+  background: #faf6f8;
+}
+.admin-overview-figure {
+  font-size: 1.6rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.admin-overview-card-primary .admin-overview-figure {
+  color: var(--accent-dark);
+}
+.admin-overview-detail {
+  color: var(--muted);
+}
+.admin-overview-card-link {
+  margin-top: auto;
+  color: var(--accent-dark);
+  font-weight: 600;
+}
+.admin-overview-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 1.25rem;
+  align-items: start;
+}
+.admin-overview-side {
+  display: grid;
+  gap: 1.25rem;
+}
+.admin-overview-table {
+  min-width: 640px;
+}
+.admin-overview-table td,
+.admin-overview-table th {
+  vertical-align: top;
+  white-space: nowrap;
+}
+.admin-overview-table a {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 700;
+}
+.admin-overview-money {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.admin-overview-stock-list {
+  display: grid;
+  gap: 0.6rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.admin-overview-stock-list li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.35rem 1rem;
+  padding-bottom: 0.6rem;
+  border-bottom: 1px solid var(--line);
+}
+.admin-overview-stock-list li:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.admin-overview-stock-name,
+.admin-overview-stock-count {
+  display: grid;
+  gap: 0.15rem;
+}
+.admin-overview-stock-count {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.admin-overview-stock-list small {
+  color: var(--muted);
+}
+.admin-overview-action-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+.admin-overview-action-links .button-link {
+  min-height: 44px;
+}
+@media (max-width: 900px) {
+  .admin-overview-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 /* Revenue composition chart.
    Green = Revenue, red = delivery fees excluded. The pair is lightness-separated
    so it stays distinguishable with colour-vision deficiency (deutan dE 22.5),

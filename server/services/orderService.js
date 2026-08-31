@@ -11,6 +11,13 @@ import {
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+// Orders account in Lebanon local time, exactly as Revenue does.
+const ORDER_TIME_ZONE = "Asia/Beirut";
+// The single definition of "this COD Order is waiting for Admin remittance":
+// the same three conditions updatePayment requires before it will create a
+// payment Transaction. Stated once so the dashboard cannot drift from it.
+const COD_AWAITING_PAYMENT_SQL =
+  "payment_method='cash_on_delivery' AND payment_status='pending' AND status='delivered'";
 const TRANSITIONS = Object.freeze({
   placed: new Set(["confirmed", "denied"]),
   confirmed: new Set(["out_for_delivery", "denied"]),
@@ -940,5 +947,64 @@ export function createOrderService({
     }
   }
 
-  return { placeOrder, listOrders, getOrder, updateStatus, updatePayment };
+  // Operational counts for the Admin Overview. Order semantics live here, in
+  // the module that owns them, rather than being restated by the dashboard:
+  // the pending-COD predicate below is exactly the Mark Paid eligibility that
+  // updatePayment enforces. Day and month boundaries use Asia/Beirut, matching
+  // the Revenue accounting rule -- never UTC and never the Node clock.
+  async function getOverviewCounts() {
+    const result = await pool.query(
+      `WITH bounds AS (
+         SELECT date_trunc('day', now() AT TIME ZONE $1::text) AS day_start,
+                date_trunc('month', now() AT TIME ZONE $1::text) AS month_start
+       )
+       SELECT
+         count(*) FILTER (WHERE status='placed')::integer
+           AS needs_confirmation,
+         count(*) FILTER (WHERE status='confirmed')::integer
+           AS confirmed,
+         count(*) FILTER (WHERE status='out_for_delivery')::integer
+           AS out_for_delivery,
+         count(*) FILTER (
+           WHERE placed_at >= (SELECT day_start FROM bounds) AT TIME ZONE $1::text
+         )::integer AS placed_today,
+         count(*) FILTER (
+           WHERE status='delivered'
+             AND placed_at >= (SELECT month_start FROM bounds) AT TIME ZONE $1::text
+         )::integer AS delivered_this_month,
+         count(*) FILTER (WHERE ${COD_AWAITING_PAYMENT_SQL})::integer
+           AS pending_cod_count,
+         COALESCE(
+           SUM(total_cents) FILTER (WHERE ${COD_AWAITING_PAYMENT_SQL}), 0
+         )::numeric::text AS pending_cod_amount_cents
+       FROM orders`,
+      [ORDER_TIME_ZONE]
+    );
+    const row = result.rows[0];
+    return {
+      orders: {
+        needsConfirmation: row.needs_confirmation,
+        confirmed: row.confirmed,
+        outForDelivery: row.out_for_delivery,
+        placedToday: row.placed_today,
+        deliveredThisMonth: row.delivered_this_month,
+      },
+      pendingCod: {
+        orderCount: row.pending_cod_count,
+        // An aggregate can exceed what a single Order money column holds, so
+        // it is summed as numeric and returned as an exact decimal string. It
+        // never passes through safeMoney or Number.
+        amountCents: row.pending_cod_amount_cents,
+      },
+    };
+  }
+
+  return {
+    placeOrder,
+    listOrders,
+    getOrder,
+    updateStatus,
+    updatePayment,
+    getOverviewCounts,
+  };
 }

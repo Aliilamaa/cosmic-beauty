@@ -83,6 +83,7 @@ async function getMigrationCounts() {
     ordersAmendment: numbered(14, 14).length,
     transactionsAmendment: numbered(15, 15).length,
     transactionMoneyAmendment: numbered(16, 16).length,
+    websiteContentAmendment: numbered(17, 17).length,
   };
 }
 
@@ -639,6 +640,7 @@ test(
             "014_orders_foundation.js",
             "015_transactions_foundation.js",
             "016_transactions_bigint_money.js",
+            "017_website_content.js",
           ]);
           assert.equal(migrationCounts.phaseOneTwo, 2);
           assert.equal(migrationCounts.phaseThree, 3);
@@ -653,6 +655,7 @@ test(
           assert.equal(migrationCounts.ordersAmendment, 1);
           assert.equal(migrationCounts.transactionsAmendment, 1);
           assert.equal(migrationCounts.transactionMoneyAmendment, 1);
+          assert.equal(migrationCounts.websiteContentAmendment, 1);
           await migrate("down", migrationCounts.total);
           await migrate("up", migrationCounts.phaseOneTwo);
           const migrationActorId = createId();
@@ -1046,9 +1049,9 @@ test(
             category_product_trigger: true,
             brand_product_trigger: true,
           });
-          // Rolls back 016 through 013 so the taxonomy delete blockers that
+          // Rolls back 017 through 013 so the taxonomy delete blockers that
           // migration 013 removed are restored for the assertions below.
-          await migrate("down", 4);
+          await migrate("down", 5);
           assert.deepEqual(await taxonomyDeletionObjects(), {
             blocker: "prevent_catalog_taxonomy_delete()",
             category_delete_trigger: true,

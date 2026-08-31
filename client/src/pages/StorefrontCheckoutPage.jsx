@@ -194,7 +194,10 @@ export default function StorefrontCheckoutPage() {
           <h1>Your cart is empty.</h1>
           <Link to="/shop">Continue Shopping</Link>
         </main>
-        <StorefrontFooter storeDetails={emptyShell?.storeDetails} />
+        <StorefrontFooter
+          storeDetails={emptyShell?.storeDetails}
+          publishedPolicySlugs={emptyShell?.publishedPolicySlugs}
+        />
       </div>
     );
   return (

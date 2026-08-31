@@ -20,6 +20,7 @@ export function isVersionConflict(error) {
     error?.status === 409 &&
     (error.code === "VERSION_CONFLICT" ||
       error.code === "PRODUCT_IMAGE_CONFLICT" ||
+      error.code === "CONTENT_CONFLICT" ||
       String(error.code || "").endsWith("_VERSION_CONFLICT"))
   );
 }

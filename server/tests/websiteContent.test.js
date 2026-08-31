@@ -1,0 +1,288 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import sharp from "sharp";
+import {
+  CONTENT_CTA_PATHS,
+  CONTENT_POLICY_SLUGS,
+  validateAbout,
+  validateHomepage,
+  validateImageFields,
+  validatePolicy,
+  validatePolicySlug,
+} from "../utils/contentValidation.js";
+import { processContentImage } from "../utils/imageProcessing.js";
+import { createContentService } from "../services/contentService.js";
+import { createContentImageService } from "../services/contentImageService.js";
+import { createContentImageCleanupService } from "../services/contentImageCleanupService.js";
+
+test("Website Content allow-lists are closed and stable", () => {
+  assert.deepEqual(CONTENT_POLICY_SLUGS, [
+    "delivery",
+    "cancellation-refund",
+    "privacy",
+    "terms",
+  ]);
+  assert.deepEqual(CONTENT_CTA_PATHS, ["/", "/shop", "/about", "/track-order"]);
+  assert.equal(validatePolicySlug("privacy"), "privacy");
+  assert.throws(() => validatePolicySlug("custom"), {
+    code: "CONTENT_POLICY_NOT_FOUND",
+  });
+});
+
+test("Homepage validation normalizes multiline plain text and rejects unknown or unsafe input", () => {
+  assert.deepEqual(
+    validateHomepage({
+      kicker: "  Curated\r\nlocally  ",
+      heading: " Cosmic Beauty ",
+      supportingText: null,
+      ctaLabel: " Shop ",
+      ctaPath: "/shop",
+      expectedVersion: 0,
+    }),
+    {
+      kicker: "Curated\nlocally",
+      heading: "Cosmic Beauty",
+      supportingText: null,
+      ctaLabel: "Shop",
+      ctaPath: "/shop",
+      expectedVersion: 0,
+    }
+  );
+  assert.throws(
+    () =>
+      validateHomepage({
+        heading: "Heading",
+        kicker: null,
+        supportingText: null,
+        ctaLabel: "Go",
+        ctaPath: "https://example.test",
+        expectedVersion: 0,
+      }),
+    { code: "INVALID_CONTENT" }
+  );
+  assert.throws(() => validateHomepage({ heading: "Heading", unknown: true }), {
+    code: "INVALID_CONTENT",
+  });
+  assert.throws(
+    () =>
+      validateHomepage({
+        heading: "Bad\u0000text",
+        kicker: null,
+        supportingText: null,
+        ctaLabel: "Go",
+        ctaPath: "/",
+        expectedVersion: 0,
+      }),
+    { code: "INVALID_CONTENT" }
+  );
+});
+
+test("About and policy validation keep markup-looking input as plain strings", () => {
+  const about = validateAbout({
+    heading: "About",
+    body: "<script>alert('no')</script>\r\n<img onerror=bad>",
+    expectedVersion: 4,
+  });
+  assert.equal(about.body, "<script>alert('no')</script>\n<img onerror=bad>");
+  const policy = validatePolicy({
+    title: "Privacy",
+    body: "&lt;safe&gt;\nTerms",
+    expectedVersion: 1,
+  });
+  assert.equal(policy.body, "&lt;safe&gt;\nTerms");
+  assert.throws(
+    () => validatePolicy({ title: "Privacy", body: " ", expectedVersion: 0 }),
+    { code: "INVALID_CONTENT" }
+  );
+});
+
+test("Image form validation accepts decorative alt text and strict versions", () => {
+  assert.deepEqual(validateImageFields({ altText: "", expectedVersion: "2" }), {
+    altText: "",
+    expectedVersion: 2,
+  });
+  assert.throws(
+    () => validateImageFields({ altText: "Image", expectedVersion: "2x" }),
+    { code: "INVALID_CONTENT" }
+  );
+});
+
+test("Content processing preserves catalog limits but uses content-specific errors", async () => {
+  const input = await sharp({
+    create: { width: 900, height: 600, channels: 3, background: "#8a2f63" },
+  })
+    .png()
+    .toBuffer();
+  const output = await processContentImage(input, {
+    declaredMimeType: "image/png",
+  });
+  assert.equal(output.main.width, 900);
+  assert.ok(output.main.byteSize <= 500 * 1024);
+  assert.ok(output.thumbnail.width <= 480);
+  assert.ok(output.thumbnail.byteSize <= 100 * 1024);
+  await assert.rejects(
+    processContentImage(Buffer.from("not an image"), {
+      declaredMimeType: "image/jpeg",
+    }),
+    { code: "INVALID_CONTENT_IMAGE" }
+  );
+});
+
+test("Public landing content pins null fallback and published policy order", async () => {
+  const pool = {
+    async query(sql) {
+      if (sql.includes("content_homepage")) return { rows: [], rowCount: 0 };
+      return {
+        rows: [{ slug: "terms" }, { slug: "delivery" }, { slug: "outside" }],
+        rowCount: 3,
+      };
+    },
+  };
+  const service = createContentService({ pool });
+  assert.deepEqual(await service.getPublicLandingContent(), {
+    homepage: null,
+    publishedPolicySlugs: ["delivery", "terms"],
+  });
+});
+
+test("Public policy reads expose only the approved projection", async () => {
+  const pool = {
+    async query() {
+      return {
+        rowCount: 1,
+        rows: [
+          {
+            id: "private-id",
+            slug: "privacy",
+            version: 3,
+            title: "Privacy",
+            body: "Plain text",
+            created_at: "2026-08-31T00:00:00.000Z",
+            created_by_user_id: "private-actor",
+            main_storage_key: "private-key",
+          },
+        ],
+      };
+    },
+  };
+  const policy = await createContentService({ pool }).getPublicPolicy(
+    "privacy"
+  );
+  assert.deepEqual(Object.keys(policy), [
+    "slug",
+    "version",
+    "title",
+    "body",
+    "createdAt",
+  ]);
+  assert.equal(JSON.stringify(policy).includes("private"), false);
+});
+
+test("Competing first Homepage save becomes a deterministic content conflict", async () => {
+  const queries = [];
+  const client = {
+    async query(sql) {
+      queries.push(sql);
+      if (sql.includes("INSERT INTO content_homepage"))
+        return { rowCount: 0, rows: [] };
+      return { rowCount: 0, rows: [] };
+    },
+    release() {},
+  };
+  const pool = { connect: async () => client };
+  await assert.rejects(
+    createContentService({ pool }).saveHomepage(
+      {
+        kicker: null,
+        heading: "Cosmic Beauty",
+        supportingText: null,
+        ctaLabel: "Shop",
+        ctaPath: "/shop",
+        expectedVersion: 0,
+      },
+      "00000000-0000-4000-8000-000000000001"
+    ),
+    { code: "CONTENT_CONFLICT", status: 409 }
+  );
+  assert.equal(queries.at(-1), "ROLLBACK");
+});
+
+test("Policy unique races map to CONTENT_CONFLICT without automatic retry", async () => {
+  let insertAttempts = 0;
+  const duplicate = Object.assign(new Error("duplicate"), { code: "23505" });
+  const client = {
+    async query(sql) {
+      if (sql.includes("SELECT version")) return { rowCount: 0, rows: [] };
+      if (sql.includes("INSERT INTO content_policies")) {
+        insertAttempts += 1;
+        throw duplicate;
+      }
+      return { rowCount: 0, rows: [] };
+    },
+    release() {},
+  };
+  await assert.rejects(
+    createContentService({
+      pool: { connect: async () => client },
+    }).publishPolicy(
+      "terms",
+      { title: "Terms", body: "Terms body", expectedVersion: 0 },
+      "00000000-0000-4000-8000-000000000001"
+    ),
+    { code: "CONTENT_CONFLICT" }
+  );
+  assert.equal(insertAttempts, 1);
+});
+
+test("Public content images are referenced-only and return generic missing errors", async () => {
+  const storage = {
+    initialize: async () => {},
+    put: async () => {},
+    read: async () => Buffer.from("image"),
+    delete: async () => {},
+    exists: async () => false,
+  };
+  const pool = { query: async () => ({ rowCount: 0, rows: [] }) };
+  const service = createContentImageService({ pool, imageStorage: storage });
+  await assert.rejects(
+    service.readPublicImage("00000000-0000-4000-8000-000000000001", "main"),
+    { code: "CONTENT_IMAGE_NOT_FOUND", status: 404 }
+  );
+  await assert.rejects(service.readPublicImage("../secret", "original"), {
+    code: "CONTENT_IMAGE_NOT_FOUND",
+    status: 404,
+  });
+});
+
+test("Content cleanup deletes only due unreferenced queued keys", async () => {
+  const deleted = [];
+  const client = {
+    async query(sql) {
+      if (sql.includes("pg_try_advisory"))
+        return { rows: [{ acquired: true }] };
+      if (sql.includes("SELECT queue.storage_key")) {
+        return {
+          rows: [
+            { storage_key: "00000000-0000-4000-8000-000000000001/main.webp" },
+          ],
+        };
+      }
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const storage = {
+    initialize: async () => {},
+    put: async () => {},
+    read: async () => Buffer.alloc(0),
+    delete: async (key) => deleted.push(key),
+    exists: async () => false,
+  };
+  const result = await createContentImageCleanupService({
+    pool: { connect: async () => client },
+    imageStorage: storage,
+  }).runBatch();
+  assert.deepEqual(deleted, ["00000000-0000-4000-8000-000000000001/main.webp"]);
+  assert.equal(result.deletedKeys, 1);
+  assert.equal(result.failures, 0);
+});

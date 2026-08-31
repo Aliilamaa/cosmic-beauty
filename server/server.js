@@ -5,6 +5,7 @@ import { loadConfig } from "./config/env.js";
 import { startMaintenanceService } from "./services/maintenanceService.js";
 import { createLocalImageStorageAdapter } from "./services/localImageStorageAdapter.js";
 import { createCatalogImageCleanupService } from "./services/catalogImageCleanupService.js";
+import { createContentImageCleanupService } from "./services/contentImageCleanupService.js";
 import { createResendEmailProvider } from "./services/resendEmailProvider.js";
 import { createConsoleEmailProvider } from "./services/consoleEmailProvider.js";
 import { createEmailPayloadCrypto } from "./utils/emailPayloadCrypto.js";
@@ -18,7 +19,13 @@ async function startServer() {
   const imageStorage = createLocalImageStorageAdapter({
     rootDirectory: config.catalog.imageStorageDirectory,
   });
-  await imageStorage.initialize();
+  const contentImageStorage = createLocalImageStorageAdapter({
+    rootDirectory: config.content.imageStorageDirectory,
+  });
+  await Promise.all([
+    imageStorage.initialize(),
+    contentImageStorage.initialize(),
+  ]);
   let emailProvider = null;
   let emailDeliveryService = null;
   let stopEmailWorker = () => {};
@@ -47,6 +54,7 @@ async function startServer() {
     pool,
     authConfig: config.auth,
     imageStorage,
+    contentImageStorage,
     emailProvider,
     emailDeliveryService,
   });
@@ -54,9 +62,14 @@ async function startServer() {
     pool,
     imageStorage,
   });
+  const contentImageCleanupService = createContentImageCleanupService({
+    pool,
+    imageStorage: contentImageStorage,
+  });
   const stopMaintenance = startMaintenanceService({
     pool,
     imageCleanupService,
+    contentImageCleanupService,
     emailDeliveryService,
   });
   if (emailDeliveryService) {

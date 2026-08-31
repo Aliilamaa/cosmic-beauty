@@ -210,7 +210,10 @@ export default function StorefrontCartPage() {
           </>
         )}
       </main>
-      <StorefrontFooter storeDetails={storeDetails} />
+      <StorefrontFooter
+        storeDetails={storeDetails}
+        publishedPolicySlugs={emptyShell?.publishedPolicySlugs}
+      />
     </div>
   );
 }

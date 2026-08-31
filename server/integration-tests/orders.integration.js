@@ -72,8 +72,9 @@ async function migrate(direction, count) {
 test("migration 014 provides a reversible constrained Orders foundation", async () => {
   try {
     await migrate("up");
-    // Migrations 015-016 sit on top of 014, so both are rolled back first in
+    // Migrations 015-017 sit on top of 014, so all three are rolled back first in
     // order to exercise 014's own down/up lifecycle with 014 as the head.
+    await migrate("down", 1);
     await migrate("down", 1);
     await migrate("down", 1);
     await migrate("down", 1);
@@ -150,8 +151,8 @@ test("migration 014 provides a reversible constrained Orders foundation", async 
         .rows[0].count,
       14
     );
-    // Restore migrations 015-016 so the database is left at the current head.
-    await migrate("up", 2);
+    // Restore migrations 015-017 so the database is left at the current head.
+    await migrate("up", 3);
   } catch (error) {
     await migrate("up").catch(() => {});
     throw error;

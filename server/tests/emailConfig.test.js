@@ -12,6 +12,7 @@ const BASE = {
   DB_USER: "cosmic_beauty_app",
   DB_PASSWORD: "synthetic-test-value",
   CATALOG_IMAGE_STORAGE_DIR: "C:\\test-data\\catalog-images",
+  CONTENT_IMAGE_STORAGE_DIR: "C:\\test-data\\content-images",
 };
 
 test("email configuration requires an explicit provider", () => {

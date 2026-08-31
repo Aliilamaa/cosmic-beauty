@@ -383,7 +383,7 @@ export default function AdminRevenuePage() {
               ) : null}
             </div>
             <dl className="admin-revenue-legend">
-              <div>
+              <div className="admin-revenue-legend-primary">
                 <dt>
                   <span
                     className="admin-revenue-swatch is-revenue"

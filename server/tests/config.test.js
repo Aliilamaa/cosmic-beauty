@@ -12,6 +12,7 @@ const VALID_ENVIRONMENT = {
   DB_USER: "cosmic_beauty_app",
   DB_PASSWORD: "test-password",
   CATALOG_IMAGE_STORAGE_DIR: "C:\\test-data\\catalog-images",
+  CONTENT_IMAGE_STORAGE_DIR: "C:\\test-data\\content-images",
   EMAIL_PROVIDER: "disabled",
 };
 
@@ -33,6 +34,9 @@ test("loadConfig normalizes valid configuration and applies defaults", () => {
     catalog: {
       imageStorageDirectory: "C:\\test-data\\catalog-images",
     },
+    content: {
+      imageStorageDirectory: "C:\\test-data\\content-images",
+    },
     email: {
       provider: "disabled",
       enabled: false,
@@ -49,6 +53,7 @@ test("loadConfig normalizes valid configuration and applies defaults", () => {
   assert.equal(Object.isFrozen(config.database), true);
   assert.equal(Object.isFrozen(config.auth), true);
   assert.equal(Object.isFrozen(config.catalog), true);
+  assert.equal(Object.isFrozen(config.content), true);
   assert.equal(Object.isFrozen(config.email), true);
 });
 
@@ -91,6 +96,16 @@ test("loadConfig requires catalog image storage configuration", () => {
   assert.throws(
     () => loadConfig(environment),
     /Missing required environment variable: CATALOG_IMAGE_STORAGE_DIR/
+  );
+});
+
+test("loadConfig requires separate Website Content image storage", () => {
+  const environment = { ...VALID_ENVIRONMENT };
+  delete environment.CONTENT_IMAGE_STORAGE_DIR;
+
+  assert.throws(
+    () => loadConfig(environment),
+    /Missing required environment variable: CONTENT_IMAGE_STORAGE_DIR/
   );
 });
 

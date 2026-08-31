@@ -4,6 +4,7 @@ const CLEANUP_LOCK_ID = 2026082202;
 export function startMaintenanceService({
   pool,
   imageCleanupService = null,
+  contentImageCleanupService = null,
   emailDeliveryService = null,
 }) {
   let cleanupRunning = false;
@@ -71,6 +72,19 @@ export function startMaintenanceService({
           }
         } catch {
           console.error("Catalog image cleanup failed");
+        }
+      }
+
+      if (contentImageCleanupService) {
+        try {
+          const result = await contentImageCleanupService.runBatch();
+          if (result.failures > 0) {
+            console.error(
+              `Content image cleanup deferred ${result.failures} retryable operation(s)`
+            );
+          }
+        } catch {
+          console.error("Content image cleanup failed");
         }
       }
 

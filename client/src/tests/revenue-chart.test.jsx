@@ -112,6 +112,20 @@ describe("Revenue composition chart", () => {
     expect(legend.getByText("92%")).toBeInTheDocument();
     expect(legend.getByText("8%")).toBeInTheDocument();
     expect(legend.getByText("100%")).toBeInTheDocument();
+
+    // Revenue is the primary figure of the three and is given precedence by
+    // weight alone -- the row is marked, and the emphasis applies to the
+    // amount rather than recolouring any text.
+    const primary = chart().querySelector(".admin-revenue-legend-primary");
+    expect(primary).not.toBeNull();
+    expect(within(primary).getByText("Revenue")).toBeInTheDocument();
+    expect(within(primary).getByText("USD 55.00")).toHaveClass(
+      "admin-revenue-amount"
+    );
+    // Only the Revenue row carries it; the fee and total rows stay unemphasised.
+    expect(
+      chart().querySelectorAll(".admin-revenue-legend-primary")
+    ).toHaveLength(1);
     // The swatches are decorative; the text carries the meaning.
     for (const swatch of chart().querySelectorAll(".admin-revenue-swatch"))
       expect(swatch).toHaveAttribute("aria-hidden", "true");

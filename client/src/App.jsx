@@ -13,7 +13,6 @@ import PasswordResetPage from "./pages/PasswordResetPage.jsx";
 import PasswordSetupPage from "./pages/PasswordSetupPage.jsx";
 import ForgotPasswordPage from "./pages/ForgotPasswordPage.jsx";
 import StoreDetailsPage from "./pages/StoreDetailsPage.jsx";
-import UnavailableAdminSectionPage from "./pages/UnavailableAdminSectionPage.jsx";
 import AdminProductsPage from "./pages/AdminProductsPage.jsx";
 import AdminProductEditorPage from "./pages/AdminProductEditorPage.jsx";
 import AdminCategoriesPage from "./pages/AdminCategoriesPage.jsx";
@@ -32,6 +31,9 @@ import AdminTransactionsPage from "./pages/AdminTransactionsPage.jsx";
 import AdminRevenuePage from "./pages/AdminRevenuePage.jsx";
 import AdminTransactionDetailPage from "./pages/AdminTransactionDetailPage.jsx";
 import StorefrontMessagePage from "./pages/StorefrontMessagePage.jsx";
+import StorefrontAboutPage from "./pages/StorefrontAboutPage.jsx";
+import StorefrontPolicyPage from "./pages/StorefrontPolicyPage.jsx";
+import AdminWebsiteContentPage from "./pages/AdminWebsiteContentPage.jsx";
 import { CartProvider } from "./context/CartContext.jsx";
 
 function AdminAuthBoundary() {
@@ -55,12 +57,40 @@ function App() {
           path="/order-confirmation"
           element={<StorefrontOrderConfirmationPage />}
         />
+        <Route path="/about" element={<StorefrontAboutPage />} />
         <Route
-          path="/about"
+          path="/delivery-policy"
           element={
-            <StorefrontMessagePage
-              title="About Cosmic Beauty"
-              message="Our story is coming soon."
+            <StorefrontPolicyPage
+              slug="delivery"
+              fallbackTitle="Delivery Policy"
+            />
+          }
+        />
+        <Route
+          path="/cancellation-refund-policy"
+          element={
+            <StorefrontPolicyPage
+              slug="cancellation-refund"
+              fallbackTitle="Cancellation and Refund Policy"
+            />
+          }
+        />
+        <Route
+          path="/privacy-policy"
+          element={
+            <StorefrontPolicyPage
+              slug="privacy"
+              fallbackTitle="Privacy Policy"
+            />
+          }
+        />
+        <Route
+          path="/terms"
+          element={
+            <StorefrontPolicyPage
+              slug="terms"
+              fallbackTitle="Terms and Conditions"
             />
           }
         />
@@ -98,7 +128,7 @@ function App() {
                 />
                 <Route
                   path="settings/website-content"
-                  element={<UnavailableAdminSectionPage />}
+                  element={<AdminWebsiteContentPage />}
                 />
               </Route>
             </Route>

@@ -816,8 +816,13 @@ td {
   gap: 2px;
   height: 14px;
   border-radius: 4px;
-  /* Any remainder stays visibly unfilled rather than stretching a segment. */
-  background: #efeaef;
+  /* The track must be perceptible on a white panel so an empty month reads as
+     a deliberate zero and an unfilled remainder can actually be seen, while
+     staying clearly recessive to the two data colours. */
+  background: #e4dce4;
+  border: 1px solid var(--line);
+  /* Keeps the overall bar 14px tall now that it carries a border. */
+  box-sizing: border-box;
   overflow: hidden;
 }
 .admin-revenue-bar-segment {
@@ -863,6 +868,11 @@ td {
   padding-top: 0.4rem;
   border-top: 1px solid var(--line);
 }
+/* Revenue is the primary figure of the three, given precedence by weight only:
+   text keeps its normal ink token rather than wearing the series colour. */
+.admin-revenue-legend-primary .admin-revenue-amount {
+  font-weight: 700;
+}
 .admin-revenue-share {
   min-width: 3.5rem;
   text-align: right;
@@ -894,6 +904,16 @@ td {
   .admin-revenue-bar-segment.is-delivery,
   .admin-revenue-swatch.is-delivery {
     border-style: dashed;
+  }
+}
+/* Browsers drop backgrounds when printing, which would leave the bar and its
+   swatches blank on paper. Scoped to this chart only -- no global print CSS. */
+@media print {
+  .admin-revenue-bar,
+  .admin-revenue-bar-segment,
+  .admin-revenue-swatch {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
 }
 .admin-revenue-breakdown-table {
@@ -1670,5 +1690,214 @@ td {
   }
   .ordered-selection {
     padding-left: 1rem;
+  }
+}
+/* Website Content editor */
+.content-editor {
+  max-width: 1100px;
+}
+
+.content-editor-heading,
+.content-tabs,
+.content-policy-layout,
+.content-image-editor .button-row {
+  display: flex;
+  gap: 1rem;
+}
+
+.content-editor-heading {
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.content-editor-heading h2,
+.content-editor-heading p {
+  margin-top: 0;
+}
+
+.content-dirty {
+  border-radius: 999px;
+  background: #fff1c7;
+  color: #6d4d00;
+  font-weight: 700;
+  padding: 0.45rem 0.75rem;
+  white-space: nowrap;
+}
+
+.content-tabs {
+  border-bottom: 1px solid #d9d4cf;
+  margin: 1.5rem 0;
+  overflow-x: auto;
+}
+
+.content-tabs [role="tab"] {
+  min-height: 44px;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+}
+
+.content-tabs [role="tab"][aria-selected="true"] {
+  border-bottom-color: currentColor;
+}
+
+.content-form {
+  max-width: 760px;
+}
+
+.content-field {
+  display: grid;
+  gap: 0.4rem;
+  font-weight: 650;
+}
+
+.content-field input,
+.content-field textarea,
+.content-field select {
+  width: 100%;
+  min-height: 44px;
+}
+
+.content-field textarea {
+  min-height: 9rem;
+  resize: vertical;
+}
+
+.content-field small,
+.content-editor-status,
+.content-image-editor p {
+  color: #6f6761;
+  font-weight: 400;
+}
+
+.content-image-editor {
+  display: grid;
+  gap: 1rem;
+  max-width: 760px;
+  margin-top: 2rem;
+  padding: 1rem;
+  border: 1px solid #d9d4cf;
+  border-radius: 12px;
+}
+
+.content-image-editor legend {
+  padding: 0 0.35rem;
+  font-weight: 750;
+}
+
+.content-check {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  min-height: 44px;
+}
+
+.content-check input {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+.content-image-preview {
+  display: block;
+  width: min(100%, 600px);
+  max-height: 440px;
+  border-radius: 10px;
+  object-fit: contain;
+  background: #f4f1ee;
+}
+
+.content-image-preview-hero {
+  aspect-ratio: 16 / 7;
+  object-fit: cover;
+  object-position: center;
+}
+
+.content-conflict {
+  margin: 1rem 0;
+  padding: 1rem;
+  border: 2px solid #a45e00;
+  border-radius: 10px;
+  background: #fff8e7;
+}
+
+.content-conflict h3 {
+  margin-top: 0;
+}
+
+.content-latest {
+  max-height: 18rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.content-policy-layout {
+  align-items: flex-start;
+}
+
+.content-policy-layout > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.content-policy-nav {
+  display: grid;
+  gap: 0.5rem;
+  flex: 0 0 260px;
+}
+
+.content-policy-nav button {
+  min-height: 44px;
+  text-align: left;
+}
+
+.content-policy-nav button[aria-current="page"] {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.content-history {
+  margin-top: 2rem;
+  padding-top: 1rem;
+  border-top: 1px solid #d9d4cf;
+}
+
+.content-history-article {
+  max-width: 70ch;
+  margin-top: 1rem;
+  padding: 1rem;
+  background: #f8f6f4;
+  border-radius: 10px;
+}
+
+.plain-text-content {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 767px) {
+  .content-editor-heading,
+  .content-policy-layout {
+    flex-direction: column;
+  }
+
+  .content-dirty {
+    white-space: normal;
+  }
+
+  .content-policy-nav {
+    width: 100%;
+    flex-basis: auto;
+  }
+
+  .content-image-editor .button-row {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .content-image-editor .button-row button {
+    min-height: 44px;
   }
 }

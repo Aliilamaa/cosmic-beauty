@@ -6,6 +6,8 @@ import * as storefrontApi from "../services/storefrontApi.js";
 
 vi.mock("../services/storefrontApi.js", () => ({
   getLanding: vi.fn(),
+  getAboutContent: vi.fn(),
+  getPolicyContent: vi.fn(),
   validateCart: vi.fn(),
   getProducts: vi.fn(),
   storefrontImageUrl: vi.fn(),
@@ -22,6 +24,7 @@ describe("public storefront route boundaries", () => {
     localStorage.clear();
     vi.clearAllMocks();
     storefrontApi.getLanding.mockResolvedValue(shell);
+    storefrontApi.getAboutContent.mockResolvedValue({ about: null });
   });
 
   it.each([

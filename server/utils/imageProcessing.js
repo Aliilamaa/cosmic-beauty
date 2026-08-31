@@ -21,21 +21,49 @@ const MIME_FORMATS = new Map([
 ]);
 const QUALITY_STEPS = [80, 74, 68, 62, 56, 50, 44, 40];
 const DECODED_PIXEL_LIMIT = 40_000_000;
-const TEMPORARY_UPLOAD_NAME =
-  /^cosmic-product-image-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.upload$/i;
+const TEMPORARY_UPLOAD_NAMES = Object.freeze({
+  product:
+    /^cosmic-product-image-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.upload$/i,
+  content:
+    /^cosmic-content-image-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.upload$/i,
+});
 const TRANSIENT_CLEANUP_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
 const CLEANUP_ATTEMPTS = 3;
 const CLEANUP_RETRY_DELAY_MS = 25;
 
-function invalidImage() {
-  return new AppError(
-    422,
-    "Upload a valid JPEG, PNG, or WebP image",
-    "INVALID_PRODUCT_IMAGE"
-  );
+function imageError(profile, kind = "invalid") {
+  const content = profile === "content";
+  const errors = {
+    invalid: [
+      "Upload a valid JPEG, PNG, or WebP image",
+      content ? "INVALID_CONTENT_IMAGE" : "INVALID_PRODUCT_IMAGE",
+    ],
+    limit: [
+      content
+        ? "Content images must be no larger than 3 MB"
+        : "Product images must be no larger than 3 MB",
+      content ? "CONTENT_IMAGE_UPLOAD_LIMIT" : "PRODUCT_IMAGE_UPLOAD_LIMIT",
+    ],
+    mismatch: [
+      "The uploaded file type does not match its image content",
+      content ? "CONTENT_IMAGE_TYPE_MISMATCH" : "PRODUCT_IMAGE_TYPE_MISMATCH",
+    ],
+    output: [
+      "The processed image cannot meet the required size limit",
+      content ? "CONTENT_IMAGE_TOO_LARGE" : "PRODUCT_IMAGE_TOO_LARGE",
+    ],
+    cleanup: [
+      "Temporary image cleanup failed",
+      content
+        ? "CONTENT_IMAGE_TEMP_CLEANUP_FAILED"
+        : "PRODUCT_IMAGE_TEMP_CLEANUP_FAILED",
+    ],
+  };
+  const [message, code] = errors[kind];
+  return new AppError(kind === "cleanup" ? 500 : 422, message, code);
 }
 
-function resolveTemporaryUploadPath(input, errorFactory) {
+function resolveTemporaryUploadPath(input, errorFactory, profile) {
   if (typeof input !== "string" || input.length === 0) throw errorFactory();
   const temporaryRoot = path.resolve(os.tmpdir()),
     candidate = path.resolve(input),
@@ -43,36 +71,34 @@ function resolveTemporaryUploadPath(input, errorFactory) {
   if (
     relative.startsWith("..") ||
     path.isAbsolute(relative) ||
-    !TEMPORARY_UPLOAD_NAME.test(path.basename(candidate))
+    !TEMPORARY_UPLOAD_NAMES[profile].test(path.basename(candidate))
   ) {
     throw errorFactory();
   }
   return candidate;
 }
 
-function uploadLimitError() {
-  return new AppError(
-    422,
-    "Product images must be no larger than 3 MB",
-    "PRODUCT_IMAGE_UPLOAD_LIMIT"
-  );
-}
-
-async function boundedImageInput(input) {
+async function boundedImageInput(input, profile) {
   if (Buffer.isBuffer(input)) {
     if (input.byteLength === 0 || input.byteLength > IMAGE_LIMITS.incomingBytes)
-      throw uploadLimitError();
+      throw imageError(profile, "limit");
     return input;
   }
-  const candidate = resolveTemporaryUploadPath(input, invalidImage);
+  const candidate = resolveTemporaryUploadPath(
+    input,
+    () => imageError(profile),
+    profile
+  );
   let handle;
   let contents;
   let operationError = null;
   try {
     handle = await open(candidate, "r");
     const details = await handle.stat();
-    if (!details.isFile() || details.size === 0) throw uploadLimitError();
-    if (details.size > IMAGE_LIMITS.incomingBytes) throw uploadLimitError();
+    if (!details.isFile() || details.size === 0)
+      throw imageError(profile, "limit");
+    if (details.size > IMAGE_LIMITS.incomingBytes)
+      throw imageError(profile, "limit");
 
     const boundedContents = Buffer.allocUnsafe(IMAGE_LIMITS.incomingBytes + 1);
     let bytesRead = 0;
@@ -87,16 +113,16 @@ async function boundedImageInput(input) {
       bytesRead += result.bytesRead;
     }
     if (bytesRead === 0 || bytesRead > IMAGE_LIMITS.incomingBytes)
-      throw uploadLimitError();
+      throw imageError(profile, "limit");
     contents = boundedContents.subarray(0, bytesRead);
   } catch (error) {
-    operationError = error instanceof AppError ? error : invalidImage();
+    operationError = error instanceof AppError ? error : imageError(profile);
   } finally {
     if (handle) {
       try {
         await handle.close();
       } catch {
-        operationError ||= invalidImage();
+        operationError ||= imageError(profile);
       }
     }
   }
@@ -104,11 +130,11 @@ async function boundedImageInput(input) {
   return contents;
 }
 
-async function readMetadata(input, declaredMimeType) {
+async function readMetadata(input, declaredMimeType, profile) {
   const expectedFormat = declaredMimeType
     ? MIME_FORMATS.get(declaredMimeType.toLowerCase())
     : null;
-  if (declaredMimeType && !expectedFormat) throw invalidImage();
+  if (declaredMimeType && !expectedFormat) throw imageError(profile);
   const metadata = await sharp(input, {
     failOn: "error",
     limitInputPixels: DECODED_PIXEL_LIMIT,
@@ -118,19 +144,19 @@ async function readMetadata(input, declaredMimeType) {
     !metadata.width ||
     !metadata.height
   ) {
-    throw invalidImage();
+    throw imageError(profile);
   }
   if (expectedFormat && expectedFormat !== metadata.format) {
-    throw new AppError(
-      422,
-      "The uploaded file type does not match its image content",
-      "PRODUCT_IMAGE_TYPE_MISMATCH"
-    );
+    throw imageError(profile, "mismatch");
   }
   return metadata;
 }
 
-async function encodeWithinLimit(input, metadata, { maxDimension, maxBytes }) {
+async function encodeWithinLimit(
+  input,
+  metadata,
+  { maxDimension, maxBytes, profile }
+) {
   let dimension = Math.min(
     maxDimension,
     Math.max(metadata.width, metadata.height)
@@ -162,45 +188,40 @@ async function encodeWithinLimit(input, metadata, { maxDimension, maxBytes }) {
     if (dimension === 1) break;
     dimension = Math.max(1, Math.floor(dimension * 0.85));
   }
-  throw new AppError(
-    422,
-    "The processed image cannot meet the required size limit",
-    "PRODUCT_IMAGE_TOO_LARGE"
-  );
+  throw imageError(profile, "output");
 }
 
-export async function processProductImage(
-  input,
-  { declaredMimeType = null } = {}
-) {
-  const contents = await boundedImageInput(input);
+async function processImage(input, { declaredMimeType = null, profile }) {
+  const contents = await boundedImageInput(input, profile);
   try {
-    const metadata = await readMetadata(contents, declaredMimeType);
+    const metadata = await readMetadata(contents, declaredMimeType, profile);
     const main = await encodeWithinLimit(contents, metadata, {
         maxDimension: IMAGE_LIMITS.mainDimension,
         maxBytes: IMAGE_LIMITS.mainBytes,
+        profile,
       }),
       thumbnail = await encodeWithinLimit(contents, metadata, {
         maxDimension: IMAGE_LIMITS.thumbnailDimension,
         maxBytes: IMAGE_LIMITS.thumbnailBytes,
+        profile,
       });
     return { main, thumbnail };
   } catch (error) {
     if (error instanceof AppError) throw error;
-    throw new AppError(
-      422,
-      "Upload a valid JPEG, PNG, or WebP image",
-      "INVALID_PRODUCT_IMAGE"
-    );
+    throw imageError(profile);
   }
 }
 
-function cleanupFailure(cause) {
-  const error = new AppError(
-    500,
-    "Temporary image cleanup failed",
-    "PRODUCT_IMAGE_TEMP_CLEANUP_FAILED"
-  );
+export function processProductImage(input, { declaredMimeType = null } = {}) {
+  return processImage(input, { declaredMimeType, profile: "product" });
+}
+
+export function processContentImage(input, { declaredMimeType = null } = {}) {
+  return processImage(input, { declaredMimeType, profile: "content" });
+}
+
+function cleanupFailure(profile, cause) {
+  const error = imageError(profile, "cleanup");
   if (cause) {
     Object.defineProperty(error, "cause", {
       value: cause,
@@ -210,12 +231,16 @@ function cleanupFailure(cause) {
   return error;
 }
 
-export async function removeImageUploadTemporaryFile(
+async function removeTemporaryFile(
   file,
-  { remove = rm, pause = wait } = {}
+  { remove = rm, pause = wait, profile }
 ) {
   if (!file?.path) return;
-  const candidate = resolveTemporaryUploadPath(file.path, cleanupFailure);
+  const candidate = resolveTemporaryUploadPath(
+    file.path,
+    () => cleanupFailure(profile),
+    profile
+  );
   for (let attempt = 1; attempt <= CLEANUP_ATTEMPTS; attempt += 1) {
     try {
       await remove(candidate, { force: true });
@@ -226,9 +251,17 @@ export async function removeImageUploadTemporaryFile(
         !TRANSIENT_CLEANUP_CODES.has(error?.code) ||
         attempt === CLEANUP_ATTEMPTS
       ) {
-        throw cleanupFailure(error);
+        throw cleanupFailure(profile, error);
       }
       await pause(CLEANUP_RETRY_DELAY_MS);
     }
   }
+}
+
+export function removeImageUploadTemporaryFile(file, options = {}) {
+  return removeTemporaryFile(file, { ...options, profile: "product" });
+}
+
+export function removeContentImageUploadTemporaryFile(file, options = {}) {
+  return removeTemporaryFile(file, { ...options, profile: "content" });
 }

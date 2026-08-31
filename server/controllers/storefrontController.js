@@ -2,13 +2,20 @@ export function createStorefrontController({
   storefrontService,
   cartService,
   imageService,
+  contentService = null,
 }) {
   return {
     async landing(_request, response, next) {
       try {
+        const [landing, managedContent] = await Promise.all([
+          storefrontService.getLanding(),
+          contentService
+            ? contentService.getPublicLandingContent()
+            : Promise.resolve({ homepage: null, publishedPolicySlugs: [] }),
+        ]);
         response
           .set("Cache-Control", "no-store")
-          .json(await storefrontService.getLanding());
+          .json({ ...landing, ...managedContent });
       } catch (error) {
         next(error);
       }

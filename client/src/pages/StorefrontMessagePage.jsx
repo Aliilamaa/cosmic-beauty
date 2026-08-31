@@ -31,7 +31,10 @@ export default function StorefrontMessagePage({ title, message }) {
         <p>{message}</p>
         <Link to="/shop">Continue Shopping</Link>
       </main>
-      <StorefrontFooter storeDetails={shell?.storeDetails} />
+      <StorefrontFooter
+        storeDetails={shell?.storeDetails}
+        publishedPolicySlugs={shell?.publishedPolicySlugs}
+      />
     </div>
   );
 }

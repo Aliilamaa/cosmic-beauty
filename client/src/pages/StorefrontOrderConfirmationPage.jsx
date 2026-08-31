@@ -152,7 +152,10 @@ export default function StorefrontOrderConfirmationPage() {
           Continue Shopping
         </Link>
       </main>
-      <StorefrontFooter storeDetails={shell?.storeDetails} />
+      <StorefrontFooter
+        storeDetails={shell?.storeDetails}
+        publishedPolicySlugs={shell?.publishedPolicySlugs}
+      />
     </div>
   );
 }

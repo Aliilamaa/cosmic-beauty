@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { storefrontImageUrl } from "../services/storefrontApi.js";
+import {
+  contentImageUrl,
+  storefrontImageUrl,
+} from "../services/storefrontApi.js";
 
 const AUTO_ADVANCE_MS = 7000;
 const SWIPE_THRESHOLD_PX = 45;
 
-export default function HeroCarousel({ slides = [] }) {
+export default function HeroCarousel({ slides = [], homepage = null }) {
   const [activeIndex, setActiveIndex] = useState(0);
   const [paused, setPaused] = useState(false);
   const [reducedMotion, setReducedMotion] = useState(false);
@@ -31,10 +34,11 @@ export default function HeroCarousel({ slides = [] }) {
   }, []);
 
   useEffect(() => {
-    if (paused || reducedMotion || slideCount < 2) return undefined;
+    if (homepage?.heroImage || paused || reducedMotion || slideCount < 2)
+      return undefined;
     const interval = window.setInterval(() => move(1), AUTO_ADVANCE_MS);
     return () => window.clearInterval(interval);
-  }, [move, paused, reducedMotion, slideCount]);
+  }, [homepage?.heroImage, move, paused, reducedMotion, slideCount]);
 
   function handlePointerDown(event) {
     pointerStart.current = { id: event.pointerId, x: event.clientX };
@@ -49,6 +53,41 @@ export default function HeroCarousel({ slides = [] }) {
     if (!start || start.id !== event.pointerId) return;
     const distance = event.clientX - start.x;
     if (Math.abs(distance) >= SWIPE_THRESHOLD_PX) move(distance < 0 ? 1 : -1);
+  }
+
+  if (homepage?.heroImage) {
+    return (
+      <section className="storefront-hero-carousel storefront-managed-hero">
+        <div className="storefront-hero-viewport">
+          <img
+            src={contentImageUrl(
+              homepage.heroImage.id,
+              "main",
+              homepage.version
+            )}
+            alt={homepage.heroImage.altText}
+            width="1800"
+            height="760"
+            fetchPriority="high"
+          />
+        </div>
+        <div className="storefront-hero-wordmark" aria-hidden="true">
+          {homepage.heading}
+        </div>
+        <div className="storefront-hero-content">
+          {homepage.kicker ? (
+            <p className="storefront-kicker">{homepage.kicker}</p>
+          ) : null}
+          <h1>{homepage.heading}</h1>
+          {homepage.supportingText ? (
+            <p className="plain-text-content">{homepage.supportingText}</p>
+          ) : null}
+          <Link className="storefront-primary-action" to={homepage.ctaPath}>
+            {homepage.ctaLabel}
+          </Link>
+        </div>
+      </section>
+    );
   }
 
   return (
@@ -113,16 +152,27 @@ export default function HeroCarousel({ slides = [] }) {
       </div>
 
       <div className="storefront-hero-wordmark" aria-hidden="true">
-        COSMIC BEAUTY
+        {homepage?.heading ?? "COSMIC BEAUTY"}
       </div>
       <div className="storefront-hero-content">
-        <p className="storefront-kicker">
-          AUTHENTIC BEAUTY, CURATED IN LEBANON
-        </p>
-        <h1>COSMIC BEAUTY</h1>
-        <p>Makeup • Skincare • Haircare • Supplements • Body Care</p>
-        <Link className="storefront-primary-action" to="/shop">
-          SHOP NOW
+        {(homepage?.kicker ?? "AUTHENTIC BEAUTY, CURATED IN LEBANON") ? (
+          <p className="storefront-kicker">
+            {homepage?.kicker ?? "AUTHENTIC BEAUTY, CURATED IN LEBANON"}
+          </p>
+        ) : null}
+        <h1>{homepage?.heading ?? "COSMIC BEAUTY"}</h1>
+        {(homepage?.supportingText ??
+        "Makeup • Skincare • Haircare • Supplements • Body Care") ? (
+          <p className="plain-text-content">
+            {homepage?.supportingText ??
+              "Makeup • Skincare • Haircare • Supplements • Body Care"}
+          </p>
+        ) : null}
+        <Link
+          className="storefront-primary-action"
+          to={homepage?.ctaPath ?? "/shop"}
+        >
+          {homepage?.ctaLabel ?? "SHOP NOW"}
         </Link>
       </div>
 

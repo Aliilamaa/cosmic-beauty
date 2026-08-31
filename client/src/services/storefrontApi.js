@@ -2,6 +2,12 @@ import { apiRequest } from "./api.js";
 
 export const getLanding = () => apiRequest("/api/storefront/landing");
 
+export const getAboutContent = () =>
+  apiRequest("/api/storefront/content/about");
+
+export const getPolicyContent = (slug) =>
+  apiRequest(`/api/storefront/content/policies/${encodeURIComponent(slug)}`);
+
 export const getProducts = (filters = {}) => {
   const query = new URLSearchParams(
     Object.entries(filters).filter(
@@ -35,3 +41,6 @@ export const trackOrder = (body) =>
 
 export const storefrontImageUrl = (imageId, rendition, version) =>
   `${import.meta.env.VITE_API_URL}/api/storefront/images/${imageId}/${rendition}${Number.isInteger(version) ? `?v=${version}` : ""}`;
+
+export const contentImageUrl = (imageId, rendition, version) =>
+  `${import.meta.env.VITE_API_URL}/api/storefront/content/images/${imageId}/${rendition}${Number.isInteger(version) ? `?v=${version}` : ""}`;

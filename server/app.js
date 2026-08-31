@@ -21,6 +21,10 @@ import { createRevenueRoutes } from "./routes/revenueRoutes.js";
 import { createTrackOrderService } from "./services/trackOrderService.js";
 import { createTransactionService } from "./services/transactionService.js";
 import { createRevenueService } from "./services/revenueService.js";
+import { createContentService } from "./services/contentService.js";
+import { createContentImageService } from "./services/contentImageService.js";
+import { createContentRoutes } from "./routes/contentRoutes.js";
+import { createPublicContentRoutes } from "./routes/publicContentRoutes.js";
 import { createAdminUserService } from "./services/adminUserService.js";
 import { createAuthService } from "./services/authService.js";
 import {
@@ -62,10 +66,12 @@ export function createApp({
   pool,
   authConfig,
   imageStorage,
+  contentImageStorage = null,
   emailProvider = null,
   emailDeliveryService = null,
 }) {
   assertImageStorageAdapter(imageStorage);
+  if (contentImageStorage) assertImageStorageAdapter(contentImageStorage);
   const app = express();
   const rateLimitService = createLoginRateLimitService({
     pool,
@@ -130,6 +136,12 @@ export function createApp({
   });
   const transactionService = createTransactionService({ pool });
   const revenueService = createRevenueService({ pool });
+  const contentService = contentImageStorage
+    ? createContentService({ pool })
+    : null;
+  const contentImageService = contentImageStorage
+    ? createContentImageService({ pool, imageStorage: contentImageStorage })
+    : null;
   app.use(
     "/api/storefront",
     createStorefrontRoutes({
@@ -137,8 +149,15 @@ export function createApp({
       cartService,
       imageService,
       trackOrderService,
+      contentService,
     })
   );
+  if (contentService && contentImageService) {
+    app.use(
+      "/api/storefront/content",
+      createPublicContentRoutes({ contentService, contentImageService })
+    );
+  }
   app.use("/api/storefront/orders", createPublicOrderRoutes({ orderService }));
   app.use(
     "/api/admin/catalog",
@@ -214,6 +233,18 @@ export function createApp({
       requireTrustedOrigin,
     })
   );
+  if (contentService && contentImageService) {
+    app.use(
+      "/api/admin/content",
+      createContentRoutes({
+        contentService,
+        contentImageService,
+        authenticateAdmin,
+        csrfProtection,
+        requireTrustedOrigin,
+      })
+    );
+  }
 
   app.use(notFound);
   app.use(errorHandler);

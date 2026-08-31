@@ -7,12 +7,14 @@ export function createStorefrontRoutes({
   cartService,
   imageService,
   trackOrderService,
+  contentService = null,
 }) {
   const router = Router();
   const controller = createStorefrontController({
     storefrontService,
     cartService,
     imageService,
+    contentService,
   });
   const trackOrder = createTrackOrderController({ trackOrderService });
   router.get("/landing", controller.landing);

@@ -156,6 +156,10 @@ export function loadConfig(environment = process.env) {
     environment,
     "CATALOG_IMAGE_STORAGE_DIR"
   );
+  const contentImageStorageDirectory = readRequiredValue(
+    environment,
+    "CONTENT_IMAGE_STORAGE_DIR"
+  );
 
   if (!VALID_NODE_ENVIRONMENTS.has(nodeEnvironment)) {
     throw new Error("NODE_ENV must be development, test, or production");
@@ -183,6 +187,9 @@ export function loadConfig(environment = process.env) {
     }),
     catalog: Object.freeze({
       imageStorageDirectory: catalogImageStorageDirectory,
+    }),
+    content: Object.freeze({
+      imageStorageDirectory: contentImageStorageDirectory,
     }),
     email: readEmailConfig(environment, nodeEnvironment),
     database: Object.freeze({

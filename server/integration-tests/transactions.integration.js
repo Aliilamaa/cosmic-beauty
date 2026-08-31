@@ -79,7 +79,7 @@ test("migrations 015-016 create a guarded bigint Transactions ledger", async () 
     assert.equal(
       (await pool.query("SELECT count(*)::integer count FROM pgmigrations"))
         .rows[0].count,
-      16
+      17
     );
     assert.equal(
       (await pool.query("SELECT to_regclass('transactions') value")).rows[0]
@@ -129,7 +129,8 @@ test("migrations 015-016 create a guarded bigint Transactions ledger", async () 
     );
     assert.equal(trigger.rowCount, 1);
 
-    // 016 safely narrows an empty ledger without disturbing 015 integrity.
+    // Remove 017, then 016 safely narrows an empty ledger without disturbing 015 integrity.
+    await migrate("down", 1);
     await migrate("down", 1);
     const narrowed = await pool.query(
       `SELECT data_type FROM information_schema.columns
@@ -165,11 +166,11 @@ test("migrations 015-016 create a guarded bigint Transactions ledger", async () 
        WHERE conname='auth_rate_limits_scope_check'`
     );
     assert.doesNotMatch(restored.rows[0].definition, /track_order_source/);
-    await migrate("up", 2);
+    await migrate("up", 3);
     assert.equal(
       (await pool.query("SELECT count(*)::integer count FROM pgmigrations"))
         .rows[0].count,
-      16
+      17
     );
   } catch (error) {
     await migrate("up").catch(() => {});
@@ -618,8 +619,10 @@ test("COD Mark Paid writes exactly one immutable Transaction atomically", async 
       "a cancelled Order must not imply future delivery"
     );
 
-    // 016 can narrow ordinary values, but 015 still refuses to discard the
-    // financial rows. Restore 016 before proving high-value compatibility.
+    // Remove 017. Then 016 can narrow ordinary values, but 015 still refuses
+    // to discard the financial rows. Restore 016 and 017 before proving
+    // high-value compatibility.
+    await migrate("down", 1);
     await migrate("down", 1);
     await assert.rejects(
       migrate("down", 1),
@@ -629,7 +632,7 @@ test("COD Mark Paid writes exactly one immutable Transaction atomically", async 
         ),
       "guarded DOWN must refuse while Transactions exist"
     );
-    await migrate("up", 1);
+    await migrate("up", 2);
 
     // A valid Order above signed 32-bit cents remains payable after migration
     // 016; its immutable snapshot cannot then be narrowed by 016 DOWN.
@@ -663,7 +666,10 @@ test("COD Mark Paid writes exactly one immutable Transaction atomically", async 
       BigInt(highLedger.subtotal_cents) + BigInt(highLedger.delivery_fee_cents)
     );
     await assert.rejects(
-      migrate("down", 1),
+      (async () => {
+        await migrate("down", 1);
+        return migrate("down", 1);
+      })(),
       (error) => /outside the integer range/.test(error.message),
       "016 DOWN must preserve high-value Transaction history"
     );

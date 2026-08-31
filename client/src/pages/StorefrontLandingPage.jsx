@@ -23,6 +23,8 @@ const EMPTY_LANDING = Object.freeze({
   discoveryProducts: [],
   heroSlides: [],
   storeDetails: null,
+  homepage: null,
+  publishedPolicySlugs: [],
 });
 
 export default function StorefrontLandingPage() {
@@ -78,7 +80,7 @@ export default function StorefrontLandingPage() {
         instagramUrl={instagramUrl}
       />
       <main>
-        <HeroCarousel slides={landing.heroSlides} />
+        <HeroCarousel slides={landing.heroSlides} homepage={landing.homepage} />
 
         {loading ? (
           <section
@@ -200,7 +202,10 @@ export default function StorefrontLandingPage() {
           </>
         ) : null}
       </main>
-      <StorefrontFooter storeDetails={landing.storeDetails} />
+      <StorefrontFooter
+        storeDetails={landing.storeDetails}
+        publishedPolicySlugs={landing.publishedPolicySlugs}
+      />
     </div>
   );
 }

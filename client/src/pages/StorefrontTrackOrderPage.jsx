@@ -326,7 +326,10 @@ export default function StorefrontTrackOrderPage() {
           </section>
         )}
       </main>
-      <StorefrontFooter storeDetails={shell?.storeDetails} />
+      <StorefrontFooter
+        storeDetails={shell?.storeDetails}
+        publishedPolicySlugs={shell?.publishedPolicySlugs}
+      />
     </div>
   );
 }

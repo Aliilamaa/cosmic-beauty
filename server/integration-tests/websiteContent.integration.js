@@ -70,7 +70,7 @@ test("migration 017 and Website Content concurrency are guarded end to end", asy
     assert.equal(
       (await pool.query("SELECT count(*)::integer count FROM pgmigrations"))
         .rows[0].count,
-      17
+      18
     );
     const empty = await pool.query(`SELECT
       (SELECT count(*)::integer FROM content_homepage) homepage,
@@ -86,13 +86,16 @@ test("migration 017 and Website Content concurrency are guarded end to end", asy
       cleanup: 0,
     });
 
+    // 018 sits on top of 017, so it is peeled off first to exercise 017's own
+    // down/up lifecycle.
+    await migrate("down", 1);
     await migrate("down", 1);
     assert.equal(
       (await pool.query("SELECT to_regclass('content_homepage') value")).rows[0]
         .value,
       null
     );
-    await migrate("up", 1);
+    await migrate("up", 2);
 
     const actorId = createId();
     await pool.query(
@@ -177,6 +180,8 @@ test("migration 017 and Website Content concurrency are guarded end to end", asy
       pool.query("DELETE FROM content_policies WHERE slug='privacy'"),
       /immutable/i
     );
+    // Peel 018 off first; 017 must then refuse while content exists.
+    await migrate("down", 1);
     await assert.rejects(migrate("down", 1), /would delete Website Content/i);
 
     const audit = await pool.query(

@@ -142,7 +142,7 @@ test(
     try {
       await verifyTarget();
       targetVerified = true;
-      assert.equal(total, 17);
+      assert.equal(total, 18);
       await migrate("down", total);
       await migrate("up");
 

@@ -11,12 +11,7 @@ import {
 const GENERIC_LOGIN_ERROR = "Unable to sign in with those credentials";
 const DUMMY_PASSWORD = "cosmic-beauty-dummy-password";
 
-export function createAuthService({
-  pool,
-  authConfig,
-  rateLimitService,
-  adminNotificationService = null,
-}) {
+export function createAuthService({ pool, authConfig, rateLimitService }) {
   let dummyHashPromise;
 
   function getDummyHash() {
@@ -112,21 +107,15 @@ export function createAuthService({
         [sessionId, user.id, hashToken(sessionToken), expiresAt]
       );
       const token = await issueCsrfToken(client, sessionId, expiresAt);
+      // Security history is unchanged: successful and failed logins are still
+      // recorded as immutable audit events. Only the in-app bell notification
+      // was withdrawn -- the bell is for operational events such as new Orders.
       await recordAudit(client, {
         actorUserId: user.id,
         action: "auth.login_succeeded",
         targetType: "admin_session",
         targetId: sessionId,
       });
-      // A personal security notice, created only on the successful path and
-      // only for the account that authenticated. The failed-login branch above
-      // never reaches here. The session id is the dedup reference and is never
-      // projected to any client.
-      if (adminNotificationService)
-        await adminNotificationService.notifyNewLogin(client, {
-          userId: user.id,
-          sessionId,
-        });
       return token;
     });
     await rateLimitService.clearPair(username, sourceAddress);

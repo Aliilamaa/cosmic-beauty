@@ -84,6 +84,7 @@ async function getMigrationCounts() {
     transactionsAmendment: numbered(15, 15).length,
     transactionMoneyAmendment: numbered(16, 16).length,
     websiteContentAmendment: numbered(17, 17).length,
+    notificationsAmendment: numbered(18, 18).length,
   };
 }
 
@@ -641,6 +642,7 @@ test(
             "015_transactions_foundation.js",
             "016_transactions_bigint_money.js",
             "017_website_content.js",
+            "018_admin_notifications.js",
           ]);
           assert.equal(migrationCounts.phaseOneTwo, 2);
           assert.equal(migrationCounts.phaseThree, 3);
@@ -656,6 +658,7 @@ test(
           assert.equal(migrationCounts.transactionsAmendment, 1);
           assert.equal(migrationCounts.transactionMoneyAmendment, 1);
           assert.equal(migrationCounts.websiteContentAmendment, 1);
+          assert.equal(migrationCounts.notificationsAmendment, 1);
           await migrate("down", migrationCounts.total);
           await migrate("up", migrationCounts.phaseOneTwo);
           const migrationActorId = createId();
@@ -1049,9 +1052,9 @@ test(
             category_product_trigger: true,
             brand_product_trigger: true,
           });
-          // Rolls back 017 through 013 so the taxonomy delete blockers that
+          // Rolls back 018 through 013 so the taxonomy delete blockers that
           // migration 013 removed are restored for the assertions below.
-          await migrate("down", 5);
+          await migrate("down", 6);
           assert.deepEqual(await taxonomyDeletionObjects(), {
             blocker: "prevent_catalog_taxonomy_delete()",
             category_delete_trigger: true,
@@ -1094,8 +1097,9 @@ test(
             components: null,
             set_type: false,
           });
-          await migrate("up", 1);
-          await migrate("up", 1);
+          // Restore everything remaining rather than a fixed number of steps,
+          // so this lifecycle does not drift each time a migration is added.
+          await migrate("up");
         }
       );
 

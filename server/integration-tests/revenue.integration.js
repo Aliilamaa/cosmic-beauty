@@ -283,8 +283,8 @@ test("Revenue is derived analysis and adds no table or migration", async () => {
   assert.equal(
     (await pool.query("SELECT count(*)::integer count FROM pgmigrations"))
       .rows[0].count,
-    17,
-    "Revenue must not introduce a migration 018"
+    18,
+    "Revenue must not introduce a migration of its own"
   );
   // Revenue stores nothing: no ledger, no monthly totals, no cache.
   for (const relation of [

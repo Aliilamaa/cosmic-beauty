@@ -95,12 +95,7 @@ export function createApp({
     hmacKey: authConfig.rateLimitHmacKey,
   });
   const adminNotificationService = createAdminNotificationService({ pool });
-  const authService = createAuthService({
-    pool,
-    authConfig,
-    rateLimitService,
-    adminNotificationService,
-  });
+  const authService = createAuthService({ pool, authConfig, rateLimitService });
   const adminUserService = createAdminUserService({
     pool,
     clientUrl,

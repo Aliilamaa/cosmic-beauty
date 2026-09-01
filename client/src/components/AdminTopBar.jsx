@@ -36,7 +36,9 @@ export default function AdminTopBar({ title, menuOpen, onMenu, onLogout }) {
       </button>
       <h1>{title}</h1>
       <div className="topbar-actions">
-        <AdminNotificationBell userId={user.id} />
+        {/* Keyed on the account so a different user gets a fresh instance,
+            never another person's notifications. */}
+        <AdminNotificationBell key={user.id} userId={user.id} />
         <div className="user-menu" ref={userMenuRef}>
           <button
             type="button"

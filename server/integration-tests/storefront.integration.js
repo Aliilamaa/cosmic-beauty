@@ -165,7 +165,7 @@ test("current schema supports sanitized storefront, Cart, Checkout, and image re
   assert.equal(
     (await pool.query("SELECT count(*)::integer count FROM pgmigrations"))
       .rows[0].count,
-    17
+    18
   );
 
   const marker = `gate4-${randomUUID().slice(0, 8)}`;

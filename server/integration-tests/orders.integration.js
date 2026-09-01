@@ -10,6 +10,7 @@ import { createInventoryService } from "../services/inventoryService.js";
 import { createOrderService } from "../services/orderService.js";
 import { createEmailDeliveryService } from "../services/emailDeliveryService.js";
 import { createEmailPayloadCrypto } from "../utils/emailPayloadCrypto.js";
+import { createAdminNotificationService } from "../services/adminNotificationService.js";
 
 loadEnvironment({
   path: fileURLToPath(new URL("../.env.test", import.meta.url)),
@@ -72,8 +73,9 @@ async function migrate(direction, count) {
 test("migration 014 provides a reversible constrained Orders foundation", async () => {
   try {
     await migrate("up");
-    // Migrations 015-017 sit on top of 014, so all three are rolled back first in
-    // order to exercise 014's own down/up lifecycle with 014 as the head.
+    // Migrations 015-018 sit on top of 014, so all four are rolled back first
+    // in order to exercise 014's own down/up lifecycle with 014 as the head.
+    await migrate("down", 1);
     await migrate("down", 1);
     await migrate("down", 1);
     await migrate("down", 1);
@@ -151,8 +153,8 @@ test("migration 014 provides a reversible constrained Orders foundation", async 
         .rows[0].count,
       14
     );
-    // Restore migrations 015-017 so the database is left at the current head.
-    await migrate("up", 3);
+    // Restore migrations 015-018 so the database is left at the current head.
+    await migrate("up", 4);
   } catch (error) {
     await migrate("up").catch(() => {});
     throw error;
@@ -200,6 +202,7 @@ test("Orders survive concurrency and roll back cleanly under stock pressure", as
       assertAllowed: async () => {},
       recordAttempt: async () => {},
     },
+    adminNotificationService: createAdminNotificationService({ pool }),
   });
 
   async function seedProduct(label, sku, stock) {
@@ -553,6 +556,93 @@ test("Orders survive concurrency and roll back cleanly under stock pressure", as
       [denyOrderId]
     );
     assert.deepEqual(allocationStates.rows, [{ state: "restocked" }]);
+
+    // 4b. In-app notifications fan out to every ACTIVE account and to nobody
+    // else, exactly once per logical Order.
+    const activeStaffId = randomUUID();
+    const inactiveStaffId = randomUUID();
+    await pool.query(
+      `INSERT INTO admin_users(id,name,username,email,role)
+       VALUES($1,'Active Staff','g4c-active-staff','g4c-active@example.test','staff')`,
+      [activeStaffId]
+    );
+    await pool.query(
+      `INSERT INTO admin_users(id,name,username,email,role,is_active,deactivated_at,deactivated_by)
+       VALUES($1,'Inactive Staff','g4c-inactive-staff','g4c-inactive@example.test','staff',
+              false, now(), $2)`,
+      [inactiveStaffId, actorId]
+    );
+    const notifiedProduct = await seedProduct("Notified", "G4C-NOTIFY", 3);
+    const notifiedKey = randomUUID();
+    const notifiedIntent = {
+      items: [{ slug: notifiedProduct.slug, quantity: 1, selections: [] }],
+      customer,
+      deliveryArea: "beirut",
+      paymentMethod: "cash_on_delivery",
+    };
+    const notified = await orderService.placeOrder(
+      notifiedIntent,
+      notifiedKey,
+      "127.0.0.1"
+    );
+    const notifiedOrderId = await trackOrder(notified);
+
+    const recipients = await pool.query(
+      `SELECT recipient_user_id, type, title, body, read_at
+         FROM admin_notifications
+        WHERE type='new_order' AND source_reference_id=$1
+        ORDER BY recipient_user_id`,
+      [notifiedOrderId]
+    );
+    const recipientIds = recipients.rows.map((row) => row.recipient_user_id);
+    assert.ok(recipientIds.includes(actorId), "the Owner is notified");
+    assert.ok(
+      recipientIds.includes(activeStaffId),
+      "active Staff are notified"
+    );
+    assert.ok(
+      !recipientIds.includes(inactiveStaffId),
+      "a deactivated account receives nothing"
+    );
+    assert.ok(
+      recipients.rows.every(
+        (row) => row.title === "New order received" && row.read_at === null
+      ),
+      "notifications arrive unread with the approved title"
+    );
+    // The panel shows the tracking reference only -- no customer detail.
+    assert.ok(
+      recipients.rows.every((row) => row.body === notified.order.trackingId)
+    );
+    const notifiedBodies = recipients.rows.map((row) => row.body).join(" ");
+    for (const secret of [customer.phone, customer.email, customer.address])
+      assert.ok(!notifiedBodies.includes(secret), "no customer PII is stored");
+
+    // A replayed placement resolves to the same Order and adds nothing.
+    const replayedNotified = await orderService.placeOrder(
+      notifiedIntent,
+      notifiedKey,
+      "127.0.0.1"
+    );
+    assert.equal(replayedNotified.replayed, true);
+    assert.equal(
+      (
+        await pool.query(
+          `SELECT count(*)::integer count FROM admin_notifications
+            WHERE type='new_order' AND source_reference_id=$1`,
+          [notifiedOrderId]
+        )
+      ).rows[0].count,
+      recipients.rowCount,
+      "a replayed Order creates no additional notifications"
+    );
+    // Every notification belongs to exactly one recipient for one Order.
+    const uniqueness = await pool.query(
+      `SELECT count(*)::integer total,
+              count(DISTINCT (recipient_user_id, type, source_reference_id))::integer unique_rows
+         FROM admin_notifications WHERE type='new_order'`
+    );
+    assert.equal(uniqueness.rows[0].total, uniqueness.rows[0].unique_rows);
 
     // 5. An unusable private recipient must never fail a customer's checkout.
     // The address is NOT NULL, so the realistic misconfiguration is a blank or

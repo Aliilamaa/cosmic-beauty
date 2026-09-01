@@ -264,7 +264,7 @@ async function finalCleanState(expectedNames) {
 
 test("Email Gates 1-4 pass the disposable PostgreSQL assurance lifecycle", async (t) => {
   const expectedNames = await migrationNames();
-  assert.equal(expectedNames.length, 17);
+  assert.equal(expectedNames.length, 18);
   let providerSequence = 0;
   let sendImplementation = async () => ({
     providerMessageId: `synthetic-provider-${++providerSequence}`,

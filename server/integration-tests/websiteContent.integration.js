@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { config as loadEnvironment } from "dotenv";
@@ -64,13 +65,21 @@ async function resetDisposableSchema() {
   await migrate("up");
 }
 
+// Head-agnostic: the head is whatever is on disk, so a new migration never
+// requires editing this suite.
+async function migrationFileCount() {
+  return (await readdir(migrationsDirectory, { withFileTypes: true })).filter(
+    (entry) => entry.isFile() && /^\d+_[a-z0-9_]+[.]js$/i.test(entry.name)
+  ).length;
+}
+
 test("migration 017 and Website Content concurrency are guarded end to end", async () => {
   try {
     await resetDisposableSchema();
     assert.equal(
       (await pool.query("SELECT count(*)::integer count FROM pgmigrations"))
         .rows[0].count,
-      18
+      await migrationFileCount()
     );
     const empty = await pool.query(`SELECT
       (SELECT count(*)::integer FROM content_homepage) homepage,
@@ -86,16 +95,16 @@ test("migration 017 and Website Content concurrency are guarded end to end", asy
       cleanup: 0,
     });
 
-    // 018 sits on top of 017, so it is peeled off first to exercise 017's own
-    // down/up lifecycle.
-    await migrate("down", 1);
-    await migrate("down", 1);
+    // Later migrations sit on top of 017, so they are peeled off first to
+    // exercise 017's own down/up lifecycle. Counting back from the head keeps
+    // this correct as migrations are added.
+    await migrate("down", (await migrationFileCount()) - 16);
     assert.equal(
       (await pool.query("SELECT to_regclass('content_homepage') value")).rows[0]
         .value,
       null
     );
-    await migrate("up", 2);
+    await migrate("up");
 
     const actorId = createId();
     await pool.query(
@@ -180,8 +189,9 @@ test("migration 017 and Website Content concurrency are guarded end to end", asy
       pool.query("DELETE FROM content_policies WHERE slug='privacy'"),
       /immutable/i
     );
-    // Peel 018 off first; 017 must then refuse while content exists.
-    await migrate("down", 1);
+    // Peel everything above 017 off first; 017 must then refuse while content
+    // exists, wherever the head happens to be.
+    await migrate("down", (await migrationFileCount()) - 17);
     await assert.rejects(migrate("down", 1), /would delete Website Content/i);
 
     const audit = await pool.query(

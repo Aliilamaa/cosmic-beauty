@@ -96,7 +96,12 @@ test("Phase 2 migrations pass up, constraints, down, and up", async () => {
     assert.equal(identity.rows[0].database_name, REQUIRED_DATABASE);
     assert.equal(identity.rows[0].role_name, REQUIRED_ROLE);
     assert.equal(process.env.CONFIRM_DISPOSABLE_DATABASE, REQUIRED_DATABASE);
-    assert.equal(migrationCount, 18);
+    assert.equal(
+      (await pool.query("SELECT count(*)::integer count FROM pgmigrations"))
+        .rows[0].count,
+      migrationCount,
+      "every migration on disk is applied before the lifecycle runs"
+    );
     await migrate("down", migrationCount);
     await migrate("up", 5);
     await pool.query(

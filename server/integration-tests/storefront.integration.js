@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { config as loadEnvironment } from "dotenv";
@@ -146,6 +147,14 @@ function assertPublic(value) {
   visit(value);
 }
 
+// Head-agnostic: the head is whatever is on disk, so a new migration never
+// requires editing this suite.
+async function migrationFileCount() {
+  return (await readdir(migrationsDirectory, { withFileTypes: true })).filter(
+    (entry) => entry.isFile() && /^\d+_[a-z0-9_]+[.]js$/i.test(entry.name)
+  ).length;
+}
+
 test("current schema supports sanitized storefront, Cart, Checkout, and image reads", async () => {
   await runner({
     databaseUrl,
@@ -165,7 +174,7 @@ test("current schema supports sanitized storefront, Cart, Checkout, and image re
   assert.equal(
     (await pool.query("SELECT count(*)::integer count FROM pgmigrations"))
       .rows[0].count,
-    18
+    await migrationFileCount()
   );
 
   const marker = `gate4-${randomUUID().slice(0, 8)}`;

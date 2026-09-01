@@ -169,7 +169,12 @@ test(
     try {
       await verifyTarget();
       targetVerified = true;
-      assert.equal(total, 18);
+      assert.equal(
+        (await pool.query("SELECT count(*)::integer count FROM pgmigrations"))
+          .rows[0].count,
+        total,
+        "every migration on disk is applied before the lifecycle runs"
+      );
       await pool.query("TRUNCATE catalog_products CASCADE");
       await pool.query("TRUNCATE inventory_history CASCADE");
       await migrate("down", total);

@@ -85,6 +85,7 @@ async function getMigrationCounts() {
     transactionMoneyAmendment: numbered(16, 16).length,
     websiteContentAmendment: numbered(17, 17).length,
     notificationsAmendment: numbered(18, 18).length,
+    hierarchyAmendment: numbered(19, 19).length,
   };
 }
 
@@ -643,6 +644,7 @@ test(
             "016_transactions_bigint_money.js",
             "017_website_content.js",
             "018_admin_notifications.js",
+            "019_unlimited_category_hierarchy.js",
           ]);
           assert.equal(migrationCounts.phaseOneTwo, 2);
           assert.equal(migrationCounts.phaseThree, 3);
@@ -659,6 +661,7 @@ test(
           assert.equal(migrationCounts.transactionMoneyAmendment, 1);
           assert.equal(migrationCounts.websiteContentAmendment, 1);
           assert.equal(migrationCounts.notificationsAmendment, 1);
+          assert.equal(migrationCounts.hierarchyAmendment, 1);
           await migrate("down", migrationCounts.total);
           await migrate("up", migrationCounts.phaseOneTwo);
           const migrationActorId = createId();
@@ -1052,9 +1055,14 @@ test(
             category_product_trigger: true,
             brand_product_trigger: true,
           });
-          // Rolls back 018 through 013 so the taxonomy delete blockers that
-          // migration 013 removed are restored for the assertions below.
-          await migrate("down", 6);
+          // Rolls back everything above 012 so the taxonomy delete blockers that
+          // migration 013 removed are restored for the assertions below. Counting
+          // back from whatever is applied keeps this correct as migrations are
+          // added.
+          const appliedBeforeRollback = (
+            await pool.query("SELECT count(*)::integer count FROM pgmigrations")
+          ).rows[0].count;
+          await migrate("down", appliedBeforeRollback - 12);
           assert.deepEqual(await taxonomyDeletionObjects(), {
             blocker: "prevent_catalog_taxonomy_delete()",
             category_delete_trigger: true,
@@ -1260,12 +1268,39 @@ test(
             ),
             (error) => error.code === "BRAND_CONFLICT"
           );
+          // Migration 019 lifted the one-subcategory-level limit, so a third
+          // level is ordinary now. It is returned to the top level immediately
+          // afterwards, because the guarded rollback in this suite's teardown
+          // refuses to strand categories nested deeper than the legacy model.
+          const thirdLevel = await context.categoryService.createCategory(
+            { name: "Third Level", parentId: child.id, displayOrder: 0 },
+            context.staffId
+          );
+          assert.equal(thirdLevel.parentId, child.id);
+          const flattened = await context.categoryService.updateCategory(
+            thirdLevel.id,
+            {
+              name: thirdLevel.name,
+              parentId: null,
+              displayOrder: thirdLevel.displayOrder,
+              version: thirdLevel.version,
+            },
+            context.staffId
+          );
+          assert.equal(flattened.parentId, null);
+          // A category can never be moved beneath its own subtree, at any depth.
           await assert.rejects(
-            context.categoryService.createCategory(
-              { name: "Third Level", parentId: child.id },
+            context.categoryService.updateCategory(
+              root.id,
+              {
+                name: root.name,
+                parentId: child.id,
+                displayOrder: root.displayOrder,
+                version: root.version,
+              },
               context.staffId
             ),
-            (error) => error.code === "CATEGORY_INTEGRITY_CONFLICT"
+            (error) => error.code === "CATEGORY_CYCLE"
           );
           root = await context.categoryService.updateCategory(
             root.id,

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import test, { after, before } from "node:test";
 import { config as loadEnvironment } from "dotenv";
@@ -279,11 +280,19 @@ before(async () => {
   context.product = await productService.getProduct(product.id);
 });
 
+// Head-agnostic: the head is whatever is on disk, so a new migration never
+// requires editing this suite.
+async function migrationFileCount() {
+  return (await readdir(migrationsDirectory, { withFileTypes: true })).filter(
+    (entry) => entry.isFile() && /^\d+_[a-z0-9_]+[.]js$/i.test(entry.name)
+  ).length;
+}
+
 test("Revenue is derived analysis and adds no table or migration", async () => {
   assert.equal(
     (await pool.query("SELECT count(*)::integer count FROM pgmigrations"))
       .rows[0].count,
-    18,
+    await migrationFileCount(),
     "Revenue must not introduce a migration of its own"
   );
   // Revenue stores nothing: no ledger, no monthly totals, no cache.

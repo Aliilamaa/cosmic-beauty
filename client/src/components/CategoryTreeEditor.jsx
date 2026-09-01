@@ -3,11 +3,21 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
 } from "react";
 import FormField from "./FormField.jsx";
 import ConfirmActionDialog from "./ConfirmActionDialog.jsx";
+
+// A traversal guard against corrupt or malicious parent chains, never a
+// business limit: a real beauty taxonomy is a handful of levels deep, so
+// nothing legitimate can reach it.
+const MAX_TREE_DEPTH = 64;
+
+// Indentation stops growing past this depth; the textual path on every nested
+// row carries the meaning from there, so deep trees stay readable at 390px.
+const MAX_INDENT_DEPTH = 3;
 
 function ordered(items) {
   return [...items].sort(
@@ -20,6 +30,46 @@ function ordered(items) {
 function setMappedRef(map, key, node) {
   if (node) map.current.set(key, node);
   else map.current.delete(key);
+}
+
+// One pass over the flat rows the API returns. Produces sibling groups in
+// server order plus a depth-first listing carrying each category depth and its
+// ancestor names, which the parent picker and the rows both read.
+function buildTree(categories) {
+  const childrenByParent = new Map();
+  for (const category of categories) {
+    const key = category.parentId || "";
+    childrenByParent.set(key, [...(childrenByParent.get(key) || []), category]);
+  }
+  for (const [key, siblings] of childrenByParent)
+    childrenByParent.set(key, ordered(siblings));
+
+  const nodes = [],
+    visited = new Set();
+  function descend(parentKey, depth, path) {
+    if (depth >= MAX_TREE_DEPTH) return;
+    for (const item of childrenByParent.get(parentKey) || []) {
+      // Visiting once means a corrupt chain can neither loop nor duplicate.
+      if (visited.has(item.id)) continue;
+      visited.add(item.id);
+      nodes.push({ item, depth, path });
+      descend(item.id, depth + 1, [...path, item.name]);
+    }
+  }
+  descend("", 0, []);
+  return { childrenByParent, nodes };
+}
+
+function descendantIds(childrenByParent, id) {
+  const found = new Set(),
+    pending = [id];
+  while (pending.length)
+    for (const child of childrenByParent.get(pending.pop()) || [])
+      if (!found.has(child.id)) {
+        found.add(child.id);
+        pending.push(child.id);
+      }
+  return found;
 }
 
 const CategoryTreeEditor = forwardRef(function CategoryTreeEditor(
@@ -110,6 +160,12 @@ const CategoryTreeEditor = forwardRef(function CategoryTreeEditor(
     );
   }
 
+  function addChild(item, origin) {
+    editorOriginRef.current = origin;
+    setEditing("new");
+    setForm({ name: "", parentId: item.id, displayOrder: 0, version: null });
+  }
+
   function cancel() {
     const origin = editorOriginRef.current || addButtonRef.current;
     setEditing(null);
@@ -149,34 +205,58 @@ const CategoryTreeEditor = forwardRef(function CategoryTreeEditor(
       requestFocus({ kind: "move", id: item.id, direction });
   }
 
-  const roots = ordered(categories.filter((category) => !category.parentId)),
-    canReparent = !categories.some((category) => category.parentId === editing);
+  const { childrenByParent, nodes } = useMemo(
+    () => buildTree(categories),
+    [categories]
+  );
+  // A category may not become its own parent or descend beneath its own
+  // subtree. The database refuses either way; excluding them here keeps the
+  // picker from offering a move that can only fail.
+  const unavailableParents = useMemo(
+    () =>
+      !editing || editing === "new"
+        ? new Set()
+        : new Set([editing, ...descendantIds(childrenByParent, editing)]),
+    [childrenByParent, editing]
+  );
 
-  function rows(items) {
-    return items.map((item, index) => (
-      <li key={item.id}>
-        <Category
-          item={item}
-          busy={busy}
-          onEdit={edit}
-          onToggle={toggle}
-          onMove={move}
-          onDelete={setDeleting}
-          editButtonRefs={editButtonRefs}
-          toggleButtonRefs={toggleButtonRefs}
-          moveButtonRefs={moveButtonRefs}
-          canMoveEarlier={index > 0}
-          canMoveLater={index < items.length - 1}
-        />
-        {!item.parentId ? (
-          <ul>
-            {rows(
-              ordered(categories.filter((child) => child.parentId === item.id))
-            )}
-          </ul>
-        ) : null}
-      </li>
-    ));
+  function rows(items, depth, path) {
+    if (depth >= MAX_TREE_DEPTH) return null;
+    return items.map((item, index) => {
+      const children = childrenByParent.get(item.id) || [];
+      return (
+        <li key={item.id}>
+          <Category
+            item={item}
+            path={path}
+            depth={depth}
+            busy={busy}
+            onEdit={edit}
+            onAddChild={addChild}
+            onToggle={toggle}
+            onMove={move}
+            onDelete={setDeleting}
+            editButtonRefs={editButtonRefs}
+            toggleButtonRefs={toggleButtonRefs}
+            moveButtonRefs={moveButtonRefs}
+            canMoveEarlier={index > 0}
+            canMoveLater={index < items.length - 1}
+          />
+          {children.length ? (
+            <ul
+              className={
+                depth + 1 > MAX_INDENT_DEPTH
+                  ? "tree-branch tree-branch-flat"
+                  : "tree-branch"
+              }
+              aria-label={`Subcategories of ${item.name}`}
+            >
+              {rows(children, depth + 1, [...path, item.name])}
+            </ul>
+          ) : null}
+        </li>
+      );
+    });
   }
 
   return (
@@ -196,7 +276,9 @@ const CategoryTreeEditor = forwardRef(function CategoryTreeEditor(
         {categories.length === 0 ? (
           <p>No categories are available.</p>
         ) : (
-          <ul className="category-tree">{rows(roots)}</ul>
+          <ul className="category-tree">
+            {rows(childrenByParent.get("") || [], 0, [])}
+          </ul>
         )}
       </section>
       {editing ? (
@@ -227,11 +309,15 @@ const CategoryTreeEditor = forwardRef(function CategoryTreeEditor(
               }
             >
               <option value="">Top level</option>
-              {roots
-                .filter((root) => root.id !== editing && canReparent)
-                .map((root) => (
-                  <option key={root.id} value={root.id}>
-                    {root.name}
+              {nodes
+                .filter(({ item }) => !unavailableParents.has(item.id))
+                .map(({ item, depth, path }) => (
+                  // The dashes are decoration; the parenthesised path is what
+                  // actually states where the option sits.
+                  <option key={item.id} value={item.id}>
+                    {"— ".repeat(Math.min(depth, MAX_INDENT_DEPTH))}
+                    {item.name}
+                    {path.length ? ` (in ${path.join(" › ")})` : ""}
                   </option>
                 ))}
             </select>
@@ -281,8 +367,11 @@ const CategoryTreeEditor = forwardRef(function CategoryTreeEditor(
 
 function Category({
   item,
+  path,
+  depth,
   busy,
   onEdit,
+  onAddChild,
   onToggle,
   onMove,
   onDelete,
@@ -293,11 +382,19 @@ function Category({
   canMoveLater,
 }) {
   return (
-    <div className="tree-row" role="group" aria-label={`${item.name} category`}>
+    <div
+      className="tree-row"
+      role="group"
+      aria-label={`${item.name} category`}
+      data-depth={Math.min(depth, MAX_INDENT_DEPTH)}
+    >
       <div className="category-row-content">
         <span className="category-name">
           {item.name} {!item.isActive ? <small>(Archived)</small> : null}
         </span>
+        {path.length ? (
+          <span className="category-path">in {path.join(" › ")}</span>
+        ) : null}
         <span className="category-counts">
           {item.draftProductCount ?? 0} draft / {item.activeProductCount ?? 0}{" "}
           active / {item.archivedProductCount ?? 0} archived
@@ -329,6 +426,15 @@ function Category({
           onClick={() => onMove(item, 1)}
         >
           <span aria-hidden="true">↓</span>
+        </button>
+        <button
+          type="button"
+          className="secondary"
+          aria-label={`Add subcategory under ${item.name}`}
+          disabled={busy}
+          onClick={(event) => onAddChild(item, event.currentTarget)}
+        >
+          Add subcategory
         </button>
         <button
           ref={(node) => setMappedRef(editButtonRefs, item.id, node)}

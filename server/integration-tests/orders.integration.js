@@ -73,14 +73,14 @@ async function migrate(direction, count) {
 test("migration 014 provides a reversible constrained Orders foundation", async () => {
   try {
     await migrate("up");
-    // Migrations 015-018 sit on top of 014, so all four are rolled back first
-    // in order to exercise 014's own down/up lifecycle with 014 as the head.
-    await migrate("down", 1);
-    await migrate("down", 1);
-    await migrate("down", 1);
-    await migrate("down", 1);
-    await migrate("down", 1);
-    await migrate("up", 1);
+    // Everything above 014 is rolled back first so that 014 is the head while
+    // its own down/up lifecycle is exercised. Counting back from the current
+    // head keeps this correct as later migrations are added.
+    const head = (
+      await pool.query("SELECT count(*)::integer count FROM pgmigrations")
+    ).rows[0].count;
+    assert.ok(head >= 14, "migration 014 must be applied");
+    await migrate("down", head - 14);
     const identity = await pool.query(
       "SELECT current_database() database,current_user role"
     );
@@ -153,8 +153,8 @@ test("migration 014 provides a reversible constrained Orders foundation", async 
         .rows[0].count,
       14
     );
-    // Restore migrations 015-018 so the database is left at the current head.
-    await migrate("up", 4);
+    // Leave the database at the current head, whatever that is.
+    await migrate("up");
   } catch (error) {
     await migrate("up").catch(() => {});
     throw error;

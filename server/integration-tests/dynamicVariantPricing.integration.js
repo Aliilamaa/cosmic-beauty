@@ -89,7 +89,12 @@ test(
     try {
       await verifyTarget();
       targetVerified = true;
-      assert.equal(total, 18);
+      assert.equal(
+        (await pool.query("SELECT count(*)::integer count FROM pgmigrations"))
+          .rows[0].count,
+        total,
+        "every migration on disk is applied before the lifecycle runs"
+      );
       await migrate("down", total);
       await migrate("up", 7);
 

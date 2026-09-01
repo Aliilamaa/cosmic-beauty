@@ -84,6 +84,36 @@ function versionConflict() {
   );
 }
 
+/**
+ * Rejects a move that would place a category inside its own subtree. Mirrors
+ * the database trigger so the API answers with a readable conflict; the trigger
+ * remains the authoritative guarantee and is never relaxed because this exists.
+ */
+async function assertMovable(client, id, parentId) {
+  if (id === parentId)
+    throw new AppError(
+      409,
+      "A category cannot be its own parent",
+      "CATEGORY_CYCLE"
+    );
+  const descendant = await client.query(
+    `WITH RECURSIVE subtree AS (
+       SELECT id FROM catalog_categories WHERE id=$1
+       UNION
+       SELECT child.id FROM catalog_categories child
+         JOIN subtree ON child.parent_id=subtree.id
+     )
+     SELECT 1 FROM subtree WHERE id=$2`,
+    [id, parentId]
+  );
+  if (descendant.rowCount)
+    throw new AppError(
+      409,
+      "A category cannot move beneath its own subcategory",
+      "CATEGORY_CYCLE"
+    );
+}
+
 export function createCatalogCategoryService({ pool }) {
   async function listCategories() {
     const result = await pool.query(`
@@ -93,14 +123,23 @@ export function createCatalogCategoryService({ pool }) {
         counts.archived_product_count
       FROM catalog_categories category
       LEFT JOIN LATERAL (
+        -- A category's counts cover its entire subtree at any depth, so the
+        -- Admin figure agrees with what Shop filtering returns for the same
+        -- category. A plain UNION -- never the ALL variant -- keeps the walk
+        -- terminating even on corrupt data, without a depth cap that could
+        -- silently truncate a real tree.
+        WITH RECURSIVE subtree AS (
+          SELECT category.id
+          UNION
+          SELECT child.id FROM catalog_categories child
+            JOIN subtree ON child.parent_id = subtree.id
+        )
         SELECT
           count(*) FILTER (WHERE product.status = 'draft')::integer AS draft_product_count,
           count(*) FILTER (WHERE product.status = 'active')::integer AS active_product_count,
           count(*) FILTER (WHERE product.status = 'archived')::integer AS archived_product_count
         FROM catalog_products product
-        JOIN catalog_categories assigned ON assigned.id = product.category_id
-        WHERE assigned.id = category.id
-           OR (category.parent_id IS NULL AND assigned.parent_id = category.id)
+        JOIN subtree ON subtree.id = product.category_id
       ) counts ON true
       ORDER BY category.parent_id NULLS FIRST, category.display_order, category.normalized_name
     `);
@@ -149,6 +188,11 @@ export function createCatalogCategoryService({ pool }) {
       await client.query("SELECT pg_advisory_xact_lock($1)", [
         CATEGORY_LOCK_ID,
       ]);
+      // Readable conflict for the ordinary API caller. The database trigger is
+      // still the authority -- this runs inside the same advisory lock and only
+      // exists so a move under a descendant does not surface as a raw
+      // constraint failure.
+      if (value.parentId) await assertMovable(client, id, value.parentId);
       const result = await client.query(
         `UPDATE catalog_categories
             SET name=$2,parent_id=$3,display_order=$4,version=version+1,

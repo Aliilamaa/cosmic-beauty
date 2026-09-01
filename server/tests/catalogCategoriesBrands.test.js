@@ -5,7 +5,7 @@ import { createCatalogBrandService } from "../services/catalogBrandService.js";
 
 const ID = "00000000-0000-4000-8000-000000000001";
 
-test("category counts include every status and aggregate direct subcategory products", async () => {
+test("category counts include every status and aggregate the whole subtree", async () => {
   let statement = "";
   const pool = {
     query: async (sql) => {
@@ -39,7 +39,16 @@ test("category counts include every status and aggregate direct subcategory prod
     ],
     [3, 2, 1, 4]
   );
-  assert.match(statement, /assigned\.parent_id = category\.id/);
+  // Counts now cover the whole subtree at any depth, so the Admin figure
+  // agrees with what Shop filtering returns for the same category.
+  assert.match(statement, /WITH RECURSIVE subtree AS/);
+  assert.match(statement, /JOIN subtree ON child\.parent_id = subtree\.id/);
+  assert.match(statement, /JOIN subtree ON subtree\.id = product\.category_id/);
+  // The retired two-level rollup must not linger.
+  assert.doesNotMatch(statement, /assigned\.parent_id = category\.id/);
+  // UNION, not UNION ALL: terminates even on corrupt data, and never truncates
+  // a legitimate tree the way a depth cap would.
+  assert.doesNotMatch(statement, /UNION ALL/);
   assert.match(statement, /product\.status = 'draft'/);
 });
 

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -57,7 +57,16 @@ function memoryStorage() {
   };
 }
 
+// Head-agnostic: the head is whatever is on disk, so a new migration never
+// requires editing this suite.
+async function migrationCount() {
+  return (await readdir(migrationsDirectory, { withFileTypes: true })).filter(
+    (entry) => entry.isFile() && /^\d+_[a-z0-9_]+[.]js$/i.test(entry.name)
+  ).length;
+}
+
 test("guarded importer creates a Draft through catalog/image/inventory services and leaves no fixture", async () => {
+  const head = await migrationCount();
   await runner({
     databaseUrl,
     dir: migrationsDirectory,
@@ -78,7 +87,9 @@ test("guarded importer creates a Draft through catalog/image/inventory services 
     dir: migrationsDirectory,
     migrationsTable: "pgmigrations",
     direction: "down",
-    count: 16,
+    // Down to the first two migrations and straight back up, wherever the
+    // head happens to be.
+    count: head - 2,
     checkOrder: true,
     verbose: false,
   });
@@ -162,7 +173,7 @@ test("guarded importer creates a Draft through catalog/image/inventory services 
       dir: migrationsDirectory,
       migrationsTable: "pgmigrations",
       direction: "down",
-      count: 18,
+      count: head,
       checkOrder: true,
       verbose: false,
     });
@@ -182,7 +193,7 @@ test("guarded importer creates a Draft through catalog/image/inventory services 
       (SELECT count(*)::integer FROM inventory_history) history,
       (SELECT count(*)::integer FROM catalog_image_cleanup_queue) queued_images`);
     assert.deepEqual(finalState.rows[0], {
-      migrations: 18,
+      migrations: head,
       categories: 5,
       products: 0,
       users: 0,

@@ -264,7 +264,10 @@ async function finalCleanState(expectedNames) {
 
 test("Email Gates 1-4 pass the disposable PostgreSQL assurance lifecycle", async (t) => {
   const expectedNames = await migrationNames();
-  assert.equal(expectedNames.length, 18);
+  // Head-agnostic: the baseline is whatever migrations are on disk, and the
+  // lifecycle below proves the database matches it. Adding a migration must
+  // never require editing this suite. The database is only touched after
+  // verifyTarget() below.
   let providerSequence = 0;
   let sendImplementation = async () => ({
     providerMessageId: `synthetic-provider-${++providerSequence}`,

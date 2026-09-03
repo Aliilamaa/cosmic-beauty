@@ -1233,6 +1233,11 @@ for (const record of document.records) {
   if (evidence.has(record.sourceRow))
     Object.assign(record, evidence.get(record.sourceRow));
   else record.researchNotes = unresolvedReason(record);
+  record.imageStatus = !record.imageUrl
+    ? "IMAGE_MISSING"
+    : record.imageVariantMatch === "EXACT"
+      ? "IMAGE_APPROVED"
+      : "IMAGE_REVIEW";
 }
 await writeFile(file, `${JSON.stringify(document, null, 2)}\n`);
 console.log(

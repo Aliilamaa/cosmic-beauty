@@ -38,6 +38,10 @@ test("authoritative priced workbook has the locked Stage A contract", async () =
   );
   assert.equal(new Set(result.rows.map((row) => row.sourceRow)).size, 248);
   assert.match(result.sha256, /^[a-f0-9]{64}$/);
+  assert.equal(
+    result.sha256,
+    "46b8c2a50768db373e499fd7634ca1435175d82423f612d21c682693a6e778cb"
+  );
 });
 
 test("missing workbook fails with a controlled error", async () => {

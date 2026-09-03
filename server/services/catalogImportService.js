@@ -141,17 +141,49 @@ function sortErrors(errors) {
 }
 function categoryIndex(categories) {
   const byId = new Map(categories.map((item) => [item.id, item]));
-  return new Map(
-    categories
-      .filter((item) => item.isActive)
-      .map((item) => {
-        const parent = item.parentId ? byId.get(item.parentId) : null;
-        return [
-          normalized(parent ? `${parent.name} / ${item.name}` : item.name),
-          item,
-        ];
-      })
-  );
+  const paths = new Map(),
+    visiting = new Set(),
+    errors = [];
+  function pathFor(item) {
+    if (paths.has(item.id)) return paths.get(item.id);
+    if (visiting.has(item.id)) {
+      errors.push(`Category '${item.name}' is part of a parent cycle`);
+      return null;
+    }
+    visiting.add(item.id);
+    let path = item.name;
+    if (item.parentId) {
+      const parent = byId.get(item.parentId);
+      if (!parent) {
+        errors.push(`Category '${item.name}' has a missing parent`);
+        path = null;
+      } else if (!parent.isActive) {
+        errors.push(`Category '${item.name}' has an inactive ancestor`);
+        path = null;
+      } else {
+        const parentPath = pathFor(parent);
+        path = parentPath ? `${parentPath} / ${item.name}` : null;
+      }
+    }
+    visiting.delete(item.id);
+    paths.set(item.id, path);
+    return path;
+  }
+  const result = new Map();
+  for (const item of categories.filter((category) => category.isActive)) {
+    const path = pathFor(item);
+    if (!path) continue;
+    const key = normalized(path);
+    if (result.has(key))
+      errors.push(`Duplicate active category path '${path}'`);
+    else result.set(key, item);
+  }
+  if (errors.length)
+    throw new CatalogImportError(
+      "Catalog category hierarchy is invalid",
+      errors.map((message) => ({ file: "database", row: 0, message }))
+    );
+  return result;
 }
 async function readTables(inputDirectory) {
   const result = {};
@@ -394,12 +426,6 @@ async function discoverImages(inputDirectory, products, validateImage, errors) {
         a.ordinal - b.ordinal ||
         a.name.localeCompare(b.name)
     );
-    if (!product.images.length)
-      errors.push({
-        file: "images",
-        row: product.rowNumber,
-        message: `${product.key} requires at least one image`,
-      });
     if (product.images.length > 6)
       errors.push({
         file: "images",
@@ -715,9 +741,103 @@ export function createCatalogImportService({
     ? createCatalogImageCleanupService({ pool, imageStorage })
     : null,
 }) {
-  async function dryRun({ inputDirectory }) {
-    return (await planCatalogImport({ inputDirectory, pool, validateImage }))
-      .summary;
+  async function dryRun({ inputDirectory, expectedDatabase }) {
+    const client = await pool.connect();
+    let transactionStarted = false,
+      database,
+      before;
+    const countsSql = `SELECT
+      (SELECT count(*)::integer FROM catalog_products) products,
+      (SELECT count(*)::integer FROM product_variants) variations,
+      (SELECT count(*)::integer FROM simple_inventory_levels) simple_inventory_levels,
+      (SELECT count(*)::integer FROM inventory_levels) variant_inventory_levels,
+      (SELECT count(*)::integer FROM product_images) images`;
+    try {
+      await client.query("BEGIN TRANSACTION READ ONLY");
+      transactionStarted = true;
+      const identity = await client.query(
+        "SELECT current_database() database,current_user role,current_setting('transaction_read_only')::boolean read_only"
+      );
+      database = identity.rows[0];
+      if (!expectedDatabase || database.database !== expectedDatabase)
+        throw new CatalogImportError(
+          `Refusing dry run against unexpected database '${database.database}'`
+        );
+      if (!database.read_only)
+        throw new CatalogImportError("Dry-run transaction is not read only");
+      before = (await client.query(countsSql)).rows[0];
+      const transactionPool = {
+        query: (...arguments_) => client.query(...arguments_),
+      };
+      const plan = await planCatalogImport({
+        inputDirectory,
+        pool: transactionPool,
+        validateImage,
+      });
+      const afterPlanning = (await client.query(countsSql)).rows[0];
+      if (JSON.stringify(before) !== JSON.stringify(afterPlanning))
+        throw new CatalogImportError(
+          "Catalog counts changed inside the read-only dry run"
+        );
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      const afterRollback = (await pool.query(countsSql)).rows[0];
+      if (JSON.stringify(before) !== JSON.stringify(afterRollback))
+        throw new CatalogImportError(
+          "Catalog counts changed after the dry-run rollback"
+        );
+      return {
+        ...plan.summary,
+        simpleProducts: plan.products.filter(
+          (item) => !item.configuration && item.setType === "none"
+        ).length,
+        configurableParents: plan.products.filter((item) => item.configuration)
+          .length,
+        readySets: plan.products.filter((item) => item.setType === "ready")
+          .length,
+        productsWithoutImages: plan.products.filter(
+          (item) => item.images.length === 0
+        ).length,
+        draftProducts: plan.products.length,
+        databaseSafety: {
+          database: database.database,
+          role: database.role,
+          readOnly: database.read_only,
+          rollbackConfirmed: true,
+          countsBefore: before,
+          countsAfter: afterRollback,
+        },
+      };
+    } catch (error) {
+      if (transactionStarted) {
+        await client.query("ROLLBACK");
+        transactionStarted = false;
+      }
+      const afterRollback = before
+        ? (await pool.query(countsSql)).rows[0]
+        : null;
+      const countsEqual =
+        before && JSON.stringify(before) === JSON.stringify(afterRollback);
+      error.dryRunSafety = {
+        database: database?.database ?? null,
+        role: database?.role ?? null,
+        readOnly: database?.read_only === true,
+        rollbackConfirmed: true,
+        countsBefore: before ?? null,
+        countsAfter: afterRollback,
+        countsEqual: Boolean(countsEqual),
+      };
+      if (before && !countsEqual)
+        throw new CatalogImportError(
+          "Catalog counts changed after failed dry-run rollback",
+          [],
+          { cause: error }
+        );
+      throw error;
+    } finally {
+      if (transactionStarted) await client.query("ROLLBACK").catch(() => {});
+      client.release();
+    }
   }
   async function cleanup(journal, actorUserId) {
     const failures = [];

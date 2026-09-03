@@ -178,6 +178,7 @@ const CONFIRMED_VARIANT_GROUPS = new Set([
   "SAIE-GLOWY-SUPER-GEL",
   "NARS-AFTERGLOW-BLUSH",
   "NARS-EXPLICIT-LIPSTICK",
+  "NARS-POWERMATTE-LIPSTICK",
   "NARS-SOFT-MATTE-FOUNDATION",
   "MILK-LIP-OIL",
   "MILK-LIP-CHEEK",
@@ -209,6 +210,14 @@ function brandFor(name) {
   return match
     ? { canonicalBrand: match[1], brandCode: match[2] }
     : { canonicalBrand: "", brandCode: "" };
+}
+
+function brandCodeFor(canonicalBrand) {
+  return (
+    BRAND_RULES.find(
+      ([, brand]) => brand.toLowerCase() === canonicalBrand.toLowerCase()
+    )?.[2] ?? ""
+  );
 }
 
 function optionValue(name) {
@@ -312,10 +321,11 @@ export function normalizeCatalogRows(rows, researchByRow = new Map()) {
         optionValue(row.originalName)
       : "";
     const productName =
-      research.canonicalProductName ||
       group?.name ||
+      research.canonicalProductName ||
       row.originalName.trim().replace(/\s+/g, " ");
     const canonicalBrand = research.canonicalBrand || brand.canonicalBrand;
+    const canonicalBrandCode = brandCodeFor(canonicalBrand) || brand.brandCode;
     const baseNameForSku = group?.name || productName;
     const baseToken = skuToken(
       baseNameForSku.replace(
@@ -327,47 +337,105 @@ export function normalizeCatalogRows(rows, researchByRow = new Map()) {
       )
     );
     const candidateSku =
-      `${brand.brandCode || "UNRESOLVED"}-${baseToken}${group && value ? `-${skuToken(value)}` : ""}`.slice(
+      `${canonicalBrandCode || "UNRESOLVED"}-${baseToken}${group && value ? `-${skuToken(value)}` : ""}`.slice(
         0,
         64
       );
-    const issues = [];
-    if (!canonicalBrand) issues.push("Brand is unresolved");
+    const catalogIssues = [];
+    const catalogReasonCodes = [];
+    const addCatalogIssue = (code, message) => {
+      catalogReasonCodes.push(code);
+      catalogIssues.push(message);
+    };
+    if (!canonicalBrand)
+      addCatalogIssue("BRAND_UNRESOLVED", "Brand is unresolved");
     if (
       IDENTITY_REVIEW_ROWS.has(row.sourceRow) &&
       research.identityResolved !== true
     )
-      issues.push("Workbook identity is ambiguous or incomplete");
+      addCatalogIssue(
+        "IDENTITY_UNRESOLVED",
+        "Workbook identity is ambiguous or incomplete"
+      );
     const groupConfirmed = group && CONFIRMED_VARIANT_GROUPS.has(group.key);
     if (group && !groupConfirmed)
-      issues.push("Proposed variant group remains ambiguous");
+      addCatalogIssue(
+        "VARIANT_FAMILY_UNRESOLVED",
+        "Proposed variant group remains ambiguous"
+      );
     if (!research.productPageUrl)
-      issues.push("Canonical product page not confirmed");
-    if (!research.imageUrl) issues.push("Approved image not identified");
+      addCatalogIssue(
+        "PRODUCT_IDENTITY_UNCONFIRMED",
+        "Canonical product page not confirmed"
+      );
     const blocker = COMMERCIAL_BLOCKERS.get(row.sourceRow);
-    if (blocker) issues.unshift(blocker);
+    if (blocker) {
+      catalogReasonCodes.unshift(
+        row.sourceRow === 276
+          ? "NON_POSITIVE_PRICE"
+          : "MISSING_REQUIRED_QUANTITY"
+      );
+      catalogIssues.unshift(blocker);
+    }
     const proposedCategoryPath =
       research.proposedCategoryPath ||
       categoryFor(`${productName} ${row.originalName}`);
     if (proposedCategoryPath === "Needs Category Review")
-      issues.push("Product function/category remains ambiguous");
+      addCatalogIssue(
+        "TAXONOMY_UNRESOLVED",
+        "Product function/category remains ambiguous"
+      );
     const readySetConfirmed =
       proposedType !== "Ready Set" ||
       research.readySetStatus === "CONFIRMED_READY_SET";
     if (!readySetConfirmed)
-      issues.push("Fixed commercial set identity is not confirmed");
+      addCatalogIssue(
+        "READY_SET_IDENTITY_UNCONFIRMED",
+        "Fixed commercial set identity is not confirmed"
+      );
+    const componentsConfirmed =
+      proposedType !== "Ready Set" ||
+      research.componentStatus === "COMPONENTS_CONFIRMED";
+    if (!componentsConfirmed)
+      addCatalogIssue(
+        "READY_SET_COMPONENTS_UNRESOLVED",
+        "Fixed commercial set components are not confirmed"
+      );
     const confidence = research.confidence ?? "NEEDS REVIEW";
-    const status = blocker
+    if (confidence !== "HIGH")
+      addCatalogIssue(
+        "CATALOG_EVIDENCE_INSUFFICIENT",
+        "Catalog identity evidence is not high confidence"
+      );
+    const catalogStatus = blocker
       ? "BLOCKED"
       : (group && !groupConfirmed) ||
           (IDENTITY_REVIEW_ROWS.has(row.sourceRow) &&
             research.identityResolved !== true) ||
-          !research.imageUrl ||
           confidence !== "HIGH" ||
           proposedCategoryPath === "Needs Category Review" ||
-          !readySetConfirmed
+          !readySetConfirmed ||
+          !componentsConfirmed
         ? "NEEDS_REVIEW"
-        : "RESEARCHED_READY";
+        : "IMPORT_READY";
+    const inferredImageStatus = !research.imageUrl
+      ? "IMAGE_MISSING"
+      : research.imageVariantMatch === "EXACT"
+        ? "IMAGE_APPROVED"
+        : "IMAGE_REVIEW";
+    const imageStatus = [
+      "IMAGE_APPROVED",
+      "IMAGE_REVIEW",
+      "IMAGE_MISSING",
+    ].includes(research.imageStatus)
+      ? research.imageStatus
+      : inferredImageStatus;
+    const imageReasonCodes =
+      imageStatus === "IMAGE_MISSING"
+        ? ["NO_SAFE_IMAGE_CANDIDATE"]
+        : imageStatus === "IMAGE_REVIEW"
+          ? ["IMAGE_REQUIRES_HUMAN_REVIEW"]
+          : [];
     return {
       ...row,
       canonicalBrand,
@@ -382,8 +450,11 @@ export function normalizeCatalogRows(rows, researchByRow = new Map()) {
       imageUrl: research.imageUrl ?? "",
       sourceDomain: research.sourceDomain ?? "",
       confidence,
-      status,
-      issues,
+      catalogStatus,
+      imageStatus,
+      catalogReasonCodes,
+      imageReasonCodes,
+      issues: [...catalogIssues],
       researchNotes: research.researchNotes ?? "",
       imageVariantMatch: research.imageVariantMatch ?? "",
       variantEvidenceStatus: group
@@ -415,7 +486,46 @@ export function normalizeCatalogRows(rows, researchByRow = new Map()) {
       row.issues.push(
         `Candidate SKU collides with source rows ${duplicate.map((item) => item.sourceRow).join(", ")}`
       );
-      if (row.status === "RESEARCHED_READY") row.status = "NEEDS_REVIEW";
+      row.catalogReasonCodes.push("CANDIDATE_SKU_COLLISION");
+      if (row.catalogStatus === "IMPORT_READY")
+        row.catalogStatus = "NEEDS_REVIEW";
+    }
+  for (const groupRows of Map.groupBy(
+    normalized.filter((row) => row.proposedParentGroup),
+    (row) => row.proposedParentGroup
+  ).values()) {
+    const included = groupRows.filter(
+      (row) => row.catalogStatus === "IMPORT_READY"
+    );
+    const optionValues = included.map((row) => row.optionValue.trim());
+    const coherent = included.every(
+      (row) =>
+        row.canonicalBrand === included[0]?.canonicalBrand &&
+        row.canonicalProductName === included[0]?.canonicalProductName &&
+        row.proposedCategoryPath === included[0]?.proposedCategoryPath &&
+        row.optionName === included[0]?.optionName
+    );
+    const optionsValid =
+      optionValues.every(Boolean) &&
+      new Set(optionValues.map((value) => value.toLowerCase())).size ===
+        optionValues.length;
+    if (included.length && (!coherent || !optionsValid))
+      for (const row of included) {
+        row.catalogStatus = "NEEDS_REVIEW";
+        row.catalogReasonCodes.push("UNSAFE_PARTIAL_VARIANT_FAMILY");
+        row.issues.push(
+          "Import-ready variant subset does not form a coherent configurable product"
+        );
+      }
+  }
+  for (const row of normalized)
+    if (
+      row.catalogStatus === "IMPORT_READY" &&
+      row.candidateSku.startsWith("UNRESOLVED-")
+    ) {
+      row.catalogStatus = "NEEDS_REVIEW";
+      row.catalogReasonCodes.push("SKU_BRAND_CODE_UNRESOLVED");
+      row.issues.push("Candidate SKU brand code is unresolved");
     }
   return normalized;
 }

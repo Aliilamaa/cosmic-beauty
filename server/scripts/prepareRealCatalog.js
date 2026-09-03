@@ -58,12 +58,39 @@ async function readResearch(rows) {
   }
 }
 
+async function readExistingNormalizedCatalog() {
+  try {
+    return JSON.parse(
+      await readFile(path.join(GENERATED, "catalog-normalized.json"), "utf8")
+    );
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+function reuseApprovedStaging(rows, existing) {
+  const existingByRow = new Map(
+    (existing?.rows ?? []).map((row) => [row.sourceRow, row])
+  );
+  for (const row of rows) {
+    const prior = existingByRow.get(row.sourceRow);
+    if (
+      row.imageStatus === "IMAGE_APPROVED" &&
+      prior?.imageStatus === "IMAGE_APPROVED" &&
+      prior.imageUrl === row.imageUrl &&
+      prior.image?.processingStatus === "STAGED"
+    )
+      row.image = structuredClone(prior.image);
+  }
+}
+
 async function stageImages(rows, runId) {
   const root = path.join(IMPORT_ROOT, "staging", runId);
   const imageCache = new Map();
   await mkdir(root, { recursive: true });
   for (const row of rows.filter(
-    (item) => item.confidence === "HIGH" && item.imageUrl
+    (item) => item.imageStatus === "IMAGE_APPROVED" && item.imageUrl
   )) {
     try {
       if (!imageCache.has(row.imageUrl))
@@ -128,8 +155,8 @@ async function stageImages(rows, runId) {
         processingStatus: "REJECTED",
         rejectionReason: `${error.code ?? "IMAGE_ERROR"}: ${error.message}`,
       };
-      row.issues.push(`Image staging rejected: ${error.message}`);
-      if (row.status === "RESEARCHED_READY") row.status = "NEEDS_REVIEW";
+      row.imageStatus = "IMAGE_REVIEW";
+      row.imageReasonCodes.push("IMAGE_STAGING_REJECTED");
     }
   }
   return root;
@@ -158,7 +185,10 @@ function reviewRow(row) {
     ready_set_status: row.readySetStatus,
     component_status: row.componentStatus,
     documented_components: row.setComponents,
-    status: row.status,
+    catalog_status: row.catalogStatus,
+    image_status: row.imageStatus,
+    catalog_reason_codes: row.catalogReasonCodes,
+    image_reason_codes: row.imageReasonCodes,
     issues: row.issues,
     research_notes: row.researchNotes,
   };
@@ -178,15 +208,37 @@ async function writeArtifacts(workbook, rows, runId) {
         "canonical_product_name",
         "option_name",
         "source_rows",
+        "included_source_rows",
+        "omitted_source_rows",
+        "omitted_reasons",
         "approval",
       ],
-      variantGroups().map((group) => ({
-        group_key: group.key,
-        canonical_product_name: group.canonicalProductName,
-        option_name: group.optionName,
-        source_rows: group.sourceRows.join("|"),
-        approval: group.approval,
-      }))
+      variantGroups().map((group) => {
+        const groupRows = rows.filter((row) =>
+          group.sourceRows.includes(row.sourceRow)
+        );
+        const included = groupRows.filter(
+          (row) => row.catalogStatus === "IMPORT_READY"
+        );
+        const omitted = groupRows.filter(
+          (row) => row.catalogStatus !== "IMPORT_READY"
+        );
+        return {
+          group_key: group.key,
+          canonical_product_name: group.canonicalProductName,
+          option_name: group.optionName,
+          source_rows: group.sourceRows.join("|"),
+          included_source_rows: included.map((row) => row.sourceRow).join("|"),
+          omitted_source_rows: omitted.map((row) => row.sourceRow).join("|"),
+          omitted_reasons: omitted
+            .map(
+              (row) =>
+                `${row.sourceRow}:${row.catalogStatus}:${row.catalogReasonCodes.join("+")}`
+            )
+            .join("|"),
+          approval: group.approval,
+        };
+      })
     )
   );
   const brands = new Map();
@@ -231,7 +283,7 @@ async function writeArtifacts(workbook, rows, runId) {
     path.join(GENERATED, "image-manifest.json"),
     `${JSON.stringify(
       {
-        schemaVersion: 1,
+        schemaVersion: 2,
         records: rows.map((row) => ({
           sourceRow: row.sourceRow,
           product: row.canonicalProductName,
@@ -248,6 +300,11 @@ async function writeArtifacts(workbook, rows, runId) {
           stagedOriginalPath: row.image?.stagedOriginalPath ?? "",
           stagedMainPath: row.image?.stagedMainPath ?? "",
           stagedThumbnailPath: row.image?.stagedThumbnailPath ?? "",
+          imageStatus: row.imageStatus,
+          imageReasonCodes: row.imageReasonCodes,
+          attachmentEligible:
+            row.imageStatus === "IMAGE_APPROVED" &&
+            row.image?.processingStatus === "STAGED",
           processingStatus:
             row.image?.processingStatus ??
             (row.imageUrl ? "NOT_STAGED" : "NO_APPROVED_IMAGE"),
@@ -259,12 +316,18 @@ async function writeArtifacts(workbook, rows, runId) {
     )}\n`
   );
   for (const [filename, filtered] of [
-    ["blocked-items.csv", rows.filter((row) => row.status === "BLOCKED")],
+    [
+      "blocked-items.csv",
+      rows.filter((row) => row.catalogStatus === "BLOCKED"),
+    ],
     [
       "medium-confidence.csv",
       rows.filter((row) => row.confidence === "MEDIUM"),
     ],
-    ["needs-review.csv", rows.filter((row) => row.status === "NEEDS_REVIEW")],
+    [
+      "needs-review.csv",
+      rows.filter((row) => row.catalogStatus === "NEEDS_REVIEW"),
+    ],
     [
       "ready-set-review.csv",
       rows.filter((row) => row.proposedType === "Ready Set"),
@@ -276,7 +339,7 @@ async function writeArtifacts(workbook, rows, runId) {
     );
 
   const semantic = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     source: {
       filename: workbook.filename,
       sha256: workbook.sha256,
@@ -312,7 +375,7 @@ async function writeArtifacts(workbook, rows, runId) {
     `${JSON.stringify(manifest, null, 2)}\n`
   );
 
-  const ready = rows.filter((row) => row.status === "RESEARCHED_READY");
+  const ready = rows.filter((row) => row.catalogStatus === "IMPORT_READY");
   const standaloneProducts = ready
     .filter((row) => !row.proposedParentGroup)
     .map((row) => ({
@@ -341,7 +404,7 @@ async function writeArtifacts(workbook, rows, runId) {
     const first = variants[0];
     return {
       product_key: groupKey,
-      sku: groupKey,
+      sku: "",
       product_name: first.canonicalProductName,
       brand: first.canonicalBrand,
       category_path: first.proposedCategoryPath.replaceAll(" > ", " / "),
@@ -387,7 +450,7 @@ async function writeArtifacts(workbook, rows, runId) {
       product_key: row.proposedParentGroup,
       variation_sku: row.candidateSku,
       options_json: JSON.stringify({ [row.optionName]: row.optionValue }),
-      pricing_mode: "override",
+      pricing_mode: "manual",
       regular_price_usd: row.suppliedPriceUsd,
       sale_price_usd: "",
       stock: row.suppliedQuantity,
@@ -407,6 +470,40 @@ async function writeArtifacts(workbook, rows, runId) {
     path.join(GENERATED, "variations.preview.csv"),
     csv(variationColumns, variations)
   );
+  const previewAccounting = ready.map((row) => ({
+    source_row: row.sourceRow,
+    catalog_status: row.catalogStatus,
+    disposition: row.proposedParentGroup
+      ? "Configurable parent/variation"
+      : row.proposedType === "Ready Set"
+        ? "Ready Set"
+        : "Simple product",
+    product_key: row.proposedParentGroup || row.candidateSku,
+    product_sku: row.proposedParentGroup ? "" : row.candidateSku,
+    variation_sku: row.proposedParentGroup ? row.candidateSku : "",
+  }));
+  if (
+    previewAccounting.length !== ready.length ||
+    new Set(previewAccounting.map((row) => row.source_row)).size !==
+      ready.length
+  )
+    throw new Error(
+      "IMPORT_READY preview accounting is incomplete or duplicated"
+    );
+  await writeFile(
+    path.join(GENERATED, "preview-accounting.csv"),
+    csv(
+      [
+        "source_row",
+        "catalog_status",
+        "disposition",
+        "product_key",
+        "product_sku",
+        "variation_sku",
+      ],
+      previewAccounting
+    )
+  );
   await writeFile(
     path.join(GENERATED, "set-components.preview.csv"),
     "set_sku,component_sku,quantity\n"
@@ -421,8 +518,14 @@ export async function prepareRealCatalog({
   const workbook = await readAuthoritativeCatalogWorkbook(WORKBOOK);
   const research = await readResearch(workbook.rows);
   const rows = normalizeCatalogRows(workbook.rows, research);
+  const existing = stage ? null : await readExistingNormalizedCatalog();
+  if (existing) reuseApprovedStaging(rows, existing);
   const stagingRoot = stage ? await stageImages(rows, runId) : null;
-  await writeArtifacts(workbook, rows, runId);
+  await writeArtifacts(
+    workbook,
+    rows,
+    stage ? runId : (existing?.stagingRunId ?? runId)
+  );
   return { workbook, rows, stagingRoot };
 }
 
@@ -433,13 +536,23 @@ if (
   const stage = process.argv.includes("--stage-images");
   prepareRealCatalog({ stage })
     .then(({ workbook, rows, stagingRoot }) => {
-      const totals = Object.groupBy(rows, (row) => row.status);
+      const catalogTotals = Object.groupBy(rows, (row) => row.catalogStatus);
+      const imageTotals = Object.groupBy(rows, (row) => row.imageStatus);
       console.log(
         JSON.stringify(
           {
             workbook: workbook.summary,
-            statuses: Object.fromEntries(
-              Object.entries(totals).map(([key, value]) => [key, value.length])
+            catalogStatuses: Object.fromEntries(
+              Object.entries(catalogTotals).map(([key, value]) => [
+                key,
+                value.length,
+              ])
+            ),
+            imageStatuses: Object.fromEntries(
+              Object.entries(imageTotals).map(([key, value]) => [
+                key,
+                value.length,
+              ])
             ),
             stagingRoot,
           },

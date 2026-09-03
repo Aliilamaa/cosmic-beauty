@@ -10,6 +10,8 @@
     "admin:bootstrap": "node scripts/bootstrapAdmin.js",
     "admin:recover": "node scripts/recoverAdmin.js",
     "catalog:import": "node scripts/importCatalog.js",
+    "catalog:finalize-real": "node scripts/finalizeRealCatalog.js",
+    "catalog:remediate-real-taxonomy": "node scripts/remediateRealCatalogTaxonomy.js",
     "lint": "eslint .",
     "migrate:up": "node scripts/migrate.js up",
     "migrate:down": "node scripts/migrate.js down"

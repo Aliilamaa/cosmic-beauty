@@ -141,8 +141,27 @@ function readEmailConfig(environment, nodeEnvironment) {
   });
 }
 
-export function loadConfig(environment = process.env) {
+export function loadDatabaseConfig(environment = process.env) {
   const nodeEnvironment = readRequiredValue(environment, "NODE_ENV");
+  if (!VALID_NODE_ENVIRONMENTS.has(nodeEnvironment))
+    throw new Error("NODE_ENV must be development, test, or production");
+  return Object.freeze({
+    nodeEnvironment,
+    database: Object.freeze({
+      host: readRequiredValue(environment, "DB_HOST"),
+      port: readPort(environment.DB_PORT, "DB_PORT"),
+      database: readRequiredValue(environment, "DB_NAME"),
+      user: readRequiredValue(environment, "DB_USER"),
+      password: readRequiredValue(environment, "DB_PASSWORD", {
+        preserveWhitespace: true,
+      }),
+    }),
+  });
+}
+
+export function loadConfig(environment = process.env) {
+  const databaseConfig = loadDatabaseConfig(environment);
+  const nodeEnvironment = databaseConfig.nodeEnvironment;
   const cookieSameSite = readRequiredValue(
     environment,
     "ADMIN_COOKIE_SAME_SITE"
@@ -192,14 +211,6 @@ export function loadConfig(environment = process.env) {
       imageStorageDirectory: contentImageStorageDirectory,
     }),
     email: readEmailConfig(environment, nodeEnvironment),
-    database: Object.freeze({
-      host: readRequiredValue(environment, "DB_HOST"),
-      port: readPort(environment.DB_PORT, "DB_PORT"),
-      database: readRequiredValue(environment, "DB_NAME"),
-      user: readRequiredValue(environment, "DB_USER"),
-      password: readRequiredValue(environment, "DB_PASSWORD", {
-        preserveWhitespace: true,
-      }),
-    }),
+    database: databaseConfig.database,
   });
 }

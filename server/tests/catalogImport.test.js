@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -9,6 +9,7 @@ import {
   planCatalogImport,
 } from "../services/catalogImportService.js";
 import { parseCatalogImportArguments } from "../scripts/importCatalog.js";
+import { verifyCatalogImportBundle } from "../utils/catalogImportBundle.js";
 
 const headers = {
   products:
@@ -31,8 +32,31 @@ async function fixture({ products, variations = "", components = "" }) {
   );
   return root;
 }
-function pool({ actor = true } = {}) {
+function pool({ actor = true, statements = [], categories } = {}) {
   const query = async (sql) => {
+    statements.push(sql);
+    if (sql.includes("current_database()"))
+      return {
+        rows: [
+          {
+            database: "cosmic_beauty",
+            role: "cosmic_beauty_app",
+            read_only: true,
+          },
+        ],
+      };
+    if (sql.includes("simple_inventory_levels) simple_inventory_levels"))
+      return {
+        rows: [
+          {
+            products: 0,
+            variations: 0,
+            simple_inventory_levels: 0,
+            variant_inventory_levels: 0,
+            images: 0,
+          },
+        ],
+      };
     if (sql.includes("FROM catalog_brands"))
       return {
         rows: [
@@ -45,7 +69,7 @@ function pool({ actor = true } = {}) {
       };
     if (sql.includes("FROM catalog_categories"))
       return {
-        rows: [
+        rows: categories ?? [
           {
             id: "00000000-0000-4000-8000-000000000002",
             name: "Skin",
@@ -150,19 +174,143 @@ test("dry run invokes no mutating service", async (t) => {
   const fail = () => {
     throw new Error("write attempted");
   };
+  const statements = [];
   const importer = createCatalogImportService({
-    pool: pool(),
+    pool: pool({ statements }),
     validateImage: async () => ({}),
     productService: { createProduct: fail },
     inventoryService: { adjustInventory: fail },
   });
-  assert.deepEqual(await importer.dryRun({ inputDirectory: root }), {
-    products: 1,
-    variations: 0,
-    images: 1,
-    customSets: 0,
-  });
+  assert.deepEqual(
+    await importer.dryRun({
+      inputDirectory: root,
+      expectedDatabase: "cosmic_beauty",
+    }),
+    {
+      products: 1,
+      variations: 0,
+      images: 1,
+      customSets: 0,
+      simpleProducts: 1,
+      configurableParents: 0,
+      readySets: 0,
+      productsWithoutImages: 0,
+      draftProducts: 1,
+      databaseSafety: {
+        database: "cosmic_beauty",
+        role: "cosmic_beauty_app",
+        readOnly: true,
+        rollbackConfirmed: true,
+        countsBefore: {
+          products: 0,
+          variations: 0,
+          simple_inventory_levels: 0,
+          variant_inventory_levels: 0,
+          images: 0,
+        },
+        countsAfter: {
+          products: 0,
+          variations: 0,
+          simple_inventory_levels: 0,
+          variant_inventory_levels: 0,
+          images: 0,
+        },
+      },
+    }
+  );
+  assert.ok(statements.includes("BEGIN TRANSACTION READ ONLY"));
+  assert.ok(statements.includes("ROLLBACK"));
 });
+
+test("planner permits a Draft product without images", async (t) => {
+  const root = await fixture({
+    products: "soap,SOAP-1,Soap,Glow,Skin,5.00,,2,1,Clean,,,,false,none\n",
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const plan = await planCatalogImport({
+    inputDirectory: root,
+    pool: pool(),
+    validateImage: async () => ({}),
+  });
+  assert.equal(plan.summary.products, 1);
+  assert.equal(plan.summary.images, 0);
+});
+
+test("planner resolves unlimited-depth active category paths", async (t) => {
+  const root = await fixture({
+    products:
+      "pencil,PENCIL-1,Pencil,Glow,Makeup / Brows / Brow Products,5.00,,2,1,Pencil,,,,false,none\n",
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const categories = [
+    {
+      id: "00000000-0000-4000-8000-000000000010",
+      name: "Makeup",
+      parent_id: null,
+      is_active: true,
+    },
+    {
+      id: "00000000-0000-4000-8000-000000000011",
+      name: "Brows",
+      parent_id: "00000000-0000-4000-8000-000000000010",
+      is_active: true,
+    },
+    {
+      id: "00000000-0000-4000-8000-000000000012",
+      name: "Brow Products",
+      parent_id: "00000000-0000-4000-8000-000000000011",
+      is_active: true,
+    },
+  ];
+  const plan = await planCatalogImport({
+    inputDirectory: root,
+    pool: pool({ categories }),
+    validateImage: async () => ({}),
+  });
+  assert.equal(plan.summary.products, 1);
+});
+
+for (const [name, categories] of [
+  [
+    "cycles",
+    [
+      { id: "a", name: "A", parent_id: "b", is_active: true },
+      { id: "b", name: "B", parent_id: "a", is_active: true },
+    ],
+  ],
+  [
+    "missing parents",
+    [{ id: "a", name: "A", parent_id: "missing", is_active: true }],
+  ],
+  [
+    "inactive ancestry",
+    [
+      { id: "a", name: "A", parent_id: null, is_active: false },
+      { id: "b", name: "B", parent_id: "a", is_active: true },
+    ],
+  ],
+  [
+    "duplicate normalized full paths",
+    [
+      { id: "a", name: "A", parent_id: null, is_active: true },
+      { id: "b", name: " a ", parent_id: null, is_active: true },
+    ],
+  ],
+])
+  test(`planner rejects category hierarchy ${name}`, async (t) => {
+    const root = await fixture({
+      products: "item,ITEM-1,Item,Glow,A,5.00,,2,1,Item,,,,false,none\n",
+    });
+    t.after(() => rm(root, { recursive: true, force: true }));
+    await assert.rejects(
+      planCatalogImport({
+        inputDirectory: root,
+        pool: pool({ categories }),
+        validateImage: async () => ({}),
+      }),
+      /category hierarchy is invalid/i
+    );
+  });
 
 test("planner resolves Custom Set components through global planned SKUs", async (t) => {
   const root = await fixture({
@@ -259,9 +407,97 @@ test("CLI arguments require an actor only for real imports", () => {
     dryRun: true,
     actorUsername: null,
     input: null,
+    expectedDatabase: null,
+    expectedRole: null,
+    expectedEnvironment: null,
+    expectedManifestSha256: null,
   });
   assert.throws(
     () => parseCatalogImportArguments([]),
     /requires --actor-username/
+  );
+  assert.throws(
+    () => parseCatalogImportArguments(["--actor-username", "owner"]),
+    /requires --expected-database/
+  );
+  assert.deepEqual(
+    parseCatalogImportArguments([
+      "--actor-username",
+      "owner",
+      "--expected-database",
+      "catalog_dev",
+      "--expected-role",
+      "catalog_app",
+      "--expected-environment",
+      "development",
+      "--expected-manifest-sha256",
+      "a".repeat(64),
+    ]),
+    {
+      dryRun: false,
+      actorUsername: "owner",
+      input: null,
+      expectedDatabase: "catalog_dev",
+      expectedRole: "catalog_app",
+      expectedEnvironment: "development",
+      expectedManifestSha256: "a".repeat(64),
+    }
+  );
+});
+
+test("bundle verifier locks generic manifest counts, CSVs, and images", async (t) => {
+  const root = await fixture({
+    products: "item,ITEM-1,Item,Glow,Skin,5.00,,2,1,Item,,,,false,none\n",
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(path.join(root, "images", "ITEM-1-1.webp"), "image");
+  const hash = (value) => createHash("sha256").update(value).digest("hex"),
+    fileHash = async (name) => hash(await readFile(path.join(root, name))),
+    manifest = {
+      counts: {
+        products: 1,
+        variations: 0,
+        setComponents: 0,
+        images: 1,
+        importReadySourceRows: 1,
+      },
+      files: {
+        "products.csv": { sha256: await fileHash("products.csv") },
+        "variations.csv": { sha256: await fileHash("variations.csv") },
+        "set-components.csv": {
+          sha256: await fileHash("set-components.csv"),
+        },
+      },
+      images: [
+        {
+          filename: "ITEM-1-1.webp",
+          sha256: await fileHash(path.join("images", "ITEM-1-1.webp")),
+        },
+      ],
+      sourceAccounting: [{ catalog_status: "IMPORT_READY" }],
+    },
+    manifestText = `${JSON.stringify(manifest, null, 2)}\n`,
+    manifestHash = hash(manifestText);
+  await writeFile(path.join(root, "candidate-manifest.json"), manifestText);
+  const verified = await verifyCatalogImportBundle({
+    inputDirectory: root,
+    expectedManifestSha256: manifestHash,
+  });
+  assert.equal(verified.files["products.csv"].rows, 1);
+  assert.equal(verified.imageCount, 1);
+  await assert.rejects(
+    verifyCatalogImportBundle({
+      inputDirectory: root,
+      expectedManifestSha256: "b".repeat(64),
+    }),
+    /manifest SHA-256 does not match/
+  );
+  await writeFile(path.join(root, "images", "EXTRA.webp"), "image");
+  await assert.rejects(
+    verifyCatalogImportBundle({
+      inputDirectory: root,
+      expectedManifestSha256: manifestHash,
+    }),
+    /image filenames do not match/
   );
 });

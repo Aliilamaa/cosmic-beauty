@@ -19,7 +19,8 @@ test("normalization preserves raw commercial values and requires evidence", () =
   assert.equal(row.canonicalBrand, "The Ordinary");
   assert.equal(row.suppliedPriceUsd, "25.00");
   assert.equal(row.suppliedQuantity, 13);
-  assert.equal(row.status, "NEEDS_REVIEW");
+  assert.equal(row.catalogStatus, "NEEDS_REVIEW");
+  assert.equal(row.imageStatus, "IMAGE_MISSING");
   const [researched] = normalizeCatalogRows(
     [base],
     new Map([
@@ -30,13 +31,34 @@ test("normalization preserves raw commercial values and requires evidence", () =
           canonicalProductName: "Niacinamide 10% + Zinc 1% Oil Control Serum",
           productPageUrl: "https://theordinary.com/product",
           imageUrl: "https://theordinary.com/image.jpg",
+          imageVariantMatch: "EXACT",
           sourceDomain: "theordinary.com",
           confidence: "HIGH",
         },
       ],
     ])
   );
-  assert.equal(researched.status, "RESEARCHED_READY");
+  assert.equal(researched.catalogStatus, "IMPORT_READY");
+  assert.equal(researched.imageStatus, "IMAGE_APPROVED");
+
+  const [reviewImage] = normalizeCatalogRows(
+    [base],
+    new Map([
+      [
+        3,
+        {
+          canonicalBrand: "The Ordinary",
+          canonicalProductName: "Niacinamide 10% + Zinc 1% Oil Control Serum",
+          productPageUrl: "https://theordinary.com/product",
+          imageUrl: "https://retailer.example/image.jpg",
+          imageVariantMatch: "CANONICAL_PARENT",
+          confidence: "HIGH",
+        },
+      ],
+    ])
+  );
+  assert.equal(reviewImage.catalogStatus, "IMPORT_READY");
+  assert.equal(reviewImage.imageStatus, "IMAGE_REVIEW");
 
   const [missingImage] = normalizeCatalogRows(
     [base],
@@ -54,19 +76,20 @@ test("normalization preserves raw commercial values and requires evidence", () =
       ],
     ])
   );
-  assert.equal(missingImage.status, "NEEDS_REVIEW");
+  assert.equal(missingImage.catalogStatus, "IMPORT_READY");
+  assert.equal(missingImage.imageStatus, "IMAGE_MISSING");
 });
 
 test("commercial blockers stay blocked while evidence-backed variant groups can advance", () => {
   const [blocked] = normalizeCatalogRows([
     { ...base, sourceRow: 120, suppliedQuantity: null },
   ]);
-  assert.equal(blocked.status, "BLOCKED");
+  assert.equal(blocked.catalogStatus, "BLOCKED");
   const [variant] = normalizeCatalogRows([
     { ...base, sourceRow: 21, originalName: "Rhode (Sprinkle)" },
   ]);
   assert.equal(variant.proposedType, "Configurable");
-  assert.equal(variant.status, "NEEDS_REVIEW");
+  assert.equal(variant.catalogStatus, "NEEDS_REVIEW");
   assert.equal(
     variantGroups().find((group) => group.key === "RHODE-POCKET-BLUSH")
       .approval,
@@ -75,7 +98,7 @@ test("commercial blockers stay blocked while evidence-backed variant groups can 
   assert.equal(
     variantGroups().find((group) => group.key === "NARS-POWERMATTE-LIPSTICK")
       .approval,
-    "PENDING"
+    "CONFIRMED_PROPOSED_CONFIGURABLE"
   );
 
   const [researchedVariant] = normalizeCatalogRows(
@@ -95,7 +118,7 @@ test("commercial blockers stay blocked while evidence-backed variant groups can 
       ],
     ])
   );
-  assert.equal(researchedVariant.status, "RESEARCHED_READY");
+  assert.equal(researchedVariant.catalogStatus, "IMPORT_READY");
   assert.equal(
     researchedVariant.variantEvidenceStatus,
     "CONFIRMED_PROPOSED_CONFIGURABLE"
@@ -116,15 +139,77 @@ test("ready sets track identity and component completeness separately", () => {
           sourceDomain: "theordinary.com",
           confidence: "HIGH",
           readySetStatus: "CONFIRMED_READY_SET",
-          componentStatus: "COMPONENTS_INCOMPLETE",
+          componentStatus: "COMPONENTS_CONFIRMED",
           proposedCategoryPath: "Skincare > Sets & Kits",
         },
       ],
     ])
   );
-  assert.equal(set.status, "RESEARCHED_READY");
+  assert.equal(set.catalogStatus, "IMPORT_READY");
   assert.equal(set.readySetStatus, "CONFIRMED_READY_SET");
-  assert.equal(set.componentStatus, "COMPONENTS_INCOMPLETE");
+  assert.equal(set.componentStatus, "COMPONENTS_CONFIRMED");
+});
+
+test("a resolved configurable sibling survives an unresolved sibling", () => {
+  const rows = normalizeCatalogRows(
+    [
+      {
+        ...base,
+        sourceRow: 252,
+        originalName: "Nars Pwer Matte Lipstick",
+      },
+      {
+        ...base,
+        sourceRow: 253,
+        originalName: "Nars Pwer Matte Lipstick (Thunder Kiss)",
+      },
+    ],
+    new Map([
+      [
+        253,
+        {
+          canonicalBrand: "NARS",
+          canonicalProductName: "Powermatte Lipstick - Thunder Kiss",
+          productPageUrl: "https://www.narscosmetics.com/thunder-kiss",
+          imageUrl: "https://www.narscosmetics.com/thunder-kiss.jpg",
+          imageVariantMatch: "EXACT",
+          confidence: "HIGH",
+          identityResolved: true,
+        },
+      ],
+    ])
+  );
+  assert.equal(rows[0].catalogStatus, "NEEDS_REVIEW");
+  assert.equal(rows[1].catalogStatus, "IMPORT_READY");
+  assert.equal(rows[1].imageStatus, "IMAGE_APPROVED");
+  assert.equal(rows[1].optionValue, "Thunder Kiss");
+});
+
+test("research-resolved canonical brands determine candidate SKU prefixes", () => {
+  const [row] = normalizeCatalogRows(
+    [
+      {
+        ...base,
+        sourceRow: 149,
+        originalName: "Glow Face and Body Bronzing Brush",
+      },
+    ],
+    new Map([
+      [
+        149,
+        {
+          canonicalBrand: "Isle of Paradise",
+          canonicalProductName: "Face + Body Bronzing Brush",
+          productPageUrl: "https://theisleofparadise.com/brush",
+          confidence: "HIGH",
+          identityResolved: true,
+          proposedCategoryPath: "Makeup > Tools & Accessories",
+        },
+      ],
+    ])
+  );
+  assert.equal(row.candidateSku, "IOP-FACE-BODY-BRONZING-BRUSH");
+  assert.equal(row.catalogStatus, "IMPORT_READY");
 });
 
 test("candidate variant SKUs use the parent identity and remain unique", () => {

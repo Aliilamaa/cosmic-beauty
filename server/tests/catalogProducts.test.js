@@ -651,14 +651,7 @@ test("activation returns one safe field-oriented error containing every missing 
       assert.equal(error.code, "PRODUCT_ACTIVATION_INCOMPLETE");
       assert.deepEqual(
         error.details.fields.map(({ field }) => field),
-        [
-          "basePriceCents",
-          "brandId",
-          "categoryId",
-          "description",
-          "images",
-          "variants",
-        ]
+        ["brandId", "categoryId", "description", "images", "variants"]
       );
       return true;
     }
@@ -773,6 +766,316 @@ test("product activation checks query a transaction client sequentially", async 
     }).transitionProduct(PRODUCT_ID, "activate", 1, PRODUCT_ID),
     (error) => error.code === "PRODUCT_ACTIVATION_INCOMPLETE"
   );
+});
+
+const CUSTOM_SET_BRAND_ID = "00000000-0000-4000-8000-000000000010";
+const CUSTOM_SET_CATEGORY_ID = "00000000-0000-4000-8000-000000000011";
+
+function customSetActivationClient(groups) {
+  const product = {
+    id: PRODUCT_ID,
+    name: "Build Your Wellness Set",
+    slug: "build-your-wellness-set",
+    brand_id: CUSTOM_SET_BRAND_ID,
+    category_id: CUSTOM_SET_CATEGORY_ID,
+    description: "Choose a complete wellness set.",
+    base_price_cents: null,
+    sellable_mode: "simple",
+    set_type: "custom",
+    simple_sku: null,
+    simple_sale_price_cents: null,
+    simple_low_stock_threshold: null,
+    status: "draft",
+    version: 1,
+  };
+  let activated = false;
+  const rows = groups.flatMap((group, groupOrder) =>
+    group.choices.map((choice, choiceOrder) => ({
+      group_id: `00000000-0000-4000-8000-${String(100 + groupOrder).padStart(12, "0")}`,
+      group_name: group.name,
+      required_quantity: group.requiredQuantity,
+      group_order: groupOrder,
+      component_sku: choice.sku,
+      choice_order: choiceOrder,
+      component_product_id: `00000000-0000-4000-8000-${String(200 + groupOrder * 10 + choiceOrder).padStart(12, "0")}`,
+      variant_id: null,
+      product_id: `00000000-0000-4000-8000-${String(200 + groupOrder * 10 + choiceOrder).padStart(12, "0")}`,
+      product_name: choice.productName,
+      product_status: "active",
+      component_set_type: "none",
+      component_sellable_mode: "simple",
+      variant_is_active: null,
+      regular_price_cents: 1900,
+      sale_price_cents: null,
+      available_quantity: choice.availableQuantity,
+      option_values: [],
+      primary_image_id: null,
+    }))
+  );
+  const client = guardedTransactionClient((sql) => {
+    if (["BEGIN", "ROLLBACK", "COMMIT"].includes(sql)) return { rows: [] };
+    if (sql.includes("SELECT * FROM catalog_products"))
+      return { rows: [product], rowCount: 1 };
+    if (sql.includes("FROM catalog_brands"))
+      return { rows: [{ is_active: true }], rowCount: 1 };
+    if (sql.includes("FROM catalog_categories category"))
+      return {
+        rows: [{ is_active: true, parent_is_active: true }],
+        rowCount: 1,
+      };
+    if (sql.includes("count(*)::integer count FROM product_images"))
+      return { rows: [{ count: 1 }], rowCount: 1 };
+    if (sql.includes("count(*)::integer count FROM product_option_types"))
+      return { rows: [{ count: 0 }], rowCount: 1 };
+    if (sql.includes("FROM product_variants variant"))
+      return { rows: [], rowCount: 0 };
+    if (sql.includes("FROM custom_set_component_groups group_row"))
+      return { rows, rowCount: rows.length };
+    if (
+      sql.includes("UPDATE catalog_products") &&
+      sql.includes("SET status=")
+    ) {
+      activated = true;
+      return {
+        rows: [{ ...product, status: "active", version: 2 }],
+        rowCount: 1,
+      };
+    }
+    if (sql === "SET CONSTRAINTS ALL IMMEDIATE") return { rows: [] };
+    if (sql.includes("INSERT INTO audit_events")) return { rows: [] };
+    throw new Error(`Unexpected Custom Set activation SQL: ${sql}`);
+  });
+  return { client, wasActivated: () => activated };
+}
+
+test("Custom Set activation requires one individually sufficient SKU per group", async (t) => {
+  const plentifulGroup = {
+    name: "Apple Cider Vinegar Gummies",
+    requiredQuantity: 1,
+    choices: [
+      {
+        sku: "ACV-GUMMIES",
+        productName: "Apple Cider Vinegar Gummies",
+        availableQuantity: 20,
+      },
+    ],
+  };
+  const cases = [
+    {
+      name: "required 5, available 3 is rejected",
+      requiredQuantity: 5,
+      choices: [
+        {
+          sku: "MAGNESIUM",
+          productName: "Magnesium Glycinate Gummies",
+          availableQuantity: 3,
+        },
+      ],
+      allowed: false,
+      message:
+        "Magnesium Glycinate Gummies requires 5 units per set, but only 3 are currently available.",
+    },
+    {
+      name: "required 5, available 5 is allowed",
+      requiredQuantity: 5,
+      choices: [
+        {
+          sku: "MAGNESIUM",
+          productName: "Magnesium Glycinate Gummies",
+          availableQuantity: 5,
+        },
+      ],
+      allowed: true,
+    },
+    {
+      name: "required 5, available 12 is allowed",
+      requiredQuantity: 5,
+      choices: [
+        {
+          sku: "MAGNESIUM",
+          productName: "Magnesium Glycinate Gummies",
+          availableQuantity: 12,
+        },
+      ],
+      allowed: true,
+    },
+    {
+      name: "alternative stocks 1 and 5 allow a requirement of 2",
+      requiredQuantity: 2,
+      choices: [
+        {
+          sku: "MAGNESIUM-SMALL",
+          productName: "Magnesium Small",
+          availableQuantity: 1,
+        },
+        {
+          sku: "MAGNESIUM-LARGE",
+          productName: "Magnesium Large",
+          availableQuantity: 5,
+        },
+      ],
+      allowed: true,
+    },
+    {
+      name: "alternative stocks 1 and 0 do not combine for a requirement of 2",
+      requiredQuantity: 2,
+      choices: [
+        {
+          sku: "MAGNESIUM-SMALL",
+          productName: "Magnesium Small",
+          availableQuantity: 1,
+        },
+        {
+          sku: "MAGNESIUM-LARGE",
+          productName: "Magnesium Large",
+          availableQuantity: 0,
+        },
+      ],
+      allowed: false,
+    },
+  ];
+
+  for (const scenario of cases)
+    await t.test(scenario.name, async () => {
+      const fixture = customSetActivationClient([
+        plentifulGroup,
+        {
+          name: "Magnesium Glycinate Gummies",
+          requiredQuantity: scenario.requiredQuantity,
+          choices: scenario.choices,
+        },
+      ]);
+      const activation = createCatalogProductService({
+        pool: { connect: async () => fixture.client },
+      }).transitionProduct(PRODUCT_ID, "activate", 1, PRODUCT_ID);
+      if (scenario.allowed) {
+        const result = await activation;
+        assert.equal(result.status, "active");
+        assert.equal(fixture.wasActivated(), true);
+      } else {
+        await assert.rejects(activation, (error) => {
+          assert.equal(error.code, "PRODUCT_ACTIVATION_INCOMPLETE");
+          assert.equal(error.status, 409);
+          assert.ok(
+            error.details.fields.some(
+              ({ field, message }) =>
+                field === "setComponents" &&
+                (!scenario.message || message === scenario.message)
+            )
+          );
+          return true;
+        });
+        assert.equal(fixture.wasActivated(), false);
+      }
+    });
+});
+
+test("an understocked Custom Set configuration can still be saved as Draft", async () => {
+  const groupRows = [
+    {
+      group_id: "00000000-0000-4000-8000-000000000101",
+      group_name: "Apple Cider Vinegar Gummies",
+      required_quantity: 1,
+      group_order: 0,
+      component_sku: "ACV-GUMMIES",
+      choice_order: 0,
+      component_product_id: "00000000-0000-4000-8000-000000000201",
+      product_id: "00000000-0000-4000-8000-000000000201",
+      product_name: "Apple Cider Vinegar Gummies",
+      product_status: "active",
+      component_set_type: "none",
+      component_sellable_mode: "simple",
+      regular_price_cents: 1700,
+      available_quantity: 3,
+      option_values: [],
+    },
+    {
+      group_id: "00000000-0000-4000-8000-000000000102",
+      group_name: "Magnesium Glycinate Gummies",
+      required_quantity: 5,
+      group_order: 1,
+      component_sku: "MAGNESIUM",
+      choice_order: 0,
+      component_product_id: "00000000-0000-4000-8000-000000000202",
+      product_id: "00000000-0000-4000-8000-000000000202",
+      product_name: "Magnesium Glycinate Gummies",
+      product_status: "active",
+      component_set_type: "none",
+      component_sellable_mode: "simple",
+      regular_price_cents: 1900,
+      available_quantity: 3,
+      option_values: [],
+    },
+  ];
+  const client = guardedTransactionClient((sql) => {
+    if (["BEGIN", "COMMIT"].includes(sql)) return { rows: [] };
+    if (sql.includes("SELECT * FROM catalog_products"))
+      return {
+        rows: [
+          {
+            id: PRODUCT_ID,
+            version: 1,
+            status: "draft",
+            sellable_mode: "simple",
+          },
+        ],
+        rowCount: 1,
+      };
+    if (sql.includes("FROM product_option_types") && sql.includes("invalid"))
+      return { rows: [{ invalid: false }], rowCount: 1 };
+    if (sql.includes("FROM simple_inventory_levels"))
+      return { rows: [], rowCount: 0 };
+    if (sql.includes("FROM catalog_skus registry") && sql.includes("eligible"))
+      return {
+        rows: groupRows.map((row) => ({
+          component_sku: row.component_sku,
+          product_id: row.product_id,
+          variant_id: null,
+          product_name: row.product_name,
+          component_set_type: "none",
+          eligible: true,
+        })),
+        rowCount: groupRows.length,
+      };
+    if (sql.includes("FROM custom_set_component_groups group_row"))
+      return { rows: groupRows, rowCount: groupRows.length };
+    if (
+      sql.startsWith("DELETE FROM custom_set_") ||
+      sql.includes("INSERT INTO custom_set_")
+    )
+      return { rows: [], rowCount: 1 };
+    if (sql.includes("UPDATE catalog_products SET set_type="))
+      return { rows: [{ version: 2, set_type: "custom" }], rowCount: 1 };
+    if (sql === "SET CONSTRAINTS ALL IMMEDIATE") return { rows: [] };
+    if (sql.includes("INSERT INTO audit_events")) return { rows: [] };
+    throw new Error(`Unexpected Draft Custom Set SQL: ${sql}`);
+  });
+  const result = await createCatalogProductService({
+    pool: { connect: async () => client },
+  }).replaceSetConfiguration(
+    PRODUCT_ID,
+    {
+      version: 1,
+      setType: "custom",
+      pricing: { mode: "automatic" },
+      groups: [
+        {
+          id: groupRows[0].group_id,
+          name: groupRows[0].group_name,
+          requiredQuantity: 1,
+          choices: [{ sku: groupRows[0].component_sku }],
+        },
+        {
+          id: groupRows[1].group_id,
+          name: groupRows[1].group_name,
+          requiredQuantity: 5,
+          choices: [{ sku: groupRows[1].component_sku }],
+        },
+      ],
+    },
+    PRODUCT_ID
+  );
+  assert.deepEqual(result, { version: 2, setType: "custom" });
 });
 
 test("configuration fixture reads query a transaction client sequentially", async () => {

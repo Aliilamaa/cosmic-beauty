@@ -1,0 +1,52 @@
+import assert from "node:assert/strict";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  CatalogWorkbookError,
+  readAuthoritativeCatalogWorkbook,
+} from "../utils/catalogWorkbook.js";
+
+const root = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../.."
+);
+
+test("authoritative priced workbook has the locked Stage A contract", async () => {
+  const result = await readAuthoritativeCatalogWorkbook(
+    path.join(root, "catalog-import", "Cosmic_Beauty_Real_Catalog_Priced.xlsx")
+  );
+  assert.deepEqual(result.sheetNames, ["Summary", "Catalog"]);
+  assert.equal(result.rows.length, 248);
+  assert.deepEqual(result.summary, {
+    retainedRows: 248,
+    commerciallyValidRows: 245,
+    missingQuantityRows: 2,
+    zeroPriceRows: 1,
+  });
+  assert.deepEqual(
+    result.rows
+      .filter((row) => row.suppliedQuantity === null)
+      .map((row) => row.sourceRow),
+    [120, 121]
+  );
+  assert.deepEqual(
+    result.rows
+      .filter((row) => row.suppliedPriceUsd === "0.00")
+      .map((row) => row.sourceRow),
+    [276]
+  );
+  assert.equal(new Set(result.rows.map((row) => row.sourceRow)).size, 248);
+  assert.match(result.sha256, /^[a-f0-9]{64}$/);
+});
+
+test("missing workbook fails with a controlled error", async () => {
+  await assert.rejects(
+    readAuthoritativeCatalogWorkbook(
+      path.join(root, "catalog-import", "missing.xlsx")
+    ),
+    (error) =>
+      error instanceof CatalogWorkbookError &&
+      error.code === "CATALOG_WORKBOOK_INVALID"
+  );
+});

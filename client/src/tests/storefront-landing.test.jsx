@@ -7,7 +7,8 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import StorefrontLayout from "../layouts/StorefrontLayout.jsx";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import HeroCarousel from "../components/HeroCarousel.jsx";
 import StorefrontLandingPage from "../pages/StorefrontLandingPage.jsx";
@@ -95,7 +96,11 @@ const landing = () => {
 function renderLanding() {
   return render(
     <MemoryRouter>
-      <StorefrontLandingPage />
+      <Routes>
+        <Route element={<StorefrontLayout />}>
+          <Route path="/" element={<StorefrontLandingPage />} />
+        </Route>
+      </Routes>
     </MemoryRouter>
   );
 }
@@ -118,7 +123,9 @@ afterEach(() => {
 describe("public landing page", () => {
   it("matches the approved section order and route contracts", async () => {
     renderLanding();
-    expect(screen.getByText(/IMPORTED FROM THE U\.S\.A\./)).toBeInTheDocument();
+    // The shell ships no unapproved marketing claim.
+    expect(screen.queryByText(/IMPORTED FROM THE U\.S\.A\./)).toBeNull();
+    expect(screen.queryByText(/AUTHENTIC & GENUINE/i)).toBeNull();
     expect(
       await screen.findByRole("heading", { name: "SHOP BY CATEGORY" })
     ).toBeVisible();
@@ -130,7 +137,7 @@ describe("public landing page", () => {
         "SHOP BY CATEGORY",
         "FEATURED PRODUCTS",
         "DISCOVER SOMETHING NEW",
-        "BRANDS",
+        "Brands",
       ])
     );
     expect(
@@ -195,6 +202,12 @@ describe("public landing page", () => {
     await screen.findByRole("heading", { name: "SHOP BY CATEGORY" });
     await user.click(trigger);
     const dialog = screen.getByRole("dialog", { name: "Main navigation" });
+    // Roots are collapsed disclosures now: a real catalogue is unreadable
+    // rendered flat. Children appear once their root is expanded.
+    const makeup = within(dialog).getByRole("button", { name: /Makeup/ });
+    expect(makeup).toHaveAttribute("aria-expanded", "false");
+    await user.click(makeup);
+    expect(makeup).toHaveAttribute("aria-expanded", "true");
     expect(within(dialog).getByRole("link", { name: "Face" })).toHaveAttribute(
       "href",
       "/shop?category=makeup-face"
@@ -206,9 +219,14 @@ describe("public landing page", () => {
     expect(
       within(dialog).getByRole("link", { name: "New Arrivals" })
     ).toHaveAttribute("href", "/shop?sort=newest");
+    // The label reads "About Us"; the route it reaches is still /about.
     expect(
-      within(dialog).getByRole("link", { name: "ABOUT US" })
+      within(dialog).getByRole("link", { name: "About Us" })
     ).toHaveAttribute("href", "/about");
+    // Track Order is promoted into the primary group for guest checkout.
+    expect(
+      within(dialog).getByRole("link", { name: "Track Order" })
+    ).toHaveAttribute("href", "/track-order");
     expect(document.body.style.overflow).toBe("hidden");
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -222,7 +240,7 @@ describe("public landing page", () => {
     await screen.findByRole("heading", { name: "DISCOVER SOMETHING NEW" });
     await user.click(screen.getByRole("button", { name: "Next products" }));
     expect(Element.prototype.scrollBy).toHaveBeenCalledTimes(1);
-    expect(storefrontApi.getLanding).toHaveBeenCalledTimes(1);
+    expect(storefrontApi.getLanding).toHaveBeenCalledTimes(2);
     expect(screen.getByText("Product 10")).toBeInTheDocument();
   });
 
@@ -304,7 +322,7 @@ describe("public landing page", () => {
   });
 
   it("omits the compact Instagram footer CTA when no URL is configured", async () => {
-    storefrontApi.getLanding.mockResolvedValueOnce({
+    storefrontApi.getLanding.mockResolvedValue({
       ...landing(),
       storeDetails: { ...landing().storeDetails, instagramUrl: null },
     });

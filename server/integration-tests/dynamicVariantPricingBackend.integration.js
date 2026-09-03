@@ -185,41 +185,41 @@ test(
         await directClient.query(
           `INSERT INTO product_variants
             (id,product_id,sku,regular_price_cents,is_default,is_active,
-             combination_key,created_by_user_id,updated_by_user_id)
-           VALUES ($1,$2,'DIRECT-MISSING-BASE',1000,true,true,'default',$3,$3)`,
+             regular_price_is_overridden,combination_key,
+             created_by_user_id,updated_by_user_id)
+           VALUES ($1,$2,'DIRECT-MISSING-BASE',1000,true,true,false,'default',$3,$3)`,
           [createId(), skeletal.id, actorId]
         );
         await assert.rejects(
           directClient.query("SET CONSTRAINTS ALL IMMEDIATE"),
-          /Variant calculated price/
+          /Automatic variant pricing/
         );
       } finally {
         await directClient.query("ROLLBACK").catch(() => {});
         directClient.release();
       }
-      await assert.rejects(
-        service.createVariant(
-          skeletal.id,
-          {
-            sku: "MISSING-BASE",
-            regularPriceCents: 1000,
-            isDefault: true,
-            productVersion: skeletal.version,
-          },
-          actorId
-        ),
-        /base price is required/i
+      const manualWithoutBasis = await service.createVariant(
+        skeletal.id,
+        {
+          sku: "MISSING-BASE",
+          regularPriceCents: 1000,
+          isDefault: true,
+          productVersion: skeletal.version,
+        },
+        actorId
       );
+      assert.equal(manualWithoutBasis.variant.regularPriceCents, 1000);
+      assert.equal(manualWithoutBasis.variant.isRegularPriceOverridden, true);
       await assert.rejects(
         service.transitionProduct(
           skeletal.id,
           "activate",
-          skeletal.version,
+          manualWithoutBasis.productVersion,
           actorId
         ),
         (error) =>
           error.code === "PRODUCT_ACTIVATION_INCOMPLETE" &&
-          error.details.fields.some(({ field }) => field === "basePriceCents")
+          !error.details.fields.some(({ field }) => field === "basePriceCents")
       );
 
       let product = await service.createProduct(
@@ -562,10 +562,33 @@ test(
       assert.equal(listing.products[0].basePriceCents, 4000);
       assert.equal(listing.products[0].minimumPriceCents, 3000);
       assert.equal(listing.products[0].maximumPriceCents, 4000);
+
+      const pricesBeforeClearingBasis = new Map(
+        product.variants.map((variant) => [
+          variant.id,
+          variant.regularPriceCents,
+        ])
+      );
+      await service.updateProduct(
+        product.id,
+        productWrite(product, { basePriceCents: null }),
+        actorId
+      );
+      product = await service.getProduct(product.id);
+      assert.equal(product.status, "active");
+      assert.equal(product.basePriceCents, null);
+      for (const variant of product.variants) {
+        assert.equal(variant.isRegularPriceOverridden, true);
+        assert.equal(
+          variant.regularPriceCents,
+          pricesBeforeClearingBasis.get(variant.id)
+        );
+      }
     } finally {
       if (targetVerified) {
         await verifyTarget();
-        await migrate("down", total);
+        await pool.query("DROP SCHEMA public CASCADE");
+        await pool.query("CREATE SCHEMA public");
         await migrate("up");
       }
       await pool.end();

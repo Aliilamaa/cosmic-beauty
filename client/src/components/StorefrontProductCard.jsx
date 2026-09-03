@@ -8,7 +8,7 @@ function priceRange(minimum, maximum) {
   const minimumLabel = `USD ${centsToDollars(minimum)}`;
   return minimum === maximum || !Number.isSafeInteger(maximum)
     ? minimumLabel
-    : `${minimumLabel} – USD ${centsToDollars(maximum)}`;
+    : `From ${minimumLabel}`;
 }
 
 export default function StorefrontProductCard({ product, eager = false }) {
@@ -58,12 +58,21 @@ export default function StorefrontProductCard({ product, eager = false }) {
             </del>
           ) : null}
           <span>
-            {priceRange(product.minimumPriceCents, product.maximumPriceCents)}
+            {product.setType === "custom" &&
+            product.customSetPricingMode !== "manual"
+              ? "From "
+              : ""}
+            {priceRange(
+              product.minimumPriceCents,
+              product.setType === "custom"
+                ? product.minimumPriceCents
+                : product.maximumPriceCents
+            )}
           </span>
         </div>
         {product.actionType === "choose_options" ? (
           <Link className="storefront-card-action" to={productPath}>
-            CHOOSE OPTIONS
+            {product.setType === "custom" ? "BUILD SET" : "CHOOSE OPTIONS"}
           </Link>
         ) : (
           <button

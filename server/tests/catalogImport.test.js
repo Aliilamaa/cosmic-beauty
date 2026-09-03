@@ -98,6 +98,49 @@ test("planner creates generic automatic variations and validates images without 
   );
 });
 
+test("planner accepts Manual Configurable prices without a parent pricing basis", async (t) => {
+  const root = await fixture({
+    products: "gummies,,Gummies,Glow,Skin,,,,,Gummies,,,,false,none\n",
+    variations:
+      'gummies,GUMMIES-60,"{""Size"":""60 Gummies""}",manual,25.00,,4,1\ngummies,GUMMIES-120,"{""Size"":""120 Gummies""}",manual,35.00,,3,1\n',
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(path.join(root, "images", "gummies-1.jpg"), "image");
+  const plan = await planCatalogImport({
+    inputDirectory: root,
+    pool: pool(),
+    validateImage: async () => ({}),
+  });
+  assert.equal(plan.products[0].input.basePriceCents, null);
+  assert.deepEqual(
+    plan.products[0].configuration.variants.map(
+      (variant) => variant.regularPriceCents
+    ),
+    [2500, 3500]
+  );
+});
+
+test("planner rejects Automatic Configurable prices without a parent pricing basis", async (t) => {
+  const root = await fixture({
+    products: "gummies,,Gummies,Glow,Skin,,,,,Gummies,,,,false,none\n",
+    variations:
+      'gummies,GUMMIES-60,"{""Size"":""60 Gummies""}",automatic,,,4,1\n',
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(path.join(root, "images", "gummies-1.jpg"), "image");
+  await assert.rejects(
+    () =>
+      planCatalogImport({
+        inputDirectory: root,
+        pool: pool(),
+        validateImage: async () => ({}),
+      }),
+    (error) =>
+      error instanceof Error &&
+      error.errors?.some(({ message }) => /Base price/i.test(message))
+  );
+});
+
 test("dry run invokes no mutating service", async (t) => {
   const root = await fixture({
     products: "soap,SOAP-1,Soap,Glow,Skin,5.00,,2,1,Clean,,,,false,none\n",
@@ -136,6 +179,16 @@ test("planner resolves Custom Set components through global planned SKUs", async
     validateImage: async () => ({}),
   });
   assert.equal(plan.summary.customSets, 1);
+  assert.equal(
+    plan.products.find((product) => product.sku === "SET-1").input
+      .basePriceCents,
+    null
+  );
+  assert.equal(
+    plan.products.find((product) => product.sku === "SET-1")
+      .customSetManualPriceCents,
+    1000
+  );
   assert.deepEqual(
     plan.products.find((product) => product.sku === "SET-1").setComponents,
     [

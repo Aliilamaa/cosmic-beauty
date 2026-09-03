@@ -14,11 +14,19 @@ const EMPTY_CART = {
   itemCount: 0,
   addItem: () => false,
   updateQuantity: () => {},
+  maxQuantityFor: () => null,
+  remainingFor: () => null,
   removeItem: () => {},
   removePurchasedItems: () => {},
   identity: (item) => `${item.slug}:`,
   announcement: "",
-  validation: { data: null, error: null, loading: false },
+  validation: {
+    data: null,
+    signature: "",
+    error: null,
+    loading: false,
+    status: "idle",
+  },
   retryValidation: () => {},
   reconcileValidatedCart: () => {},
 };
@@ -58,6 +66,28 @@ function canonical(item) {
     selections.map(({ optionTypeId }) => optionTypeId.toLowerCase())
   );
   if (optionTypes.size !== selections.length) return null;
+  if (
+    item.componentSelections !== undefined &&
+    !Array.isArray(item.componentSelections)
+  )
+    return null;
+  const componentSelections = item.componentSelections ?? [];
+  if (
+    componentSelections.length > 20 ||
+    componentSelections.some(
+      (value) =>
+        !value ||
+        !UUID_PATTERN.test(value.groupId) ||
+        typeof value.sku !== "string" ||
+        !value.sku.trim() ||
+        value.sku.length > 64
+    )
+  )
+    return null;
+  const groupIds = new Set(
+    componentSelections.map(({ groupId }) => groupId.toLowerCase())
+  );
+  if (groupIds.size !== componentSelections.length) return null;
   return {
     slug: item.slug,
     quantity: item.quantity,
@@ -67,11 +97,21 @@ function canonical(item) {
         optionValueId: optionValueId.toLowerCase(),
       }))
       .sort((a, b) => a.optionTypeId.localeCompare(b.optionTypeId)),
+    ...(componentSelections.length
+      ? {
+          componentSelections: componentSelections
+            .map(({ groupId, sku }) => ({
+              groupId: groupId.toLowerCase(),
+              sku: sku.trim().toUpperCase(),
+            }))
+            .sort((a, b) => a.groupId.localeCompare(b.groupId)),
+        }
+      : {}),
   };
 }
 
 function identity(item) {
-  return `${item.slug}:${item.selections.map((value) => `${value.optionTypeId}=${value.optionValueId}`).join(",")}`;
+  return `${item.slug}:${item.selections.map((value) => `${value.optionTypeId}=${value.optionValueId}`).join(",")}:${(item.componentSelections ?? []).map((value) => `${value.groupId}=${value.sku}`).join(",")}`;
 }
 
 function restore() {
@@ -109,6 +149,15 @@ function persist(items) {
   }
 }
 
+// A validated response is addressed by line index, so it only describes the
+// exact basket it was computed for. Holding the signature alongside the data
+// lets the provider keep showing real product information while a request is
+// in flight, and drop it the moment the basket itself changes and those
+// indexes would point at the wrong lines.
+function signatureOf(items) {
+  return items.map(identity).join("|");
+}
+
 function reconcile(items, validation) {
   return items.map((item, index) => {
     const row = validation?.items?.find((value) => value.index === index);
@@ -126,10 +175,34 @@ export function CartProvider({ children }) {
   const [announcement, setAnnouncement] = useState("");
   const [retryCount, setRetryCount] = useState(0);
   const skipValidationRef = useRef(false);
+  /**
+   * The highest quantity each line may reach, learned from the last
+   * authoritative response and held by identity rather than by index.
+   *
+   * This is the fix for the overshoot. `canIncrement` is computed *relative
+   * to the quantity that was validated*, so the instant the customer clicks
+   * "+" the basket changes, revalidation starts, and the retained row -- kept
+   * on purpose for display continuity -- still says the previous quantity
+   * could be incremented. A second click therefore rendered a quantity the
+   * client already had the information to refuse, and the server's clamp only
+   * pulled it back a round-trip later.
+   *
+   * effectiveQuantity + remainingQuantity is the same number expressed
+   * absolutely: it does not move when the quantity does, so it stays true for
+   * the whole in-flight window. A ref, so the state updater below always
+   * reads the newest ceiling instead of one captured in a stale closure.
+   */
+  const limitsRef = useRef(new Map());
+  const [limits, setLimits] = useState(() => new Map());
+  // Latest-request guard, matching the Revenue and Overview pages: an older
+  // response must never overwrite state belonging to a newer basket.
+  const sequenceRef = useRef(0);
   const [validation, setValidation] = useState({
     data: null,
+    signature: "",
     error: null,
     loading: items.length > 0,
+    status: items.length ? "revalidating" : "idle",
   });
   useEffect(() => {
     if (skipValidationRef.current) {
@@ -137,26 +210,89 @@ export function CartProvider({ children }) {
       return undefined;
     }
     let active = true;
+    const request = ++sequenceRef.current;
+    const isCurrent = () => active && request === sequenceRef.current;
     if (!items.length) {
       persist([]);
       const emptyTimer = window.setTimeout(() => {
-        if (active) setValidation({ data: null, error: null, loading: false });
+        if (isCurrent())
+          setValidation({
+            data: null,
+            signature: "",
+            error: null,
+            loading: false,
+            status: "idle",
+          });
       }, 0);
       return () => {
         active = false;
         window.clearTimeout(emptyTimer);
       };
     }
+    const signature = signatureOf(items);
+    // Revalidating is not the same as invalid. The previous canonical response
+    // is kept on screen -- marked busy -- so a quantity edit never turns a real
+    // product into "Unavailable item". It is released only when the basket's
+    // own line-up changes, because the response's indexes no longer apply.
     const loadingTimer = window.setTimeout(() => {
-      if (active) setValidation({ data: null, error: null, loading: true });
+      if (isCurrent())
+        setValidation((current) => ({
+          data: current.signature === signature ? current.data : null,
+          signature,
+          error: null,
+          loading: true,
+          status: "revalidating",
+        }));
     }, 0);
     const timer = window.setTimeout(() => {
       storefrontApi.validateCart(items).then(
         (data) => {
-          if (!active) return;
+          // isCurrent() is what stops a stale response from regressing a
+          // newer basket; the ceilings below are only ever taken from a
+          // response that is still the current one.
+          if (!isCurrent()) return;
           const next = reconcile(items, data);
           persist(next);
-          setValidation({ data, error: null, loading: false });
+          // A ceiling already learned for a line still in the basket is
+          // carried forward: a later response that says nothing about that
+          // line must not silently return it to the unbounded state, which
+          // would let "+" run past a stock figure the client already knows.
+          const ceilings = new Map();
+          for (const item of items) {
+            const previous = limitsRef.current.get(identity(item));
+            if (Number.isInteger(previous))
+              ceilings.set(identity(item), previous);
+          }
+          for (const row of data.items ?? []) {
+            const item = items[row.index];
+            if (!item || row.status !== "valid") continue;
+            if (!Number.isInteger(row.effectiveQuantity)) continue;
+            if (Number.isInteger(row.remainingQuantity))
+              ceilings.set(
+                identity(item),
+                row.effectiveQuantity + row.remainingQuantity
+              );
+            // Without a remaining count the row still says whether one more
+            // unit is allowed. Trusting it for exactly that one unit keeps
+            // the line bounded: a further unit waits for the next response
+            // rather than running free to the 99-unit basket cap.
+            else
+              ceilings.set(
+                identity(item),
+                row.canIncrement === true
+                  ? row.effectiveQuantity + 1
+                  : row.effectiveQuantity
+              );
+          }
+          limitsRef.current = ceilings;
+          setLimits(ceilings);
+          setValidation({
+            data,
+            signature,
+            error: null,
+            loading: false,
+            status: "settled",
+          });
           if (data.items?.some((item) => item.quantityAdjusted))
             setAnnouncement("Quantity adjusted to the available maximum.");
           if (
@@ -167,7 +303,16 @@ export function CartProvider({ children }) {
           }
         },
         (error) => {
-          if (active) setValidation({ data: null, error, loading: false });
+          // A transient failure is not a verdict on the basket: the last valid
+          // response stays visible beside the retry affordance.
+          if (isCurrent())
+            setValidation((current) => ({
+              data: current.signature === signature ? current.data : null,
+              signature,
+              error,
+              loading: false,
+              status: "failed",
+            }));
         }
       );
     }, 120);
@@ -217,11 +362,42 @@ export function CartProvider({ children }) {
   const updateQuantity = useCallback((key, quantity) => {
     if (!Number.isInteger(quantity) || quantity < 1 || quantity > 99) return;
     setItems((current) =>
-      current.map((item) =>
-        identity(item) === key ? { ...item, quantity } : item
-      )
+      current.map((item) => {
+        if (identity(item) !== key) return item;
+        // Clamped here rather than in the view, so no caller can put a
+        // quantity on screen that the client already knows is refused --
+        // however fast the button is clicked, and whatever is in flight.
+        // The server stays authoritative: this only ever refuses earlier.
+        const known = limitsRef.current.get(key);
+        // No authoritative ceiling yet, so nothing has authorised a further
+        // unit. Reducing a line is always safe and stays allowed; raising one
+        // waits for the ceiling rather than assuming the 99-unit basket cap.
+        const ceiling = Number.isInteger(known)
+          ? Math.min(99, known)
+          : Math.min(99, item.quantity);
+        return { ...item, quantity: Math.min(quantity, Math.max(1, ceiling)) };
+      })
     );
   }, []);
+  /** The highest quantity this line may reach, or null until it is known. */
+  const maxQuantityFor = useCallback(
+    (key) => limits.get(key) ?? null,
+    [limits]
+  );
+  /**
+   * Units of this line still addable, counted from the quantity currently on
+   * screen so the figure moves with the stepper rather than with the network.
+   * The server sends `remainingQuantity` relative to the quantity it
+   * validated; adding it back to that quantity recovers the absolute ceiling,
+   * and the live quantity is then subtracted exactly once.
+   */
+  const remainingFor = useCallback(
+    (key, quantity) => {
+      const ceiling = limits.get(key);
+      return Number.isInteger(ceiling) ? Math.max(0, ceiling - quantity) : null;
+    },
+    [limits]
+  );
   const removeItem = useCallback(
     (key) =>
       setItems((current) => current.filter((item) => identity(item) !== key)),
@@ -245,7 +421,16 @@ export function CartProvider({ children }) {
     });
   }, []);
   const reconcileValidatedCart = useCallback((data) => {
-    setValidation({ data, error: null, loading: false });
+    // Checkout revalidated the same basket, so its response supersedes any
+    // request this provider still has in flight.
+    sequenceRef.current += 1;
+    setValidation((current) => ({
+      ...current,
+      data,
+      error: null,
+      loading: false,
+      status: "settled",
+    }));
     if (data.items?.some((item) => item.quantityAdjusted))
       setAnnouncement("Quantity adjusted to the available maximum.");
     setItems((current) => {
@@ -268,6 +453,8 @@ export function CartProvider({ children }) {
       itemCount: items.reduce((sum, item) => sum + item.quantity, 0),
       addItem,
       updateQuantity,
+      maxQuantityFor,
+      remainingFor,
       removeItem,
       removePurchasedItems,
       identity,
@@ -280,6 +467,8 @@ export function CartProvider({ children }) {
       items,
       addItem,
       updateQuantity,
+      maxQuantityFor,
+      remainingFor,
       removeItem,
       removePurchasedItems,
       announcement,

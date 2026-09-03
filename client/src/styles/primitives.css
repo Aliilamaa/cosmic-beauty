@@ -1,0 +1,260 @@
+/* Shared primitives: the controls, surfaces and state conventions that both
+   the storefront and Admin use.
+
+   Every rule is styled on a class name the markup already carries, so no
+   component changes to adopt the system and no test that asserts on a class
+   name breaks. React abstractions are deliberately absent -- a <Button>
+   would touch 192 call sites and collide with every later phase. */
+
+/* ------------------------------------------------------------- controls */
+
+button.secondary,
+.button-link.secondary,
+/* ProductImageManager writes .button-secondary alone. Until now that
+   matched nothing, so three buttons meant to be secondary rendered as full
+   primary actions. */
+.button-secondary {
+  color: var(--text);
+  background: var(--action-quiet-surface);
+}
+button.secondary:hover:not(:disabled),
+.button-secondary:hover:not(:disabled) {
+  background: var(--plum-100);
+}
+
+.button-link {
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--radius-md);
+  padding: var(--space-3) var(--space-4);
+  color: var(--action-text);
+  background: var(--action);
+  font-weight: var(--weight-semibold);
+  text-decoration: none;
+}
+
+button.danger {
+  background: var(--danger-600);
+}
+button.danger:hover:not(:disabled) {
+  background: var(--danger-700);
+}
+
+.action-list,
+.button-row,
+/* Two more names the markup already uses for the same idea. */
+.form-actions,
+.inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.action-list button {
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-xs);
+}
+
+/* --------------------------------------------------------------- fields */
+
+.form-field {
+  display: grid;
+  gap: var(--space-1);
+  margin-bottom: var(--space-4);
+  font-weight: var(--weight-semibold);
+}
+
+.search-field {
+  display: grid;
+  max-width: 420px;
+  gap: var(--space-1);
+  margin: var(--space-4) 0;
+  font-weight: var(--weight-semibold);
+}
+
+/* Helper text beneath a control. .field-hint was previously unstyled, so
+   guidance rendered at full body weight and colour. */
+.field-hint {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-regular);
+  line-height: var(--leading-snug);
+}
+
+/* --------------------------------------------------------------- states
+   One error convention. .storefront-form-error was previously unstyled,
+   which left Track Order's failure message rendering as plain body text --
+   the one place a customer meets an error. */
+.field-error,
+.form-error,
+.storefront-form-error {
+  color: var(--danger-700);
+}
+.form-error,
+.storefront-form-error,
+.success-message,
+.warning-message {
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--danger-surface);
+}
+.success-message {
+  color: var(--success-600);
+  background: var(--success-surface);
+}
+
+.warning-message {
+  color: var(--warning-700);
+  background: var(--warning-surface);
+  border: 1px solid var(--warning-border);
+}
+.success-message:empty {
+  display: none;
+}
+
+.status-region {
+  margin-bottom: var(--space-4);
+}
+.status-region:empty {
+  margin-bottom: 0;
+}
+
+/* ------------------------------------------------------------- surfaces */
+
+.panel,
+/* ProductImageManager's own name for the same surface. */
+.admin-panel {
+  min-width: 0;
+  padding: var(--space-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+.panel h2 {
+  margin-top: 0;
+}
+.empty-panel {
+  min-height: 220px;
+  display: grid;
+  align-content: center;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+/* A heading with its actions on the same row. .section-heading-row was
+   unstyled, so those headings lost their layout entirely. */
+.section-heading-row {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+/* ------------------------------------------------------- badges + chips */
+
+.status-badge,
+/* Both previously unstyled: the Users role and the image count rendered as
+   bare text where every other state in the product wears a badge. */
+.role-badge,
+.status-chip {
+  display: inline-block;
+  border-radius: var(--radius-pill);
+  padding: var(--space-1) var(--space-2);
+  color: var(--text);
+  background: var(--surface-sunk);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-bold);
+  text-transform: capitalize;
+}
+.status-active {
+  color: var(--success-600);
+  background: var(--success-surface);
+}
+.status-archived {
+  color: var(--danger-700);
+  background: var(--danger-surface);
+}
+
+.block-muted {
+  display: block;
+  color: var(--text-muted);
+  margin-top: var(--space-1);
+}
+
+/* ------------------------------------------------------------- dialogue
+   z-index stays literal here. The semantic layer scale exists in
+   tokens.css, but remapping this one would silently fix the Admin
+   modal-under-topbar defect, which belongs to UI-8 where the interaction
+   can actually be verified. */
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  padding: var(--space-4);
+  background: var(--scrim);
+}
+.dialog {
+  width: min(560px, 100%);
+  max-height: calc(100vh - 2rem);
+  overflow: auto;
+  padding: var(--space-5);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--elevation-3);
+}
+.dialog textarea {
+  min-height: 110px;
+  margin-bottom: var(--space-4);
+}
+
+.pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+  margin-top: var(--space-4);
+}
+
+/* ------------------------------------------------------ loading + empty
+   Conventions rather than components, so a page can adopt them without
+   waiting for an abstraction. */
+.spinner {
+  width: 2.5rem;
+  height: 2.5rem;
+  display: inline-block;
+  border: 3px solid var(--border);
+  border-top-color: var(--action);
+  border-radius: var(--radius-pill);
+  animation: cb-spin 700ms linear infinite;
+}
+@keyframes cb-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.skeleton {
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+  animation: cb-skeleton 1.4s ease-in-out infinite;
+}
+@keyframes cb-skeleton {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+.empty-state {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-2);
+  padding: var(--space-6) var(--space-4);
+  color: var(--text-muted);
+  text-align: center;
+}

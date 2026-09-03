@@ -1,10 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import StorefrontFooter from "../components/StorefrontFooter.jsx";
-import StorefrontHeader from "../components/StorefrontHeader.jsx";
+import PageTitle from "../components/PageTitle.jsx";
 import StorefrontProductCard from "../components/StorefrontProductCard.jsx";
 import * as storefrontApi from "../services/storefrontApi.js";
-import "../styles/storefront.css";
 
 const EMPTY_DATA = {
   products: [],
@@ -47,11 +45,36 @@ function paramsObject(searchParams) {
 
 function DebouncedSearch({ initialValue, onSearch }) {
   const [value, setValue] = useState(initialValue);
+  // What this field last handed to Shop. The query it sets comes straight back
+  // through `initialValue`, and without this the field could not tell its own
+  // echo from a reset arriving from outside: it overwrote the live text with
+  // its own trimmed value, deleting the space the customer had just pressed
+  // and dropping anything typed inside the debounce window.
+  const [sent, setSent] = useState(initialValue);
+  // The field used to be remounted whenever the query changed, which reset it
+  // from the outside at the cost of throwing the caret out mid-word. Syncing
+  // during render keeps the same reset without ever tearing the field down.
+  const [lastInitialValue, setLastInitialValue] = useState(initialValue);
+  if (lastInitialValue !== initialValue) {
+    setLastInitialValue(initialValue);
+    // Only a change this field did not cause resets it. Clearing the Search
+    // chip still empties the input; an echo of its own query never touches it.
+    if (initialValue !== sent) {
+      setValue(initialValue);
+      setSent(initialValue);
+    }
+  }
   useEffect(() => {
-    if (value.trim() === initialValue) return undefined;
-    const timeout = window.setTimeout(() => onSearch(value.trim()), 350);
+    // Trimming belongs to the request, not to the visible field: a trailing
+    // space mid-phrase is meaningful to the person typing it.
+    const query = value.trim();
+    if (query === sent) return undefined;
+    const timeout = window.setTimeout(() => {
+      setSent(query);
+      onSearch(query);
+    }, 350);
     return () => window.clearTimeout(timeout);
-  }, [initialValue, onSearch, value]);
+  }, [onSearch, sent, value]);
   return (
     <label className="storefront-shop-search">
       <span>Search products</span>
@@ -377,16 +400,26 @@ export default function StorefrontShopPage() {
     };
   }, [canonicalKey, canonicalParams, queryKey, retryCount, setSearchParams]);
 
-  function updateFilters(changes, { replace = false } = {}) {
-    const next = new URLSearchParams(canonicalParams);
-    for (const [name, value] of Object.entries(changes)) {
-      if (value === "" || value === null || value === "recommended")
-        next.delete(name);
-      else next.set(name, value);
-    }
-    next.delete("page");
-    setSearchParams(next, { replace });
-  }
+  // Memoised so an unrelated re-render -- a fetch settling, say -- cannot
+  // restart the search debounce and make its timing depend on network luck.
+  const updateFilters = useCallback(
+    (changes, { replace = false } = {}) => {
+      const next = new URLSearchParams(canonicalParams);
+      for (const [name, value] of Object.entries(changes)) {
+        if (value === "" || value === null || value === "recommended")
+          next.delete(name);
+        else next.set(name, value);
+      }
+      next.delete("page");
+      setSearchParams(next, { replace });
+    },
+    [canonicalParams, setSearchParams]
+  );
+
+  const handleSearch = useCallback(
+    (q) => updateFilters({ q }, { replace: true }),
+    [updateFilters]
+  );
 
   function closeFilters() {
     setFiltersOpen(false);
@@ -414,22 +447,27 @@ export default function StorefrontShopPage() {
   ].filter(Boolean);
 
   return (
-    <div className="storefront-page">
-      <StorefrontHeader
-        categories={data.filters.categories}
-        brands={data.filters.brands}
-        instagramUrl={data.storeDetails?.instagramUrl}
-      />
-      <main className="storefront-shop">
+    <>
+      <PageTitle section="Shop" />
+      <main id="main" className="storefront-shop">
         <header className="storefront-shop-title">
           <p className="storefront-kicker">THE COLLECTION</p>
-          <h1>SHOP</h1>
+          {/* The page shows only the brand, set in script. The heading still
+              has to say which page this is, so "Shop" is carried in the
+              accessible name through the shared sr-only utility -- a reader
+              navigating by heading hears "Shop — Cosmic Beauty", which is
+              what the document title says too. */}
+          <h1>
+            <span className="storefront-sr-only">Shop — </span>
+            <span className="storefront-shop-script">Cosmic Beauty</span>
+          </h1>
         </header>
         <div className="storefront-shop-toolbar">
+          {/* Not keyed on the query it sets: remounting on every debounce
+              settle threw the caret out of the field mid-word. */}
           <DebouncedSearch
-            key={canonicalParams.get("q") || ""}
             initialValue={canonicalParams.get("q") || ""}
-            onSearch={(q) => updateFilters({ q }, { replace: true })}
+            onSearch={handleSearch}
           />
           <CategorySelect
             categories={data.filters.categories}
@@ -552,10 +590,6 @@ export default function StorefrontShopPage() {
           ) : null}
         </section>
       </main>
-      <StorefrontFooter
-        storeDetails={data.storeDetails}
-        publishedPolicySlugs={data.publishedPolicySlugs}
-      />
       {filtersOpen ? (
         <MobileFilterDialog
           data={data}
@@ -563,6 +597,6 @@ export default function StorefrontShopPage() {
           onClose={closeFilters}
         />
       ) : null}
-    </div>
+    </>
   );
 }

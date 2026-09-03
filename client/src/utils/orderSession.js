@@ -17,6 +17,21 @@ function canonicalIntent(intent) {
         .sort((left, right) =>
           left.optionTypeId.localeCompare(right.optionTypeId)
         ),
+      // A Custom Set is only defined by the components chosen for it. Dropping
+      // them here left the placement describing a Set with no choices, which
+      // the server can only refuse -- and made the idempotency digest blind to
+      // a change of component. Canonicalised exactly as the server does, so
+      // the same basket always digests to the same key.
+      ...((item.componentSelections ?? []).length
+        ? {
+            componentSelections: [...item.componentSelections]
+              .map(({ groupId, sku }) => ({
+                groupId: groupId.toLowerCase(),
+                sku: sku.trim().toUpperCase(),
+              }))
+              .sort((left, right) => left.groupId.localeCompare(right.groupId)),
+          }
+        : {}),
     })),
     customer: {
       fullName: intent.customer.fullName,

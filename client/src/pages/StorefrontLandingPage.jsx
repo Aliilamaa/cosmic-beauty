@@ -1,20 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import BrandLogoGrid from "../components/BrandLogoGrid.jsx";
 import DiscoveryCarousel from "../components/DiscoveryCarousel.jsx";
 import HeroCarousel from "../components/HeroCarousel.jsx";
-import StorefrontFooter from "../components/StorefrontFooter.jsx";
-import StorefrontHeader from "../components/StorefrontHeader.jsx";
+import PageTitle from "../components/PageTitle.jsx";
 import StorefrontProductCard from "../components/StorefrontProductCard.jsx";
 import * as storefrontApi from "../services/storefrontApi.js";
-import "../styles/storefront.css";
-
-const CATEGORY_NAMES = [
-  "Makeup",
-  "Skincare",
-  "Haircare",
-  "Supplements",
-  "Body Care",
-];
 
 const EMPTY_LANDING = Object.freeze({
   categories: [],
@@ -63,23 +54,16 @@ export default function StorefrontLandingPage() {
     };
   }, []);
 
-  const categories = CATEGORY_NAMES.map((name) =>
-    landing.categories.find(
-      (category) =>
-        !category.parentSlug &&
-        category.name.toLowerCase() === name.toLowerCase()
-    )
-  ).filter(Boolean);
-  const instagramUrl = landing.storeDetails?.instagramUrl;
+  // Shop by Category follows the configured taxonomy: active top-level
+  // categories in the order the Admin set them, with no names baked in here.
+  const categories = landing.categories
+    .filter((category) => !category.parentSlug)
+    .sort((left, right) => left.displayOrder - right.displayOrder);
 
   return (
-    <div className="storefront-page">
-      <StorefrontHeader
-        categories={landing.categories}
-        brands={landing.brands}
-        instagramUrl={instagramUrl}
-      />
-      <main>
+    <>
+      <PageTitle />
+      <main id="main">
         <HeroCarousel slides={landing.heroSlides} homepage={landing.homepage} />
 
         {loading ? (
@@ -183,8 +167,12 @@ export default function StorefrontLandingPage() {
               aria-labelledby="brands-heading"
             >
               <div className="storefront-section-heading">
-                <h2 id="brands-heading">BRANDS</h2>
+                <h2 id="brands-heading">Brands</h2>
               </div>
+              {/* Logos where the prepared pack has a matching asset; the
+                  existing name links carry every brand that does not, so no
+                  brand disappears because artwork is missing. */}
+              <BrandLogoGrid brands={landing.brands} />
               {landing.brands.length ? (
                 <div className="storefront-brand-grid">
                   {landing.brands.map((brand) => (
@@ -202,10 +190,6 @@ export default function StorefrontLandingPage() {
           </>
         ) : null}
       </main>
-      <StorefrontFooter
-        storeDetails={landing.storeDetails}
-        publishedPolicySlugs={landing.publishedPolicySlugs}
-      />
-    </div>
+    </>
   );
 }

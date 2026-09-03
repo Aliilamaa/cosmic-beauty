@@ -1,9 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import StorefrontFooter from "../components/StorefrontFooter.jsx";
-import StorefrontHeader from "../components/StorefrontHeader.jsx";
+import PageTitle from "../components/PageTitle.jsx";
 import { useCart } from "../context/CartContext.jsx";
 import * as storefrontApi from "../services/storefrontApi.js";
+import {
+  quantityState,
+  remainingLabel,
+  shouldShowRemaining,
+} from "../utils/cartQuantity.js";
 import { centsToDollars } from "../utils/money.js";
 import {
   clearPlacement,
@@ -25,6 +29,25 @@ const money = (value) =>
 // in the schema and is still rejected by the server; only the customer-facing
 // choice is withdrawn.
 const PAYMENT_METHOD = "cash_on_delivery";
+// A validated summary is addressed by line index, so it describes exactly one
+// basket. The signature records which basket the held summary belongs to.
+const signatureOf = (items, identity) => items.map(identity).join("|");
+
+/** What a customer is told when availability moved under their Checkout. */
+function stockChangeMessage(rows) {
+  const [row] = rows;
+  if (
+    rows.length === 1 &&
+    row.status === "valid" &&
+    Number.isInteger(row.effectiveQuantity)
+  )
+    return `Only ${row.effectiveQuantity} ${
+      row.effectiveQuantity === 1 ? "item is" : "items are"
+    } currently available for ${
+      row.product?.name || "an item in your Cart"
+    }. Your quantity has been updated — review your Cart and place the Order again.`;
+  return "Availability changed while you were checking out. Your Cart has been updated — review it and place the Order again.";
+}
 
 export default function StorefrontCheckoutPage() {
   const navigate = useNavigate();
@@ -35,22 +58,28 @@ export default function StorefrontCheckoutPage() {
     identity,
     reconcileValidatedCart,
     removePurchasedItems,
+    maxQuantityFor,
+    remainingFor,
   } = useCart();
   const [customer, setCustomer] = useState(blank);
   const [deliveryArea, setDeliveryArea] = useState(null);
   const [state, setState] = useState({
     data: null,
+    signature: "",
     error: null,
     loading: false,
+    status: "idle",
   });
   const [notice, setNotice] = useState("");
   const [placementError, setPlacementError] = useState(null);
   const [placing, setPlacing] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
-  const [emptyShell, setEmptyShell] = useState(null);
   const formRef = useRef(null);
   const placementPending = useRef(false);
   const placementErrorRef = useRef(null);
+  // Latest-request guard, matching the Revenue and Overview pages: an older
+  // response must never overwrite the summary for a newer basket.
+  const sequenceRef = useRef(0);
   function failPlacement(message, retryable) {
     setPlacementError({ message, retryable });
     setNotice(message);
@@ -67,35 +96,53 @@ export default function StorefrontCheckoutPage() {
   );
   useEffect(() => {
     if (placing) return undefined;
-    if (!items.length) {
-      let active = true;
-      storefrontApi.getLanding().then(
-        (data) => active && setEmptyShell(data),
-        () => active && setEmptyShell(null)
-      );
-      return () => {
-        active = false;
-      };
-    }
+    if (!items.length) return undefined;
     let active = true;
+    const request = ++sequenceRef.current;
+    const isCurrent = () => active && request === sequenceRef.current;
+    // Typing a delivery address revalidates the same basket. Holding the last
+    // canonical summary -- marked busy -- keeps real product names and totals
+    // on screen instead of momentarily reporting every line as unavailable.
+    // The summary is released only when the basket's own line-up changes.
+    const signature = signatureOf(items, identity);
     const timer = setTimeout(() => {
-      setState({ data: null, loading: true, error: null });
+      setState((current) => ({
+        data: current.signature === signature ? current.data : null,
+        signature,
+        loading: true,
+        error: null,
+        status: "revalidating",
+      }));
       storefrontApi.validateCheckout(payload).then(
         (data) => {
-          if (!active) return;
+          if (!isCurrent()) return;
           reconcileValidatedCart(data);
-          setState({ data, error: null, loading: false });
+          setState({
+            data,
+            signature,
+            error: null,
+            loading: false,
+            status: "settled",
+          });
         },
-        (error) => active && setState({ data: null, error, loading: false })
+        (error) => {
+          if (!isCurrent()) return;
+          setState((current) => ({
+            data: current.signature === signature ? current.data : null,
+            signature,
+            error,
+            loading: false,
+            status: "failed",
+          }));
+        }
       );
     }, 250);
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [items, payload, placing, reconcileValidatedCart, retryCount]);
+  }, [identity, items, payload, placing, reconcileValidatedCart, retryCount]);
   const data = state.data;
-  const navigation = data?.navigation ?? { categories: [], brands: [] };
   const setField = (field) => (event) =>
     setCustomer((value) => ({ ...value, [field]: event.target.value }));
   async function placeOrder(event) {
@@ -109,17 +156,49 @@ export default function StorefrontCheckoutPage() {
       const fresh = await storefrontApi.validateCheckout(payload);
       reconcileValidatedCart(fresh);
       if (!fresh.readyToPlace) {
-        setState({ data: fresh, error: null, loading: false });
+        setState((current) => ({
+          ...current,
+          data: fresh,
+          error: null,
+          loading: false,
+          status: "settled",
+        }));
         setNotice("Check the highlighted Checkout details before continuing.");
         window.requestAnimationFrame(() =>
           formRef.current?.querySelector('[aria-invalid="true"]')?.focus()
         );
         return;
       }
+      /* Placement may only ever carry the quantity the customer agreed to.
+         A line the revalidation just pulled down is corrected in the basket
+         and reported here; the Order is placed on the next submit, against
+         the figure now on screen. Substituting the reduced quantity silently
+         is what let a Cart of five be placed as one without a word. */
+      const corrected = fresh.items.filter(
+        (row) =>
+          row.status !== "valid" ||
+          row.effectiveQuantity !== row.reference.quantity
+      );
+      if (corrected.length) {
+        setState((current) => ({
+          ...current,
+          data: fresh,
+          error: null,
+          loading: false,
+          status: "settled",
+        }));
+        failPlacement(stockChangeMessage(corrected), false);
+        return;
+      }
       const submittedItems = fresh.items.map((row) => ({
         slug: row.reference.slug,
         quantity: row.effectiveQuantity,
         selections: row.reference.selections ?? [],
+        // A Custom Set is defined by the components the customer chose, so
+        // they travel with the placement exactly as the basket holds them.
+        ...(row.reference.componentSelections?.length
+          ? { componentSelections: row.reference.componentSelections }
+          : {}),
       }));
       const placement = await resolvePlacement({
         items: submittedItems,
@@ -127,7 +206,13 @@ export default function StorefrontCheckoutPage() {
         deliveryArea,
         paymentMethod: PAYMENT_METHOD,
       });
-      setState({ data: fresh, error: null, loading: false });
+      setState((current) => ({
+        ...current,
+        data: fresh,
+        error: null,
+        loading: false,
+        status: "settled",
+      }));
       const result = await storefrontApi.placeOrder(
         placement.intent,
         placement.idempotencyKey
@@ -141,9 +226,11 @@ export default function StorefrontCheckoutPage() {
       const fields = error.details?.fields;
       if (fields && typeof fields === "object") {
         setState((current) => ({
+          ...current,
           data: { ...(current.data ?? {}), fieldErrors: fields },
           error: null,
           loading: false,
+          status: "invalid",
         }));
         setNotice("Check the highlighted Checkout details before continuing.");
         window.requestAnimationFrame(() =>
@@ -191,31 +278,25 @@ export default function StorefrontCheckoutPage() {
   }
   if (!items.length)
     return (
-      <div className="storefront-page">
-        <StorefrontHeader
-          categories={emptyShell?.categories ?? []}
-          brands={emptyShell?.brands ?? []}
-          instagramUrl={emptyShell?.storeDetails?.instagramUrl}
-        />
-        <main className="storefront-empty-cart">
+      <>
+        <PageTitle section="Checkout" />
+        <main
+          id="main"
+          className="storefront-empty-cart storefront-checkout-page"
+        >
           <span className="storefront-state-mark" aria-hidden="true" />
           <h1>Your cart is empty.</h1>
           <Link to="/shop">Continue Shopping</Link>
         </main>
-        <StorefrontFooter
-          storeDetails={emptyShell?.storeDetails}
-          publishedPolicySlugs={emptyShell?.publishedPolicySlugs}
-        />
-      </div>
+      </>
     );
   return (
-    <div className="storefront-page storefront-checkout-page">
-      <StorefrontHeader
-        categories={navigation.categories}
-        brands={navigation.brands}
-        instagramUrl={data?.storeDetails?.instagramUrl}
-      />
-      <main className="storefront-checkout-shell">
+    <>
+      <PageTitle section="Checkout" />
+      <main
+        id="main"
+        className="storefront-checkout-shell storefront-checkout-page"
+      >
         <div className="storefront-checkout-title">
           <Link to="/cart">‹ Back to Cart</Link>
           <h1>Checkout</h1>
@@ -227,165 +308,202 @@ export default function StorefrontCheckoutPage() {
           aria-busy={placing}
         >
           <div className="storefront-checkout-main">
-            <section className="storefront-checkout-card">
+            <section className="storefront-checkout-card storefront-checkout-fields">
               <h2>Customer</h2>
-              <label>
-                Full Name <span>*</span>
-                <input
-                  name="name"
-                  autoComplete="name"
-                  value={customer.fullName}
-                  disabled={placing}
-                  maxLength="120"
-                  onChange={setField("fullName")}
-                  aria-invalid={Boolean(data?.fieldErrors.fullName)}
-                  aria-describedby={
-                    data?.fieldErrors.fullName
-                      ? "checkout-name-error"
-                      : undefined
-                  }
-                />
-              </label>
-              {data?.fieldErrors.fullName ? (
-                <p id="checkout-name-error" className="storefront-field-error">
-                  {data.fieldErrors.fullName}
-                </p>
-              ) : null}
-              <label>
-                WhatsApp Number <span>*</span>
-                <div className="storefront-phone-input">
-                  <span>+961</span>
+              <div className="storefront-field">
+                <label>
+                  Full Name <span>*</span>
                   <input
-                    name="tel"
-                    autoComplete="tel-national"
-                    value={customer.phone}
+                    name="name"
+                    autoComplete="name"
+                    value={customer.fullName}
                     disabled={placing}
-                    inputMode="tel"
-                    maxLength="12"
-                    onChange={setField("phone")}
-                    aria-invalid={Boolean(data?.fieldErrors.phone)}
+                    maxLength="120"
+                    onChange={setField("fullName")}
+                    aria-invalid={Boolean(data?.fieldErrors.fullName)}
                     aria-describedby={
-                      data?.fieldErrors.phone
-                        ? "checkout-phone-error"
+                      data?.fieldErrors.fullName
+                        ? "checkout-name-error"
                         : undefined
                     }
                   />
-                </div>
-              </label>
-              {data?.fieldErrors.phone ? (
-                <p id="checkout-phone-error" className="storefront-field-error">
-                  {data.fieldErrors.phone}
-                </p>
-              ) : null}
-              <label>
-                Email <span>*</span>
-                <input
-                  type="email"
-                  name="email"
-                  autoComplete="email"
-                  value={customer.email}
-                  disabled={placing}
-                  maxLength="254"
-                  onChange={setField("email")}
-                  aria-invalid={Boolean(data?.fieldErrors.email)}
-                  aria-describedby={
-                    data?.fieldErrors.email ? "checkout-email-error" : undefined
-                  }
-                />
-              </label>
-              {data?.fieldErrors.email ? (
-                <p id="checkout-email-error" className="storefront-field-error">
-                  {data.fieldErrors.email}
-                </p>
-              ) : null}
-              <label>
-                Delivery Address <span>*</span>
-                <textarea
-                  name="street-address"
-                  autoComplete="street-address"
-                  value={customer.address}
-                  disabled={placing}
-                  maxLength="500"
-                  onChange={setField("address")}
-                  aria-invalid={Boolean(data?.fieldErrors.address)}
-                  aria-describedby={
-                    data?.fieldErrors.address
-                      ? "checkout-address-error"
-                      : undefined
-                  }
-                />
-              </label>
-              {data?.fieldErrors.address ? (
-                <p
-                  id="checkout-address-error"
-                  className="storefront-field-error"
-                >
-                  {data.fieldErrors.address}
-                </p>
-              ) : null}
-              <label>
-                Area/Region <span>*</span>
-                <input
-                  name="address-level1"
-                  autoComplete="address-level1"
-                  value={customer.area}
-                  disabled={placing}
-                  maxLength="120"
-                  onChange={setField("area")}
-                  aria-invalid={Boolean(data?.fieldErrors.area)}
-                  aria-describedby={
-                    data?.fieldErrors.area ? "checkout-area-error" : undefined
-                  }
-                />
-              </label>
-              {data?.fieldErrors.area ? (
-                <p id="checkout-area-error" className="storefront-field-error">
-                  {data.fieldErrors.area}
-                </p>
-              ) : null}
-              <label>
-                Delivery Notes{" "}
-                <textarea
-                  name="delivery-notes"
-                  value={customer.notes}
-                  disabled={placing}
-                  maxLength="500"
-                  onChange={setField("notes")}
-                />
-              </label>
+                </label>
+                {data?.fieldErrors.fullName ? (
+                  <p
+                    id="checkout-name-error"
+                    className="storefront-field-error"
+                  >
+                    {data.fieldErrors.fullName}
+                  </p>
+                ) : null}
+              </div>
+              <div className="storefront-field">
+                <label>
+                  WhatsApp Number <span>*</span>
+                  <div className="storefront-phone-input">
+                    <span>+961</span>
+                    <input
+                      name="tel"
+                      autoComplete="tel-national"
+                      value={customer.phone}
+                      disabled={placing}
+                      inputMode="tel"
+                      maxLength="12"
+                      onChange={setField("phone")}
+                      aria-invalid={Boolean(data?.fieldErrors.phone)}
+                      aria-describedby={
+                        data?.fieldErrors.phone
+                          ? "checkout-phone-error"
+                          : undefined
+                      }
+                    />
+                  </div>
+                </label>
+                {data?.fieldErrors.phone ? (
+                  <p
+                    id="checkout-phone-error"
+                    className="storefront-field-error"
+                  >
+                    {data.fieldErrors.phone}
+                  </p>
+                ) : null}
+              </div>
+              <div className="storefront-field">
+                <label>
+                  Email <span>*</span>
+                  <input
+                    type="email"
+                    name="email"
+                    autoComplete="email"
+                    value={customer.email}
+                    disabled={placing}
+                    maxLength="254"
+                    onChange={setField("email")}
+                    aria-invalid={Boolean(data?.fieldErrors.email)}
+                    aria-describedby={
+                      data?.fieldErrors.email
+                        ? "checkout-email-error"
+                        : undefined
+                    }
+                  />
+                </label>
+                {data?.fieldErrors.email ? (
+                  <p
+                    id="checkout-email-error"
+                    className="storefront-field-error"
+                  >
+                    {data.fieldErrors.email}
+                  </p>
+                ) : null}
+              </div>
+              <div className="storefront-field">
+                <label>
+                  Area/Region <span>*</span>
+                  <input
+                    name="address-level1"
+                    autoComplete="address-level1"
+                    value={customer.area}
+                    disabled={placing}
+                    maxLength="120"
+                    onChange={setField("area")}
+                    aria-invalid={Boolean(data?.fieldErrors.area)}
+                    aria-describedby={
+                      data?.fieldErrors.area ? "checkout-area-error" : undefined
+                    }
+                  />
+                </label>
+                {data?.fieldErrors.area ? (
+                  <p
+                    id="checkout-area-error"
+                    className="storefront-field-error"
+                  >
+                    {data.fieldErrors.area}
+                  </p>
+                ) : null}
+              </div>
+              {/* An address is long-form and a delivery note is free text, so
+                  both keep a full row at every width rather than being halved
+                  alongside a short field. */}
+              <div className="storefront-field storefront-field-wide">
+                <label>
+                  Delivery Address <span>*</span>
+                  <textarea
+                    name="street-address"
+                    autoComplete="street-address"
+                    value={customer.address}
+                    disabled={placing}
+                    maxLength="500"
+                    onChange={setField("address")}
+                    aria-invalid={Boolean(data?.fieldErrors.address)}
+                    aria-describedby={
+                      data?.fieldErrors.address
+                        ? "checkout-address-error"
+                        : undefined
+                    }
+                  />
+                </label>
+                {data?.fieldErrors.address ? (
+                  <p
+                    id="checkout-address-error"
+                    className="storefront-field-error"
+                  >
+                    {data.fieldErrors.address}
+                  </p>
+                ) : null}
+              </div>
+              <div className="storefront-field storefront-field-wide storefront-field-notes">
+                <label>
+                  Delivery Notes{" "}
+                  <textarea
+                    name="delivery-notes"
+                    value={customer.notes}
+                    disabled={placing}
+                    maxLength="500"
+                    onChange={setField("notes")}
+                  />
+                </label>
+              </div>
             </section>
             <fieldset className="storefront-checkout-card">
               <legend>
                 Delivery Area <span>*</span>
               </legend>
-              {(
-                data?.deliveryOptions ?? [
-                  { id: "beirut", label: "Inside Beirut" },
-                  { id: "outside_beirut", label: "Outside Beirut" },
-                ]
-              ).map((option) => (
-                <label className="storefront-choice" key={option.id}>
-                  <input
-                    type="radio"
-                    name="delivery"
-                    checked={deliveryArea === option.id}
-                    disabled={placing}
-                    onChange={() => setDeliveryArea(option.id)}
-                    aria-invalid={Boolean(data?.fieldErrors.deliveryArea)}
-                    aria-describedby={
-                      data?.fieldErrors.deliveryArea
-                        ? "checkout-delivery-error"
-                        : undefined
-                    }
-                  />
-                  <span>
-                    <strong>{option.label}</strong>
-                    {Number.isSafeInteger(option.feeCents) ? (
-                      <small>{money(option.feeCents)} delivery</small>
-                    ) : null}
-                  </span>
-                </label>
-              ))}
+              {/* Two tracks on desktop, one below it. The options themselves are
+                  untouched: real radios, one name, one selection. */}
+              <div className="storefront-delivery-options">
+                {(
+                  data?.deliveryOptions ?? [
+                    { id: "beirut", label: "Inside Beirut" },
+                    { id: "outside_beirut", label: "Outside Beirut" },
+                  ]
+                ).map((option) => (
+                  <label className="storefront-choice" key={option.id}>
+                    <input
+                      type="radio"
+                      name="delivery"
+                      checked={deliveryArea === option.id}
+                      disabled={placing}
+                      onChange={() => setDeliveryArea(option.id)}
+                      aria-invalid={Boolean(data?.fieldErrors.deliveryArea)}
+                      aria-describedby={
+                        data?.fieldErrors.deliveryArea
+                          ? "checkout-delivery-error"
+                          : undefined
+                      }
+                    />
+                    <span>
+                      {/* Decorative only: the option is named by its own label,
+                          which comes from the configured delivery data. */}
+                      <strong>
+                        <span aria-hidden="true">🏍️</span> {option.label}
+                      </strong>
+                      {Number.isSafeInteger(option.feeCents) ? (
+                        <small>{money(option.feeCents)} delivery</small>
+                      ) : null}
+                    </span>
+                  </label>
+                ))}
+              </div>
               {data?.fieldErrors.deliveryArea ? (
                 <p
                   id="checkout-delivery-error"
@@ -428,6 +546,16 @@ export default function StorefrontCheckoutPage() {
                             .join(" · ")}
                         </small>
                       ) : null}
+                      {row?.componentSelections?.length ? (
+                        <small>
+                          {row.componentSelections
+                            .map(
+                              (choice) =>
+                                `${choice.groupName}: ${choice.productName}`
+                            )
+                            .join(" · ")}
+                        </small>
+                      ) : null}
                       <div className="storefront-quantity-control">
                         <button
                           type="button"
@@ -445,14 +573,29 @@ export default function StorefrontCheckoutPage() {
                           aria-label={`Increase ${row?.product?.name || "item"} quantity`}
                           disabled={
                             placing ||
-                            item.quantity >= 99 ||
-                            row?.canIncrement === false
+                            quantityState({
+                              key,
+                              quantity: item.quantity,
+                              row,
+                              maxQuantityFor,
+                              remainingFor,
+                            }).atMax
                           }
                           onClick={() => updateQuantity(key, item.quantity + 1)}
                         >
                           +
                         </button>
                       </div>
+                      {shouldShowRemaining(remainingFor(key, item.quantity)) ? (
+                        <p
+                          className="storefront-quantity-remaining"
+                          aria-live="polite"
+                        >
+                          <strong>
+                            {remainingLabel(remainingFor(key, item.quantity))}
+                          </strong>
+                        </p>
+                      ) : null}
                       {row?.status === "unavailable" ? (
                         <small className="storefront-field-error">
                           {row.message}
@@ -547,7 +690,12 @@ export default function StorefrontCheckoutPage() {
             ) : null}
             <button
               className="storefront-primary-action"
-              disabled={!data?.readyToPlace || state.loading || placing}
+              disabled={
+                !data?.readyToPlace ||
+                state.loading ||
+                placing ||
+                Boolean(state.error)
+              }
               type="submit"
             >
               {placing
@@ -563,10 +711,6 @@ export default function StorefrontCheckoutPage() {
           </aside>
         </form>
       </main>
-      <StorefrontFooter
-        storeDetails={data?.storeDetails}
-        publishedPolicySlugs={data?.publishedPolicySlugs}
-      />
-    </div>
+    </>
   );
 }

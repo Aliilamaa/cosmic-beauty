@@ -10,6 +10,7 @@ export default function ProductVariantEditor({
   images = [],
   setVariants,
   basePriceCents = null,
+  onBasePriceChange = null,
   canDelete = false,
   onRequestDelete,
   structureReadOnly = false,
@@ -33,7 +34,7 @@ export default function ProductVariantEditor({
         sku: "",
         regularPriceCents: null,
         calculatedRegularPriceCents: null,
-        isRegularPriceOverridden: false,
+        isRegularPriceOverridden: basePriceCents === null,
         salePriceCents: null,
         lowStockThreshold: null,
         galleryImageId: null,
@@ -73,6 +74,19 @@ export default function ProductVariantEditor({
           <span aria-hidden="true">+</span>
         </button>
       </div>
+      <details className="panel-subsection">
+        <summary>Advanced automatic pricing</summary>
+        <p className="block-muted">
+          Optional. Leave the calculation basis blank when every Variation has
+          its own price.
+        </p>
+        <CurrencyInput
+          label="Automatic pricing calculation basis (USD)"
+          optional
+          value={basePriceCents}
+          onChange={onBasePriceChange}
+        />
+      </details>
       {activeTypes.length === 0 && !variants.length ? (
         <p>Add an Option first if this product has different versions.</p>
       ) : null}
@@ -85,10 +99,6 @@ export default function ProductVariantEditor({
             optionTypes,
             variant.optionValueIds
           ),
-          calculatedPriceText =
-            calculatedPrice === null
-              ? "Unavailable until the base price and adjustments are valid"
-              : `$${centsToDollars(calculatedPrice)}`,
           selectedValues = optionTypes.flatMap((type) => {
             const selected = type.values.find((value) =>
               variant.optionValueIds.includes(value.id)
@@ -146,21 +156,23 @@ export default function ProductVariantEditor({
                     : "No option selections")}
               </span>
             </div>
-            <div
-              className="variant-calculated-price"
-              id={calculatedStatusId}
-              aria-live="polite"
-              aria-atomic="true"
-            >
-              <strong>Calculated regular price</strong>
-              <output>{calculatedPriceText}</output>
-            </div>
+            {calculatedPrice !== null ? (
+              <div
+                className="variant-calculated-price"
+                id={calculatedStatusId}
+                aria-live="polite"
+                aria-atomic="true"
+              >
+                <strong>Calculated regular price</strong>
+                <output>${centsToDollars(calculatedPrice)}</output>
+              </div>
+            ) : null}
             <label className="variant-regular-price">
               Effective / regular price (USD)
               <CurrencyInput
                 key={`${variant.id || index}-regular-${variant.version ?? "new"}`}
                 label={`Regular price for ${variant.sku || `Variation ${index + 1}`}`}
-                describedBy={`${pricingHelpId} ${calculatedStatusId}`}
+                describedBy={`${pricingHelpId}${calculatedPrice !== null ? ` ${calculatedStatusId}` : ""}`}
                 value={
                   isOverridden ? variant.regularPriceCents : calculatedPrice
                 }
@@ -211,23 +223,6 @@ export default function ProductVariantEditor({
                 errorKey={`variation:${variant.id}:salePriceCents`}
                 disabled={readOnly || disabled}
                 onChange={(salePriceCents) => update(index, { salePriceCents })}
-              />
-            </label>
-            <label>
-              Low-stock override
-              <input
-                type="number"
-                min="0"
-                disabled={readOnly || disabled}
-                value={variant.lowStockThreshold ?? ""}
-                onChange={(event) =>
-                  update(index, {
-                    lowStockThreshold:
-                      event.target.value === ""
-                        ? null
-                        : Number(event.target.value),
-                  })
-                }
               />
             </label>
             <label>
@@ -350,13 +345,18 @@ export default function ProductVariantEditor({
       })}
       {stockAllocations ? (
         <p role="status" aria-live="polite">
-          {activeVariants.reduce((sum, variant) => {
-            const quantity = stockAllocations[variant.id];
-            return (
-              sum + (Number.isInteger(quantity) && quantity >= 0 ? quantity : 0)
-            );
-          }, 0)}{" "}
-          of {sourceStockQuantity} units assigned
+          {(() => {
+            const assigned = activeVariants.reduce((sum, variant) => {
+              const quantity = stockAllocations[variant.id];
+              return (
+                sum +
+                (Number.isInteger(quantity) && quantity >= 0 ? quantity : 0)
+              );
+            }, 0);
+            return sourceStockQuantity > 0
+              ? `${assigned} of ${sourceStockQuantity} units assigned`
+              : `${assigned} units of starting stock assigned`;
+          })()}
         </p>
       ) : null}
       {activeVariants.length === 0 && variants.length > 0 ? (

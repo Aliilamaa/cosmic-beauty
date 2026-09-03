@@ -18,4 +18,9 @@ export default defineConfig([
       parserOptions: { ecmaFeatures: { jsx: true } },
     },
   },
+  {
+    // Build and verification scripts run under Node, not in the browser.
+    files: ["scripts/**/*.js", "*.config.js"],
+    languageOptions: { globals: globals.node },
+  },
 ]);

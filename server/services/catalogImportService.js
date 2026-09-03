@@ -304,13 +304,12 @@ function buildConfiguration(product, rows, errors, makeId) {
   );
   for (const [index, variant] of variants.entries()) {
     try {
-      const calculated = calculateVariantRegularPriceCents(
-        product.basePriceCents,
-        variant.optionValueIds.map((id) => adjustmentsByValue.get(id))
-      );
       const effective = variant.isRegularPriceOverridden
         ? variant.regularPriceCents
-        : calculated;
+        : calculateVariantRegularPriceCents(
+            product.basePriceCents,
+            variant.optionValueIds.map((id) => adjustmentsByValue.get(id))
+          );
       if (
         variant.salePriceCents !== null &&
         variant.salePriceCents >= effective
@@ -508,6 +507,16 @@ export async function planCatalogImport({
         );
       if (setType === "custom" && stock !== 0)
         throw new Error("Custom Set stock must be 0");
+      const importedBasePriceCents = parseUsdCents(
+          row.values.base_price_usd,
+          "base_price_usd",
+          { optional: configurable }
+        ),
+        importedSalePriceCents = configurable
+          ? null
+          : parseUsdCents(row.values.sale_price_usd, "sale_price_usd", {
+              optional: true,
+            });
       const input = validateProduct({
         name,
         brandId: brand.id,
@@ -517,24 +526,27 @@ export async function planCatalogImport({
         howToUse: row.values.how_to_use,
         warnings: row.values.warnings,
         isFeatured: boolean(row.values.featured, "featured"),
-        basePriceCents: parseUsdCents(
-          row.values.base_price_usd,
-          "base_price_usd"
-        ),
+        basePriceCents: setType === "custom" ? null : importedBasePriceCents,
         sellableMode: configurable ? "configurable" : "simple",
         setType,
         simpleSku: sku,
-        simpleSalePriceCents: configurable
-          ? null
-          : parseUsdCents(row.values.sale_price_usd, "sale_price_usd", {
-              optional: true,
-            }),
-        simpleLowStockThreshold: configurable
-          ? null
-          : integer(row.values.low_stock_threshold, "low_stock_threshold", {
-              optional: true,
-            }),
+        simpleSalePriceCents:
+          configurable || setType === "custom" ? null : importedSalePriceCents,
+        simpleLowStockThreshold:
+          configurable || setType === "custom"
+            ? null
+            : integer(row.values.low_stock_threshold, "low_stock_threshold", {
+                optional: true,
+              }),
       });
+      if (
+        setType === "custom" &&
+        importedSalePriceCents !== null &&
+        importedSalePriceCents >= importedBasePriceCents
+      )
+        throw new Error(
+          "Custom Set sale price must be lower than its imported legacy price"
+        );
       const configuration = configurable
         ? buildConfiguration(
             {
@@ -553,6 +565,10 @@ export async function planCatalogImport({
         setType,
         stock: stock ?? 0,
         input,
+        customSetManualPriceCents:
+          setType === "custom"
+            ? (importedSalePriceCents ?? importedBasePriceCents)
+            : null,
         configuration,
         images: [],
         setComponents: [],
@@ -881,7 +897,16 @@ export function createCatalogImportService({
           {
             version: current.version,
             setType: "custom",
-            components: item.setComponents,
+            groups: item.setComponents.map((component, index) => ({
+              name: `Included item ${index + 1}`,
+              requiredQuantity: component.requiredQuantity,
+              choices: [{ sku: component.sku }],
+            })),
+            pricing: {
+              mode: "manual",
+              discountBasisPoints: null,
+              manualPriceCents: item.customSetManualPriceCents,
+            },
           },
           actorUserId
         );

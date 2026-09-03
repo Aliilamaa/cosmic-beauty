@@ -10,6 +10,11 @@ import { Link } from "react-router-dom";
 import { useCart } from "../context/CartContext.jsx";
 import * as storefrontApi from "../services/storefrontApi.js";
 import { centsToDollars } from "../utils/money.js";
+import {
+  quantityState,
+  remainingLabel,
+  shouldShowRemaining,
+} from "../utils/cartQuantity.js";
 
 const money = (value) =>
   Number.isSafeInteger(value) ? `USD ${centsToDollars(value)}` : "—";
@@ -24,6 +29,8 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
     identity,
     validation,
     retryValidation,
+    maxQuantityFor,
+    remainingFor,
   } = useCart();
   const drawerRef = useRef(null);
   const closingRef = useRef(false);
@@ -133,10 +140,14 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
   if (!open) return null;
   return (
     <div className="storefront-cart-drawer-layer">
+      {/* Hidden from assistive technology: it duplicated the accessible name
+          of the drawer's own close button, so the cart exposed two controls
+          called "Close cart". The visible one is the discoverable route out;
+          Escape is the other. */}
       <button
         type="button"
         className="storefront-cart-drawer-backdrop"
-        aria-label="Close cart"
+        aria-hidden="true"
         tabIndex={-1}
         onClick={requestClose}
       />
@@ -176,6 +187,13 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
               {items.map((item, index) => {
                 const row = rows.find((candidate) => candidate.index === index);
                 const key = identity(item);
+                const { atMax, remaining } = quantityState({
+                  key,
+                  quantity: item.quantity,
+                  row,
+                  maxQuantityFor,
+                  remainingFor,
+                });
                 return (
                   <article
                     className={
@@ -209,6 +227,16 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
                           {row.selections.map(({ value }) => value).join(" · ")}
                         </small>
                       ) : null}
+                      {row?.componentSelections?.length ? (
+                        <small>
+                          {row.componentSelections
+                            .map(
+                              (choice) =>
+                                `${choice.groupName}: ${choice.productName}`
+                            )
+                            .join(" · ")}
+                        </small>
+                      ) : null}
                       {row?.status === "valid" ? (
                         <span>
                           {row.salePriceCents !== null ? (
@@ -236,14 +264,22 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
                         <button
                           type="button"
                           aria-label={`Increase ${row?.product?.name || "item"} quantity`}
-                          disabled={
-                            item.quantity >= 99 || row?.canIncrement === false
-                          }
+                          disabled={atMax}
                           onClick={() => updateQuantity(key, item.quantity + 1)}
                         >
                           +
                         </button>
                       </div>
+                      {/* Counted from the quantity on screen, so it moves with
+                          the stepper rather than with the network. */}
+                      {shouldShowRemaining(remaining) ? (
+                        <p
+                          className="storefront-quantity-remaining"
+                          aria-live="polite"
+                        >
+                          <strong>{remainingLabel(remaining)}</strong>
+                        </p>
+                      ) : null}
                     </div>
                     <button
                       type="button"
@@ -347,7 +383,9 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
               <span>Subtotal</span>
               <strong>{money(cart?.subtotalCents ?? 0)}</strong>
             </div>
-            {cart?.allPurchasable && !validation.loading ? (
+            {cart?.allPurchasable &&
+            !validation.loading &&
+            !validation.error ? (
               <Link
                 className="storefront-primary-action"
                 to="/checkout"

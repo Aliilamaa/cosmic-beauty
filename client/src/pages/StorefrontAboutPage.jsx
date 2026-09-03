@@ -1,12 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import StorefrontFooter from "../components/StorefrontFooter.jsx";
-import StorefrontHeader from "../components/StorefrontHeader.jsx";
+import PageTitle from "../components/PageTitle.jsx";
 import * as storefrontApi from "../services/storefrontApi.js";
-import "../styles/storefront.css";
 
 export default function StorefrontAboutPage() {
-  const [shell, setShell] = useState(null);
   const [about, setAbout] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -15,11 +12,7 @@ export default function StorefrontAboutPage() {
     setLoading(true);
     setError("");
     try {
-      const [landing, result] = await Promise.all([
-        storefrontApi.getLanding(),
-        storefrontApi.getAboutContent(),
-      ]);
-      setShell(landing);
+      const result = await storefrontApi.getAboutContent();
       setAbout(result.about);
     } catch (requestError) {
       setError(requestError.message);
@@ -30,13 +23,9 @@ export default function StorefrontAboutPage() {
 
   useEffect(() => {
     let active = true;
-    Promise.all([
-      storefrontApi.getLanding(),
-      storefrontApi.getAboutContent(),
-    ]).then(
-      ([landing, result]) => {
+    storefrontApi.getAboutContent().then(
+      (result) => {
         if (!active) return;
-        setShell(landing);
         setAbout(result.about);
         setLoading(false);
       },
@@ -52,13 +41,9 @@ export default function StorefrontAboutPage() {
   }, []);
 
   return (
-    <div className="storefront-page">
-      <StorefrontHeader
-        categories={shell?.categories ?? []}
-        brands={shell?.brands ?? []}
-        instagramUrl={shell?.storeDetails?.instagramUrl}
-      />
-      <main className="storefront-content-page">
+    <>
+      <PageTitle section="About" />
+      <main id="main" className="storefront-content-page">
         {loading ? <p role="status">Loading our story…</p> : null}
         {error ? (
           <section
@@ -99,10 +84,6 @@ export default function StorefrontAboutPage() {
           </section>
         ) : null}
       </main>
-      <StorefrontFooter
-        storeDetails={shell?.storeDetails}
-        publishedPolicySlugs={shell?.publishedPolicySlugs}
-      />
-    </div>
+    </>
   );
 }

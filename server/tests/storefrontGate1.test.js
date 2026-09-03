@@ -51,7 +51,12 @@ function product(slug, overrides = {}) {
 }
 product.sequence = 1;
 
-function cartPool({ products = [], variant = null, failOn = null } = {}) {
+function cartPool({
+  products = [],
+  variant = null,
+  customChoices = [],
+  failOn = null,
+} = {}) {
   const queries = [];
   const lifecycle = [];
   const bySlug = new Map(products.map((item) => [item.slug, item]));
@@ -74,6 +79,8 @@ function cartPool({ products = [], variant = null, failOn = null } = {}) {
           rows: variant ? [variant] : [],
           rowCount: variant ? 1 : 0,
         };
+      if (sql.includes("FROM custom_set_component_groups"))
+        return { rows: customChoices, rowCount: customChoices.length };
       if (sql.includes("FROM catalog_categories")) return { rows: [] };
       if (sql.includes("FROM store_details"))
         return {
@@ -173,8 +180,11 @@ test("canonical pricing SQL retains effective variant aggregate semantics", () =
     }),
     product("custom-price", {
       set_type: "custom",
-      base_price_cents: 4500,
-      simple_sale_price_cents: 4000,
+      base_price_cents: null,
+      simple_sale_price_cents: null,
+      custom_set_pricing_mode: "manual",
+      minimum_price_cents: 4000,
+      maximum_price_cents: 4000,
     }),
   ].map((row) => productView(row, brandSlugs));
   assert.deepEqual(
@@ -187,7 +197,7 @@ test("canonical pricing SQL retains effective variant aggregate semantics", () =
       [2500, 2500, true],
       [2800, 3900, true],
       [3000, 3000, false],
-      [4000, 4000, true],
+      [4000, 4000, false],
     ]
   );
 });
@@ -284,10 +294,11 @@ test("Cart validates Simple, Ready, and Custom products without leaking private 
     [
       ["none", 2500],
       ["ready", 3000],
-      ["custom", 2500],
+      ["custom", null],
     ]
   );
-  assert.equal(result.allPurchasable, true);
+  assert.equal(result.allPurchasable, false);
+  assert.equal(result.items[2].code, "CART_SET_SELECTION_INVALID");
   for (const forbidden of [
     "sku",
     "availableQuantity",
@@ -303,6 +314,66 @@ test("Cart validates Simple, Ready, and Custom products without leaking private 
   assert.equal(
     pool.queries.some(({ sql }) => /\b(?:INSERT|UPDATE|DELETE)\b/i.test(sql)),
     false
+  );
+});
+
+test("Cart authoritatively prices a Custom Set and aggregates repeated physical SKU demand", async () => {
+  const firstGroup = "50000000-0000-4000-8000-000000000001";
+  const secondGroup = "50000000-0000-4000-8000-000000000002";
+  const custom = product("build-your-set", {
+    set_type: "custom",
+    base_price_cents: null,
+    simple_sale_price_cents: null,
+    custom_set_pricing_mode: "automatic",
+    custom_set_discount_basis_points: null,
+    custom_set_manual_price_cents: null,
+  });
+  const choice = (groupId, groupName) => ({
+    group_id: groupId,
+    group_name: groupName,
+    required_quantity: 1,
+    component_sku: "SHARED-SKU",
+    product_id: "60000000-0000-4000-8000-000000000001",
+    variant_id: null,
+    product_name: "Shared item",
+    effective_price_cents: 2500,
+    eligible: true,
+    available_quantity: 3,
+  });
+  const result = await createStorefrontCartService({
+    pool: cartPool({
+      products: [custom],
+      customChoices: [
+        choice(firstGroup, "First group"),
+        choice(secondGroup, "Second group"),
+      ],
+    }),
+  }).validateCart({
+    items: [
+      {
+        slug: custom.slug,
+        quantity: 1,
+        selections: [],
+        componentSelections: [
+          { groupId: secondGroup, sku: "shared-sku" },
+          { groupId: firstGroup, sku: "SHARED-SKU" },
+        ],
+      },
+    ],
+  });
+
+  assert.equal(result.items[0].unitPriceCents, 5000);
+  assert.equal(result.items[0].regularPriceCents, 5000);
+  assert.equal(result.items[0].remainingQuantity, 0);
+  assert.deepEqual(
+    result.items[0].componentSelections.map(({ groupId, sku }) => ({
+      groupId,
+      sku,
+    })),
+    [
+      { groupId: firstGroup, sku: "SHARED-SKU" },
+      { groupId: secondGroup, sku: "SHARED-SKU" },
+    ]
   );
 });
 
@@ -364,7 +435,44 @@ test("Cart reports stale items and safely clamps positive remaining quantity", a
   assert.equal(result.items[1].effectiveQuantity, 1);
   assert.equal(result.items[1].quantityAdjusted, true);
   assert.equal(result.items[1].canIncrement, false);
+  // Clamped to what is available, so nothing further may be added.
+  assert.equal(result.items[1].remainingQuantity, 0);
   assert.equal(result.subtotalCents, 2500);
+});
+
+test("Cart reports how many further units of a held line may still be added", async () => {
+  const pool = cartPool({
+    products: [product("held-line", { available_quantity: 3 })],
+  });
+  const result = await createStorefrontCartService({ pool }).validateCart({
+    items: [{ slug: "held-line", quantity: 1, selections: [] }],
+  });
+  const row = result.items[0];
+  // Relative to the quantity already held: 3 purchasable, 1 in the basket.
+  assert.equal(row.effectiveQuantity, 1);
+  assert.equal(row.remainingQuantity, 2);
+  assert.equal(row.canIncrement, true);
+  // The two together recover the absolute ceiling, which is what lets the
+  // client refuse an over-increment without waiting for a round trip.
+  assert.equal(row.effectiveQuantity + row.remainingQuantity, 3);
+  // It is a headroom figure for a line the customer already holds, never the
+  // stock level, and it never appears on a browse or detail surface.
+  for (const forbidden of ["availableQuantity", "stock", "threshold", "sku"])
+    assert.equal(
+      JSON.stringify(result).toLowerCase().includes(forbidden.toLowerCase()),
+      false
+    );
+});
+
+test("Cart never reports headroom beyond the per-line maximum", async () => {
+  const pool = cartPool({
+    products: [product("deep", { available_quantity: 5000 })],
+  });
+  const result = await createStorefrontCartService({ pool }).validateCart({
+    items: [{ slug: "deep", quantity: 1, selections: [] }],
+  });
+  // Capped at the basket rule (99), not at the warehouse.
+  assert.equal(result.items[0].remainingQuantity, 98);
 });
 
 test("Cart retains zero-availability products as Sold Out without stock leakage", async () => {

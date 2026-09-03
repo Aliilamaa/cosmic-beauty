@@ -37,6 +37,25 @@ function imageView(row, prefix = "primary_image") {
     : null;
 }
 
+/**
+ * The absolute quantity a customer may put on one Cart line, for one selected
+ * sellable. It is the same figure the Cart already returns as
+ * effectiveQuantity + remainingQuantity, published here so the Product page
+ * can refuse an impossible quantity before the basket is ever involved.
+ *
+ * Bounded by the basket's own per-line cap, so a well-stocked product never
+ * publishes a warehouse total; below that cap it equals remaining stock,
+ * which is exactly what the approved "N items remaining" UX already shows.
+ * Deliberately absent from the listing projections, which stay stock-free.
+ */
+const MAX_LINE_QUANTITY = 99;
+function quantityCeiling(availableQuantity) {
+  const units = Number(availableQuantity);
+  return Number.isFinite(units)
+    ? Math.max(0, Math.min(MAX_LINE_QUANTITY, Math.floor(units)))
+    : 0;
+}
+
 function shuffle(values, random) {
   const result = [...values];
   for (let index = result.length - 1; index > 0; index -= 1) {
@@ -147,18 +166,27 @@ function parseShopFilters(input = {}) {
 
 export function productView(row, resolvedBrandSlugs) {
   const configurable = row.sellable_mode === "configurable";
-  const minimumRegularPriceCents = configurable
-    ? row.minimum_regular_price_cents
-    : row.base_price_cents;
-  const maximumRegularPriceCents = configurable
-    ? row.maximum_regular_price_cents
-    : row.base_price_cents;
-  const minimumPriceCents = configurable
+  const customSet = row.set_type === "custom";
+  const minimumRegularPriceCents = customSet
     ? row.minimum_price_cents
-    : (row.simple_sale_price_cents ?? row.base_price_cents);
-  const maximumPriceCents = configurable
+    : configurable
+      ? row.minimum_regular_price_cents
+      : row.base_price_cents;
+  const maximumRegularPriceCents = customSet
     ? row.maximum_price_cents
-    : (row.simple_sale_price_cents ?? row.base_price_cents);
+    : configurable
+      ? row.maximum_regular_price_cents
+      : row.base_price_cents;
+  const minimumPriceCents = customSet
+    ? row.minimum_price_cents
+    : configurable
+      ? row.minimum_price_cents
+      : (row.simple_sale_price_cents ?? row.base_price_cents);
+  const maximumPriceCents = customSet
+    ? row.maximum_price_cents
+    : configurable
+      ? row.maximum_price_cents
+      : (row.simple_sale_price_cents ?? row.base_price_cents);
   return {
     slug: row.slug,
     name: row.name,
@@ -170,13 +198,23 @@ export function productView(row, resolvedBrandSlugs) {
       : null,
     sellableMode: row.sellable_mode,
     setType: row.set_type,
-    actionType: configurable ? "choose_options" : "add_to_cart",
+    customSetPricingMode: row.custom_set_pricing_mode ?? null,
+    actionType: configurable || customSet ? "choose_options" : "add_to_cart",
     minimumRegularPriceCents,
     maximumRegularPriceCents,
     minimumPriceCents,
     maximumPriceCents,
     onSale:
-      row.has_sale === true || minimumPriceCents < minimumRegularPriceCents,
+      !customSet &&
+      (row.has_sale === true || minimumPriceCents < minimumRegularPriceCents),
+    // Availability is derived from the one authoritative computation in
+    // PUBLIC_AVAILABLE_QUANTITY_SQL, which already understands simple
+    // products, configurable variants, Ready Sets and Custom Sets. Only the
+    // boolean crosses the public boundary: exact stock counts stay internal,
+    // matching the variant projection and the storefront privacy tests.
+    available: Number.isInteger(row.available_quantity)
+      ? row.available_quantity > 0
+      : null,
     primaryImage: imageView(row),
   };
 }
@@ -188,14 +226,15 @@ export function createStorefrontService({ pool, random = Math.random }) {
         pool.query(`
           SELECT product.slug,product.name,product.brand_id,brand.name brand_name,
                  product.category_id,category.parent_id category_parent_id,
-                 product.sellable_mode,product.set_type,product.base_price_cents,
+                 product.sellable_mode,product.set_type,product.base_price_cents,product.custom_set_pricing_mode,
                  product.simple_sale_price_cents,product.is_featured,
                  product.first_published_at,
                  image.id primary_image_id,image.version primary_image_version,
                  image.alt_text primary_image_alt_text,
                  pricing.minimum_regular_price_cents,
                  pricing.maximum_regular_price_cents,
-                 pricing.minimum_price_cents,pricing.maximum_price_cents,
+                 ${PUBLIC_MINIMUM_PRICE_SQL} minimum_price_cents,
+                 ${PUBLIC_MAXIMUM_PRICE_SQL} maximum_price_cents,
                  pricing.has_sale,
                  (${PUBLIC_AVAILABLE_QUANTITY_SQL})::integer available_quantity
           FROM catalog_products product
@@ -438,14 +477,16 @@ export function createStorefrontService({ pool, random = Math.random }) {
       ];
       const pageSql = `
       SELECT product.slug,product.name,product.brand_id,brand.name brand_name,
-             product.sellable_mode,product.set_type,product.base_price_cents,
+             product.sellable_mode,product.set_type,product.base_price_cents,product.custom_set_pricing_mode,
              product.simple_sale_price_cents,
              image.id primary_image_id,image.version primary_image_version,
              image.alt_text primary_image_alt_text,
              pricing.minimum_regular_price_cents,
              pricing.maximum_regular_price_cents,
-             pricing.minimum_price_cents,pricing.maximum_price_cents,
-             pricing.has_sale
+             ${PUBLIC_MINIMUM_PRICE_SQL} minimum_price_cents,
+             ${PUBLIC_MAXIMUM_PRICE_SQL} maximum_price_cents,
+             pricing.has_sale,
+             (${PUBLIC_AVAILABLE_QUANTITY_SQL})::integer available_quantity
       FROM catalog_products product
       LEFT JOIN catalog_brands brand ON brand.id=product.brand_id
       LEFT JOIN LATERAL (
@@ -527,10 +568,12 @@ export function createStorefrontService({ pool, random = Math.random }) {
                 brand.name brand_name,product.category_id,product.description,
                 product.ingredients,product.how_to_use,product.warnings,
                 product.sellable_mode,product.set_type,product.base_price_cents,
-                product.simple_sale_price_cents,
+                product.simple_sale_price_cents,product.custom_set_pricing_mode,
+                product.custom_set_discount_basis_points,product.custom_set_manual_price_cents,
                 pricing.minimum_regular_price_cents,
                 pricing.maximum_regular_price_cents,
-                pricing.minimum_price_cents,pricing.maximum_price_cents,
+                ${PUBLIC_MINIMUM_PRICE_SQL} minimum_price_cents,
+                ${PUBLIC_MAXIMUM_PRICE_SQL} maximum_price_cents,
                 pricing.has_sale,
                 (${PUBLIC_AVAILABLE_QUANTITY_SQL})::integer available_quantity
            FROM catalog_products product
@@ -581,6 +624,7 @@ export function createStorefrontService({ pool, random = Math.random }) {
         client.query(
           `SELECT variant.id,variant.regular_price_cents,variant.sale_price_cents,
                  variant.gallery_image_id image_id,
+                 COALESCE(level.available_quantity,0) sellable_units,
                  COALESCE(level.available_quantity,0)>0 available,
                  assignment.option_type_id,assignment.option_value_id
             FROM product_variants variant
@@ -591,15 +635,24 @@ export function createStorefrontService({ pool, random = Math.random }) {
           [row.id]
         ),
         client.query(
-          `SELECT relation.required_quantity,relation.display_order,
+          `SELECT group_row.id group_id,group_row.name group_name,group_row.required_quantity,
+                 group_row.display_order group_order,choice.display_order choice_order,choice.component_sku,
                  component.name product_name,image.id primary_image_id,
                  image.version primary_image_version,image.alt_text primary_image_alt_text,
+                 COALESCE(variant.sale_price_cents,variant.regular_price_cents,
+                          simple.simple_sale_price_cents,simple.base_price_cents) effective_price_cents,
+                 max(CASE WHEN registry.product_id IS NOT NULL THEN
+                   CASE WHEN simple.status='active' AND simple.sellable_mode='simple' AND simple.set_type<>'custom' THEN COALESCE(simple_level.available_quantity,0) ELSE 0 END
+                 ELSE CASE WHEN variant.is_active AND component.status='active' AND component.sellable_mode='configurable' THEN COALESCE(variant_level.available_quantity,0) ELSE 0 END END) available_quantity,
                  string_agg(type.name || ' = ' || value.value, ', '
                    ORDER BY type.display_order,value.display_order) selection_label
-            FROM product_set_components relation
-            JOIN catalog_skus registry ON registry.sku=relation.component_sku
+            FROM custom_set_component_groups group_row
+            JOIN custom_set_group_choices choice ON choice.group_id=group_row.id
+            JOIN catalog_skus registry ON registry.sku=choice.component_sku
             LEFT JOIN catalog_products simple ON simple.id=registry.product_id
+            LEFT JOIN simple_inventory_levels simple_level ON simple_level.product_id=simple.id
             LEFT JOIN product_variants variant ON variant.id=registry.variant_id
+            LEFT JOIN inventory_levels variant_level ON variant_level.variant_id=variant.id
             JOIN catalog_products component ON component.id=COALESCE(simple.id,variant.product_id)
             LEFT JOIN variant_option_values assignment ON assignment.variant_id=variant.id
             LEFT JOIN product_option_types type ON type.id=assignment.option_type_id
@@ -607,25 +660,31 @@ export function createStorefrontService({ pool, random = Math.random }) {
             LEFT JOIN LATERAL (
               SELECT product_image.id,product_image.version,product_image.alt_text
                 FROM product_images product_image
-               WHERE product_image.product_id=component.id
-                 AND product_image.archived_at IS NULL AND product_image.purged_at IS NULL
-               ORDER BY product_image.display_order,product_image.created_at LIMIT 1
+               WHERE product_image.archived_at IS NULL AND product_image.purged_at IS NULL
+                 AND (product_image.id=variant.gallery_image_id
+                      OR product_image.product_id=component.id)
+               ORDER BY COALESCE(product_image.id=variant.gallery_image_id,false) DESC,
+                        product_image.display_order,product_image.created_at LIMIT 1
             ) image ON true
-           WHERE relation.set_product_id=$1
-           GROUP BY relation.required_quantity,relation.display_order,component.name,
-                    image.id,image.version,image.alt_text
-           ORDER BY relation.display_order`,
+           WHERE group_row.custom_set_product_id=$1
+           GROUP BY group_row.id,group_row.name,group_row.required_quantity,group_row.display_order,
+                    choice.display_order,choice.component_sku,component.name,image.id,image.version,image.alt_text,
+                    variant.sale_price_cents,variant.regular_price_cents,simple.simple_sale_price_cents,simple.base_price_cents,
+                    simple_level.available_quantity,variant_level.available_quantity
+           ORDER BY group_row.display_order,choice.display_order`,
           [row.id]
         ),
         client.query(
           `SELECT related.slug,related.name,related.brand_id,
                  brand.name brand_name,related.sellable_mode,related.set_type,
-                 related.base_price_cents,related.simple_sale_price_cents,
+                 related.base_price_cents,related.simple_sale_price_cents,related.custom_set_pricing_mode,
                  image.id primary_image_id,image.version primary_image_version,
                  image.alt_text primary_image_alt_text,
                  pricing.minimum_regular_price_cents,
                  pricing.maximum_regular_price_cents,
-                 pricing.minimum_price_cents,pricing.maximum_price_cents,pricing.has_sale
+                 ${storefrontSqlForProductAlias(PUBLIC_MINIMUM_PRICE_SQL, "related")} minimum_price_cents,
+                 ${storefrontSqlForProductAlias(PUBLIC_MAXIMUM_PRICE_SQL, "related")} maximum_price_cents,pricing.has_sale,
+                 (${storefrontSqlForProductAlias(PUBLIC_AVAILABLE_QUANTITY_SQL, "related")})::integer available_quantity
             FROM product_complete_look relation
             JOIN catalog_products related ON related.id=relation.related_product_id
             LEFT JOIN catalog_brands brand ON brand.id=related.brand_id
@@ -685,6 +744,7 @@ export function createStorefrontService({ pool, random = Math.random }) {
             regularPriceCents: variant.regular_price_cents,
             salePriceCents: variant.sale_price_cents,
             available: variant.available,
+            maxQuantity: quantityCeiling(variant.sellable_units),
             imageId: variant.image_id,
           };
           variantsByKey.set(key, item);
@@ -703,12 +763,14 @@ export function createStorefrontService({ pool, random = Math.random }) {
         const similarResult = await client.query(
           `SELECT candidate.id,candidate.slug,candidate.name,candidate.brand_id,brand.name brand_name,
                   candidate.sellable_mode,candidate.set_type,candidate.base_price_cents,
-                  candidate.simple_sale_price_cents,
+                  candidate.simple_sale_price_cents,candidate.custom_set_pricing_mode,
                   image.id primary_image_id,image.version primary_image_version,
                   image.alt_text primary_image_alt_text,
                   pricing.minimum_regular_price_cents,
                   pricing.maximum_regular_price_cents,
-                  pricing.minimum_price_cents,pricing.maximum_price_cents,pricing.has_sale
+                  ${storefrontSqlForProductAlias(PUBLIC_MINIMUM_PRICE_SQL, "candidate")} minimum_price_cents,
+                  ${storefrontSqlForProductAlias(PUBLIC_MAXIMUM_PRICE_SQL, "candidate")} maximum_price_cents,pricing.has_sale,
+                  (${storefrontSqlForProductAlias(PUBLIC_AVAILABLE_QUANTITY_SQL, "candidate")})::integer available_quantity
              FROM catalog_products candidate
              LEFT JOIN catalog_brands brand ON brand.id=candidate.brand_id
              LEFT JOIN LATERAL (SELECT product_image.id,product_image.version,product_image.alt_text
@@ -726,6 +788,37 @@ export function createStorefrontService({ pool, random = Math.random }) {
         );
       }
       await client.query("COMMIT");
+      const customSetGroups = [];
+      for (const item of componentsResult.rows) {
+        let group = customSetGroups.find(({ id }) => id === item.group_id);
+        if (!group) {
+          group = {
+            id: item.group_id,
+            name: item.group_name,
+            requiredQuantity: item.required_quantity,
+            choices: [],
+          };
+          customSetGroups.push(group);
+        }
+        group.choices.push({
+          sku: item.component_sku,
+          productName: item.product_name,
+          optionLabel: item.selection_label ?? null,
+          displayName: item.selection_label
+            ? `${item.product_name} — ${item.selection_label}`
+            : item.product_name,
+          effectivePriceCents: item.effective_price_cents,
+          available:
+            Number(item.available_quantity) >= Number(item.required_quantity),
+          /* Sets this component can supply on its own: its physical stock
+             divided by the units each Set consumes. The Set's ceiling is the
+             smallest of these across the chosen components. */
+          maxQuantity: quantityCeiling(
+            Number(item.available_quantity) / Number(item.required_quantity)
+          ),
+          primaryImage: imageView(item),
+        });
+      }
       return {
         product: {
           ...baseView,
@@ -733,7 +826,6 @@ export function createStorefrontService({ pool, random = Math.random }) {
           ingredients: row.ingredients,
           howToUse: row.how_to_use,
           warnings: row.warnings,
-          available: true,
           categoryBreadcrumb: breadcrumb,
           quickFacts: factsResult.rows.map(({ label, value }) => ({
             label,
@@ -745,16 +837,26 @@ export function createStorefrontService({ pool, random = Math.random }) {
             row.sellable_mode === "configurable"
               ? [...variantsByKey.values()]
               : [],
-          setComponents:
+          setComponents: [],
+          /* The ceiling for the product itself. A Configurable parent has no
+             inventory of its own -- its row figure is only the sum across
+             Variations -- so it publishes none, and the selected Variation's
+             own ceiling is the only one its page may use. A Custom Set's
+             ceiling follows the components the customer actually chooses, so
+             it is derived on the page from the choices below. */
+          maxQuantity:
+            row.sellable_mode === "configurable" || row.set_type === "custom"
+              ? null
+              : quantityCeiling(row.available_quantity),
+          customSetGroups: row.set_type === "custom" ? customSetGroups : [],
+          customSetPricing:
             row.set_type === "custom"
-              ? componentsResult.rows.map((item) => ({
-                  displayName: item.selection_label
-                    ? `${item.product_name} — ${item.selection_label}`
-                    : item.product_name,
-                  requiredQuantity: item.required_quantity,
-                  primaryImage: imageView(item),
-                }))
-              : [],
+              ? {
+                  mode: row.custom_set_pricing_mode,
+                  discountBasisPoints: row.custom_set_discount_basis_points,
+                  manualPriceCents: row.custom_set_manual_price_cents,
+                }
+              : null,
         },
         completeLook: completeLookResult.rows.map((item) =>
           productView(item, resolvedBrandSlugs)

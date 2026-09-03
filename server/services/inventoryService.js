@@ -192,23 +192,25 @@ export function createInventoryService({ pool }) {
          SELECT product.id,'custom_set'::text,NULL::uuid,product.id,product.simple_sku,
                 product.simple_low_stock_threshold,COALESCE(product.simple_low_stock_threshold,5),
                 0::integer,0::integer,custom_stock.available_quantity,
-                level.version,product.updated_at,NULL::integer,product.version,product.name,product.status
+                NULL::integer,product.updated_at,NULL::integer,product.version,product.name,product.status
            FROM catalog_products product
-           JOIN simple_inventory_levels level ON level.product_id=product.id
            CROSS JOIN LATERAL (
-             SELECT COALESCE(min(CASE WHEN registry.product_id IS NOT NULL
+             SELECT COALESCE(min(group_stock.available_quantity),0)::integer available_quantity FROM (
+              SELECT group_row.id,max(CASE WHEN registry.product_id IS NOT NULL
                THEN CASE WHEN simple_product.status='active' AND simple_product.sellable_mode='simple' AND simple_product.set_type<>'custom'
-                    THEN COALESCE(simple_level.available_quantity,0)/relation.required_quantity ELSE 0 END
+                    THEN COALESCE(simple_level.available_quantity,0)/group_row.required_quantity ELSE 0 END
                ELSE CASE WHEN variant.is_active AND variant_product.status='active' AND variant_product.sellable_mode='configurable'
-                    THEN COALESCE(variant_level.available_quantity,0)/relation.required_quantity ELSE 0 END END),0)::integer available_quantity
-               FROM product_set_components relation
-               JOIN catalog_skus registry ON registry.sku=relation.component_sku
+                    THEN COALESCE(variant_level.available_quantity,0)/group_row.required_quantity ELSE 0 END END)::integer available_quantity
+               FROM custom_set_component_groups group_row
+               LEFT JOIN custom_set_group_choices choice ON choice.group_id=group_row.id
+               LEFT JOIN catalog_skus registry ON registry.sku=choice.component_sku
                LEFT JOIN catalog_products simple_product ON simple_product.id=registry.product_id
                LEFT JOIN simple_inventory_levels simple_level ON simple_level.product_id=registry.product_id
                LEFT JOIN product_variants variant ON variant.id=registry.variant_id
                LEFT JOIN catalog_products variant_product ON variant_product.id=variant.product_id
                LEFT JOIN inventory_levels variant_level ON variant_level.variant_id=registry.variant_id
-              WHERE relation.set_product_id=product.id
+              WHERE group_row.custom_set_product_id=product.id GROUP BY group_row.id
+             ) group_stock
            ) custom_stock
           WHERE product.sellable_mode='simple' AND product.set_type='custom'
          UNION ALL
@@ -249,19 +251,22 @@ export function createInventoryService({ pool }) {
                   COALESCE(product.simple_low_stock_threshold,5),product.name,product.status
              FROM catalog_products product
              CROSS JOIN LATERAL (
-               SELECT COALESCE(min(CASE WHEN registry.product_id IS NOT NULL
+               SELECT COALESCE(min(group_stock.available_quantity),0)::integer available_quantity FROM (
+                SELECT group_row.id,max(CASE WHEN registry.product_id IS NOT NULL
                  THEN CASE WHEN simple_product.status='active' AND simple_product.sellable_mode='simple' AND simple_product.set_type<>'custom'
-                      THEN COALESCE(simple_level.available_quantity,0)/relation.required_quantity ELSE 0 END
+                      THEN COALESCE(simple_level.available_quantity,0)/group_row.required_quantity ELSE 0 END
                  ELSE CASE WHEN variant.is_active AND variant_product.status='active' AND variant_product.sellable_mode='configurable'
-                      THEN COALESCE(variant_level.available_quantity,0)/relation.required_quantity ELSE 0 END END),0)::integer available_quantity
-                 FROM product_set_components relation
-                 JOIN catalog_skus registry ON registry.sku=relation.component_sku
+                      THEN COALESCE(variant_level.available_quantity,0)/group_row.required_quantity ELSE 0 END END)::integer available_quantity
+                 FROM custom_set_component_groups group_row
+                 LEFT JOIN custom_set_group_choices choice ON choice.group_id=group_row.id
+                 LEFT JOIN catalog_skus registry ON registry.sku=choice.component_sku
                  LEFT JOIN catalog_products simple_product ON simple_product.id=registry.product_id
                  LEFT JOIN simple_inventory_levels simple_level ON simple_level.product_id=registry.product_id
                  LEFT JOIN product_variants variant ON variant.id=registry.variant_id
                  LEFT JOIN catalog_products variant_product ON variant_product.id=variant.product_id
                  LEFT JOIN inventory_levels variant_level ON variant_level.variant_id=registry.variant_id
-                WHERE relation.set_product_id=product.id
+                WHERE group_row.custom_set_product_id=product.id GROUP BY group_row.id
+               ) group_stock
              ) custom_stock
             WHERE product.sellable_mode='simple' AND product.set_type='custom'
            UNION ALL

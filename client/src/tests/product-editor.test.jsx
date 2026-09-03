@@ -1663,7 +1663,7 @@ it("closes a confirmation dialog with Escape and restores focus", async () => {
   opener.remove();
 });
 
-it("shows field-oriented activation errors returned by the backend", async () => {
+it("shows the backend's Custom Set stock activation error", async () => {
   const user = userEvent.setup();
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
@@ -1687,10 +1687,19 @@ it("shows field-oriented activation errors returned by the backend", async () =>
     },
   });
   transitionProduct.mockRejectedValue(
-    Object.assign(new Error("Activation requirements were not met"), {
+    Object.assign(new Error("Custom Set stock is insufficient"), {
       status: 409,
-      code: "PRODUCT_INTEGRITY_ERROR",
-      details: ["Brand is required", "At least one image is required"],
+      code: "PRODUCT_ACTIVATION_INCOMPLETE",
+      details: {
+        fields: [
+          {
+            field: "setComponents",
+            entity: "set",
+            message:
+              "Magnesium Glycinate Gummies requires 5 units per set, but only 3 are currently available.",
+          },
+        ],
+      },
     })
   );
   render(
@@ -1706,9 +1715,10 @@ it("shows field-oriented activation errors returned by the backend", async () =>
 
   await user.click(await screen.findByRole("button", { name: "Activate" }));
   await user.click(screen.getByRole("button", { name: "Continue" }));
-  expect(await screen.findByText("Brand is required")).toBeInTheDocument();
   expect(
-    screen.getByText("At least one image is required")
+    await screen.findByText(
+      "Magnesium Glycinate Gummies requires 5 units per set, but only 3 are currently available."
+    )
   ).toBeInTheDocument();
   expect(
     screen.queryByRole("button", { name: "Reload latest version" })
@@ -2287,7 +2297,9 @@ it("preserves an Active base-price edit and identifies a backend sale conflict",
       control.textContent.trim()
     )
   ).toEqual(["Save", "Return to Draft", "Archive", "Back to Products →"]);
-  const basePrice = await screen.findByLabelText("Base price (USD)");
+  const basePrice = await screen.findByLabelText(
+    "Automatic pricing calculation basis (USD)"
+  );
   await user.clear(basePrice);
   await user.type(basePrice, "30.00");
   await user.click(screen.getByRole("button", { name: "Save" }));
@@ -3022,12 +3034,10 @@ it("edits a Custom Set through SKU search and the global Save", async () => {
     screen.queryByRole("button", { name: "Add option" })
   ).not.toBeInTheDocument();
   await user.type(
-    screen.getByPlaceholderText("Search products by SKU..."),
+    screen.getByRole("combobox", { name: "Search product or SKU" }),
     "ITEM-TWO"
   );
-  await user.click(
-    await screen.findByRole("button", { name: "Add ITEM-TWO to this Set" })
-  );
+  await user.click(await screen.findByRole("option", { name: /Second item/ }));
   expect(screen.getAllByAltText("Second")[0]).toHaveAttribute(
     "loading",
     "lazy"
@@ -3047,83 +3057,61 @@ it("edits a Custom Set through SKU search and the global Save", async () => {
   expect(await screen.findByText("All changes saved.")).toBeInTheDocument();
 });
 
-it("calculates Custom Set Base Price from regular prices until manually overridden", async () => {
-  const user = userEvent.setup();
+it("shows Custom Set range pricing without a parent Base Price", async () => {
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
   getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({
     product: productFixture({
       setType: "custom",
-      basePriceCents: 2000,
-      simpleSku: "SET-ONE",
-      setComponents: [
+      basePriceCents: null,
+      simpleSku: null,
+      customSetPricing: {
+        mode: "automatic",
+        discountBasisPoints: null,
+        manualPriceCents: null,
+      },
+      customSetGroups: [
         {
-          sku: "SIMPLE-ITEM",
-          productName: "Simple item",
+          id: "11111111-1111-4111-8111-111111111111",
+          name: "Choose item",
           requiredQuantity: 1,
-          availableQuantity: 8,
-          regularPriceCents: 2000,
+          choices: [
+            {
+              sku: "ITEM-ONE",
+              productName: "First item",
+              effectivePriceCents: 2000,
+            },
+            {
+              sku: "ITEM-TWO",
+              productName: "Second item",
+              effectivePriceCents: 3000,
+            },
+          ],
+        },
+        {
+          id: "22222222-2222-4222-8222-222222222222",
+          name: "Palette",
+          requiredQuantity: 1,
+          choices: [
+            {
+              sku: "PALETTE",
+              productName: "Palette",
+              effectivePriceCents: 1500,
+            },
+          ],
         },
       ],
     }),
   });
-  searchSetComponentSkus.mockResolvedValue({
-    items: [
-      {
-        sku: "VARIATION-ITEM",
-        productName: "Variation item",
-        variantId: "variation-id",
-        availableQuantity: 4,
-        regularPriceCents: 1500,
-      },
-    ],
-  });
   renderProductPage();
 
-  await user.type(
-    await screen.findByPlaceholderText("Search products by SKU..."),
-    "VARIATION-ITEM"
-  );
-  await user.click(
-    await screen.findByRole("button", {
-      name: "Add VARIATION-ITEM to this Set",
-    })
-  );
-  const basePrice = screen.getByLabelText("Base price (USD)");
-  expect(basePrice).toHaveValue("35.00");
-
-  const quantities = screen.getAllByLabelText("Quantity");
-  await user.clear(quantities[1]);
-  await user.type(quantities[1], "2");
-  expect(basePrice).toHaveValue("50.00");
-
-  let selected = screen.getByRole("list", { name: "Selected Set items" });
-  await user.click(
-    within(selected).getAllByRole("button", { name: "Remove" })[1]
-  );
-  expect(basePrice).toHaveValue("20.00");
-  await user.click(
-    screen.getByRole("button", { name: "Add VARIATION-ITEM to this Set" })
-  );
-  expect(basePrice).toHaveValue("35.00");
-
-  await user.clear(basePrice);
-  await user.type(basePrice, "45.00");
-  const manualQuantities = screen.getAllByLabelText("Quantity");
-  await user.clear(manualQuantities[1]);
-  await user.type(manualQuantities[1], "3");
-  expect(basePrice).toHaveValue("45.00");
-
-  selected = screen.getByRole("list", { name: "Selected Set items" });
-  for (const button of within(selected).getAllByRole("button", {
-    name: "Remove",
-  }))
-    await user.click(button);
-  expect(basePrice).toHaveValue("45.00");
+  expect(await screen.findByText("Automatic calculated range")).toBeVisible();
+  expect(screen.queryByLabelText("Base price (USD)")).not.toBeInTheDocument();
+  expect(screen.getAllByText("USD 35.00 – USD 45.00")).toHaveLength(2);
 });
 
-it("preserves unsaved Custom Set state when the minimum-item Save fails", async () => {
+it("keeps Custom Set group edits after a server validation error", async () => {
   const user = userEvent.setup();
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
@@ -3131,48 +3119,66 @@ it("preserves unsaved Custom Set state when the minimum-item Save fails", async 
   getProduct.mockResolvedValue({
     product: productFixture({
       setType: "custom",
-      basePriceCents: 4500,
-      simpleSku: "SET-ONE",
-      setComponents: [
+      basePriceCents: null,
+      simpleSku: null,
+      customSetPricing: {
+        mode: "automatic",
+        discountBasisPoints: null,
+        manualPriceCents: null,
+      },
+      customSetGroups: [
         {
-          sku: "ITEM-ONE",
-          productName: "First item",
+          id: "11111111-1111-4111-8111-111111111111",
+          name: "First group",
           requiredQuantity: 1,
-          availableQuantity: 1,
-          regularPriceCents: 2000,
+          choices: [
+            {
+              sku: "ITEM-ONE",
+              productName: "First item",
+              effectivePriceCents: 2000,
+            },
+          ],
+        },
+        {
+          id: "22222222-2222-4222-8222-222222222222",
+          name: "Second group",
+          requiredQuantity: 1,
+          choices: [
+            {
+              sku: "ITEM-TWO",
+              productName: "Second item",
+              effectivePriceCents: 2500,
+            },
+          ],
         },
       ],
     }),
   });
   saveSetConfiguration.mockRejectedValue({
-    message: "A Custom Set must contain at least 2 different items.",
+    message: "Every Custom Set group requires an eligible choice.",
     details: {
       fields: [
         {
           field: "setComponents",
           entity: "set",
-          message: "A Custom Set must contain at least 2 different items.",
+          message: "Every Custom Set group requires an eligible choice.",
         },
       ],
     },
   });
   renderProductPage();
 
-  const basePrice = await screen.findByLabelText("Base price (USD)"),
-    quantity = screen.getByLabelText("Quantity");
-  expect(basePrice).toHaveValue("45.00");
+  const quantity = (await screen.findAllByLabelText("Quantity in set"))[0];
   await user.clear(quantity);
   await user.type(quantity, "2");
-  expect(basePrice).toHaveValue("45.00");
   await user.click(screen.getByRole("button", { name: "Save" }));
 
   expect(
     await screen.findAllByText(
-      "A Custom Set must contain at least 2 different items."
+      "Every Custom Set group requires an eligible choice."
     )
   ).not.toHaveLength(0);
   expect(quantity).toHaveValue(2);
-  expect(basePrice).toHaveValue("45.00");
   expect(updateProduct).not.toHaveBeenCalled();
 });
 

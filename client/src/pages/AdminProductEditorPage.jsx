@@ -25,6 +25,7 @@ import {
   deleteProduct,
   deleteProductVariant,
   getProduct,
+  getProductActivationIssues,
   getSimilarProducts,
   listBrands,
   listCategories,
@@ -123,6 +124,11 @@ function formFromProduct(product) {
     simpleSku: product.simpleSku ?? "",
     simpleSalePriceCents: product.simpleSalePriceCents ?? null,
     simpleLowStockThreshold: product.simpleLowStockThreshold ?? null,
+    customSetPricing: product.customSetPricing ?? {
+      mode: "automatic",
+      discountBasisPoints: null,
+      manualPriceCents: null,
+    },
     isFeatured: product.isFeatured,
   };
 }
@@ -130,37 +136,36 @@ function formFromProduct(product) {
 function basicsPayload(form) {
   const payload = { ...form };
   delete payload.setType;
+  delete payload.customSetPricing;
   return payload;
 }
 
-function setConfigurationPayload(form, components) {
+function setConfigurationPayload(form, groups) {
+  if (
+    form.setType === "custom" &&
+    groups.length &&
+    groups.every((group) => group.legacyFixed && group.choices.length === 1)
+  )
+    return {
+      setType: "custom",
+      components: groups.map((group) => ({
+        sku: group.choices[0].sku,
+        requiredQuantity: group.requiredQuantity,
+      })),
+    };
   return {
     setType: form.setType ?? "none",
-    components:
+    groups:
       form.setType === "custom"
-        ? components.map((item) => ({
-            sku: item.sku,
-            requiredQuantity: item.requiredQuantity,
+        ? groups.map((group) => ({
+            id: group.id,
+            name: group.name,
+            requiredQuantity: group.requiredQuantity,
+            choices: group.choices.map(({ sku }) => ({ sku })),
           }))
         : [],
+    pricing: form.setType === "custom" ? form.customSetPricing : null,
   };
-}
-
-function calculatedSetBasePrice(components) {
-  if (!components.length) return null;
-  let total = 0;
-  for (const component of components) {
-    if (
-      !Number.isInteger(component.regularPriceCents) ||
-      component.regularPriceCents <= 0 ||
-      !Number.isInteger(component.requiredQuantity) ||
-      component.requiredQuantity < 1
-    )
-      return null;
-    total += component.regularPriceCents * component.requiredQuantity;
-    if (!Number.isSafeInteger(total)) return null;
-  }
-  return total;
 }
 
 function mergeRetainedOptions(localTypes, latestTypes) {
@@ -301,6 +306,7 @@ export default function AdminProductEditorPage() {
     [productImageFocusRequest, setProductImageFocusRequest] = useState(null),
     [productImageAnnouncement, setProductImageAnnouncement] = useState(null),
     [message, setMessage] = useState(""),
+    [messageTone, setMessageTone] = useState("success"),
     [pendingAction, setPendingAction] = useState(null),
     [pendingDelete, setPendingDelete] = useState(null),
     [stockAllocations, setStockAllocations] = useState({}),
@@ -316,7 +322,11 @@ export default function AdminProductEditorPage() {
       configuration: snapshot({ optionTypes: [], variants: [] }),
       activeVariants: snapshot([]),
       completeLook: snapshot([]),
-      setConfiguration: snapshot({ setType: "none", components: [] }),
+      setConfiguration: snapshot({
+        setType: "none",
+        groups: [],
+        pricing: null,
+      }),
     }),
     [editorRevision, setEditorRevision] = useState(0),
     [initialLoading, setInitialLoading] = useState(!isNew),
@@ -329,7 +339,6 @@ export default function AdminProductEditorPage() {
     productImageFocusTokenRef = useRef(0),
     productImageAnnouncementTokenRef = useRef(0);
   const bypassNavigationRef = useRef(false);
-  const automaticSetPriceRef = useRef(true);
 
   function applyProduct(data, preserveEdits = false) {
     setProduct(data);
@@ -342,10 +351,21 @@ export default function AdminProductEditorPage() {
       const nextForm = formFromProduct(data),
         nextFacts = initializeQuickFacts(data.quickFacts),
         nextLook = data.completeLook,
-        nextSetComponents = data.setComponents ?? [];
-      automaticSetPriceRef.current =
-        data.setType !== "custom" ||
-        data.basePriceCents === calculatedSetBasePrice(nextSetComponents);
+        nextSetComponents =
+          data.customSetGroups ??
+          (data.setComponents ?? []).map((component, index) => ({
+            id: crypto.randomUUID(),
+            name: `Included item ${index + 1}`,
+            requiredQuantity: component.requiredQuantity,
+            legacyFixed: true,
+            choices: [
+              {
+                ...component,
+                effectivePriceCents:
+                  component.salePriceCents ?? component.regularPriceCents,
+              },
+            ],
+          }));
       setForm(nextForm);
       setOptionTypes(data.optionTypes);
       setVariants(data.variants);
@@ -368,7 +388,7 @@ export default function AdminProductEditorPage() {
         activeVariants: snapshot(data.variants.map(variantEditablePayload)),
         completeLook: snapshot(nextLook.map((item) => item.id)),
         setConfiguration: snapshot(
-          setConfigurationPayload(nextForm, data.setComponents ?? [])
+          setConfigurationPayload(nextForm, nextSetComponents)
         ),
       });
       setEditorRevision((current) => current + 1);
@@ -512,6 +532,7 @@ export default function AdminProductEditorPage() {
     if (basicsSaving) return;
     setBasicsSaving(true);
     invalidateConflictReloadFocus();
+    setMessage("");
     setError("");
     setErrorDetails(null);
     setConflict(false);
@@ -675,11 +696,32 @@ export default function AdminProductEditorPage() {
       }
       setProduct((current) => ({ ...current, version: workingVersion }));
       setBaselines(workingBaselines);
-      setMessage("All changes saved.");
+      if (product.status === "draft") {
+        try {
+          const readiness = await getProductActivationIssues(id),
+            issues = readiness.issues ?? [];
+          setActivationErrors(issues.map(({ message }) => message));
+          if (issues.length) {
+            setMessageTone("warning");
+            setMessage("Draft saved. Fix the issues below before activation.");
+          } else {
+            setMessageTone("success");
+            setMessage("All changes saved.");
+          }
+        } catch {
+          setActivationErrors([]);
+          setMessageTone("warning");
+          setMessage("Draft saved. Activation readiness could not be checked.");
+        }
+      } else {
+        setMessageTone("success");
+        setMessage("All changes saved.");
+      }
     } catch (requestError) {
       handleError(requestError);
       if (savedSections)
         setProduct((current) => ({ ...current, version: workingVersion }));
+      if (savedSections) setMessageTone("warning");
       if (savedSections)
         setMessage(
           "Some changes were saved. Fix the error below; remaining changes are still unsaved."
@@ -726,11 +768,18 @@ export default function AdminProductEditorPage() {
     )
       return;
     if (form.setType !== "custom" && nextType === "custom") {
-      automaticSetPriceRef.current = true;
       setForm((current) => ({
         ...current,
         setType: nextType,
         basePriceCents: null,
+        simpleSku: "",
+        simpleSalePriceCents: null,
+        simpleLowStockThreshold: null,
+        customSetPricing: {
+          mode: "automatic",
+          discountBasisPoints: null,
+          manualPriceCents: null,
+        },
       }));
       return;
     }
@@ -738,19 +787,10 @@ export default function AdminProductEditorPage() {
   }
 
   function changeSetComponents(update) {
-    setSetComponents((current) => {
-      const next = typeof update === "function" ? update(current) : update;
-      if (automaticSetPriceRef.current)
-        setForm((currentForm) => ({
-          ...currentForm,
-          basePriceCents: calculatedSetBasePrice(next),
-        }));
-      return next;
-    });
+    setSetComponents(update);
   }
 
   function changeBasePrice(basePriceCents) {
-    if (form.setType === "custom") automaticSetPriceRef.current = false;
     setForm((current) => ({ ...current, basePriceCents }));
   }
 
@@ -763,12 +803,54 @@ export default function AdminProductEditorPage() {
     setConflict(false);
     setConflictOrigin(null);
     setActivationErrors([]);
+    setMessage("");
+    if (action === "activate") setBasicsSaving(true);
     try {
-      await transitionProduct(id, action, product.version);
-      setMessage(`Product ${action} completed.`);
+      const activationEdits =
+        action === "activate"
+          ? {
+              ...(basicsDirty ? { basics: basicsPayload(form) } : {}),
+              ...(factsDirty
+                ? { quickFacts: prepareQuickFacts(quickFacts) }
+                : {}),
+              ...(configurationDirty
+                ? {
+                    configuration: configurationPayload(
+                      product,
+                      optionTypes,
+                      variants,
+                      stockAllocations
+                    ),
+                  }
+                : {}),
+              ...(setConfigurationDirty
+                ? {
+                    setConfiguration: setConfigurationPayload(
+                      form,
+                      setComponents
+                    ),
+                  }
+                : {}),
+              ...(imageOrderDirty
+                ? { imageIds: productImageManagerRef.current.imageIds() }
+                : {}),
+              ...(completeLookDirty
+                ? { completeLookIds: completeLook.map((item) => item.id) }
+                : {}),
+            }
+          : undefined;
+      await transitionProduct(id, action, product.version, activationEdits);
       await load();
+      setMessageTone("success");
+      setMessage(
+        action === "activate"
+          ? "Changes saved and product activated."
+          : `Product ${action} completed.`
+      );
     } catch (requestError) {
       handleError(requestError, action === "activate");
+    } finally {
+      if (action === "activate") setBasicsSaving(false);
     }
   }
 
@@ -918,7 +1000,7 @@ export default function AdminProductEditorPage() {
       (variant) => variant.isActive !== false
     ),
     hasRetainedVariants = Boolean(product?.variants?.length),
-    showProductInventory = variants.length === 0,
+    showProductInventory = variants.length === 0 && form.setType !== "custom",
     needsStockAllocation = Boolean(
       product?.sellableMode === "simple" &&
       product?.variants?.length === 0 &&
@@ -932,10 +1014,16 @@ export default function AdminProductEditorPage() {
           sum + (Number.isInteger(quantity) && quantity >= 0 ? quantity : 0)
         );
       }, 0),
+    /* Converting a Simple product must conserve its stock exactly. A product
+       that never held stock has nothing to conserve, so each new Variation
+       takes its own starting stock. */
     stockAllocationIncomplete =
-      needsStockAllocation && allocatedStock !== (product?.onHandQuantity ?? 0),
+      needsStockAllocation &&
+      (product?.onHandQuantity ?? 0) > 0 &&
+      allocatedStock !== product.onHandQuantity,
     configurationBasePriceMessage =
       hasActiveVariants &&
+      variants.some((variant) => variant.isRegularPriceOverridden === false) &&
       (!Number.isInteger(form.basePriceCents) || form.basePriceCents <= 0)
         ? "Enter a valid Base price before saving Variations."
         : "";
@@ -1028,7 +1116,11 @@ export default function AdminProductEditorPage() {
           {product ? (
             <>
               {product.status === "draft" ? (
-                <button onClick={() => setPendingAction("activate")}>
+                <button
+                  type="button"
+                  disabled={basicsSaving}
+                  onClick={() => setPendingAction("activate")}
+                >
                   Activate
                 </button>
               ) : null}
@@ -1078,7 +1170,15 @@ export default function AdminProductEditorPage() {
         aria-live="polite"
         aria-atomic="true"
       >
-        {message ? <p className="success-message">{message}</p> : null}
+        {message ? (
+          <p
+            className={
+              messageTone === "warning" ? "warning-message" : "success-message"
+            }
+          >
+            {message}
+          </p>
+        ) : null}
       </div>
       {error ? (
         <div className="form-error" role="alert">
@@ -1112,6 +1212,7 @@ export default function AdminProductEditorPage() {
         brands={brands}
         onSubmit={basics}
         showProductInventory={showProductInventory}
+        showBasePrice={form.setType !== "custom" && variants.length === 0}
         setTypeLocked={Boolean(product && product.status !== "draft")}
         onSetTypeChange={changeSetType}
         onBasePriceChange={changeBasePrice}
@@ -1124,6 +1225,10 @@ export default function AdminProductEditorPage() {
               productId={product.id}
               items={setComponents}
               setItems={changeSetComponents}
+              pricing={form.customSetPricing}
+              setPricing={(customSetPricing) =>
+                setForm((current) => ({ ...current, customSetPricing }))
+              }
               issues={validationIssues}
               readOnly={product.status !== "draft"}
             />
@@ -1168,6 +1273,28 @@ export default function AdminProductEditorPage() {
                 images={product.images}
                 setVariants={setVariants}
                 basePriceCents={form.basePriceCents}
+                onBasePriceChange={(basePriceCents) => {
+                  if (
+                    basePriceCents === null &&
+                    variants.some(
+                      (variant) =>
+                        variant.isActive !== false &&
+                        variant.isRegularPriceOverridden === false
+                    ) &&
+                    !window.confirm(
+                      "Clear the automatic pricing basis? Current Automatic Variation prices will be preserved as Manual prices."
+                    )
+                  )
+                    return;
+                  changeBasePrice(basePriceCents);
+                  if (basePriceCents === null)
+                    setVariants((current) =>
+                      current.map((variant) => ({
+                        ...variant,
+                        isRegularPriceOverridden: true,
+                      }))
+                    );
+                }}
                 structureReadOnly={product.status !== "draft"}
                 readOnly={product.status === "archived"}
                 canDelete={
@@ -1266,15 +1393,15 @@ export default function AdminProductEditorPage() {
                 </p>
               ) : null}
             </section>
-          ) : (
+          ) : form.setType === "ready" ? (
             <section className="panel">
               <h2>Options and Variations</h2>
               <p>
-                Ready and Custom Sets use one Product SKU and cannot have active
+                A Ready Set is sold as one Product SKU and cannot have active
                 Options or Variations.
               </p>
             </section>
-          )}
+          ) : null}
           <ProductImageManager
             ref={productImageManagerRef}
             key={product.id}

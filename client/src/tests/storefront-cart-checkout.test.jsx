@@ -6,7 +6,8 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import StorefrontLayout from "../layouts/StorefrontLayout.jsx";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CartProvider, useCart } from "../context/CartContext.jsx";
 import StorefrontCartPage from "../pages/StorefrontCartPage.jsx";
@@ -47,7 +48,13 @@ const shell = {
 function renderPage(page) {
   return render(
     <MemoryRouter>
-      <CartProvider>{page}</CartProvider>
+      <CartProvider>
+        <Routes>
+          <Route element={<StorefrontLayout />}>
+            <Route path="*" element={page} />
+          </Route>
+        </Routes>
+      </CartProvider>
     </MemoryRouter>
   );
 }
@@ -85,6 +92,7 @@ describe("guest cart and checkout", () => {
       categories: [{ name: "Makeup", slug: "makeup", parentSlug: null }],
       brands: [{ name: "Moon", slug: "moon" }],
       storeDetails: { supportEmail: "help@example.test" },
+      publishedPolicySlugs: ["delivery", "privacy"],
     });
     storefrontApi.validateCart.mockImplementation(async (items) => ({
       ...shell,
@@ -462,9 +470,11 @@ describe("guest cart and checkout", () => {
     const currentCheckout = screen.getByRole("link", { name: "Checkout" });
     currentCheckout.focus();
     fireEvent.keyDown(currentCheckout, { key: "Tab" });
-    expect(
-      screen.getAllByRole("button", { name: "Close cart" })[1]
-    ).toHaveFocus();
+    // One control carries this name now: the backdrop no longer duplicates it.
+    expect(screen.getAllByRole("button", { name: "Close cart" })).toHaveLength(
+      1
+    );
+    expect(screen.getByRole("button", { name: "Close cart" })).toHaveFocus();
     await user.click(
       screen.getByRole("button", { name: "Add Rose Mist to cart" })
     );
@@ -478,7 +488,7 @@ describe("guest cart and checkout", () => {
     expect(trigger).toHaveFocus();
     expect(document.body.style.overflow).toBe("");
     await user.click(trigger);
-    await user.click(screen.getAllByRole("button", { name: "Close cart" })[0]);
+    await user.click(screen.getByRole("button", { name: "Close cart" }));
     expect(
       screen.queryByRole("dialog", { name: "Your cart" })
     ).not.toBeInTheDocument();
@@ -722,7 +732,10 @@ describe("guest cart and checkout", () => {
     await userEvent
       .setup()
       .click(screen.getByRole("button", { name: "Open navigation menu" }));
-    expect(await screen.findByRole("link", { name: "MAKEUP" })).toHaveAttribute(
+    // Both navigations are in the markup and the viewport range decides which
+    // is shown, so scope the assertion to the drawer this test opened.
+    const menu = await screen.findByRole("dialog", { name: "Main navigation" });
+    expect(within(menu).getByRole("link", { name: "Makeup" })).toHaveAttribute(
       "href",
       "/shop?category=makeup"
     );
@@ -858,5 +871,296 @@ describe("guest cart and checkout", () => {
       expect(screen.getByLabelText("Cart count")).toHaveTextContent("0")
     );
     expect(localStorage.getItem("cosmicBeauty.guestCart.v1")).toBe("[]");
+  });
+});
+
+/** Reaches the quantity handler directly, past any disabled attribute. */
+function CeilingProbe() {
+  const { items, updateQuantity, identity, maxQuantityFor } = useCart();
+  const key = items[0] ? identity(items[0]) : "";
+  return (
+    <>
+      <button type="button" onClick={() => updateQuantity(key, 9)}>
+        Force nine
+      </button>
+      <output aria-label="Live quantity">{items[0]?.quantity ?? 0}</output>
+      <output aria-label="Known ceiling">{String(maxQuantityFor(key))}</output>
+    </>
+  );
+}
+
+describe("cart quantity ceiling", () => {
+  const ceilingOf = (ceiling) => async (references) => ({
+    ...shell,
+    items: references.map((reference, index) => ({
+      ...row,
+      index,
+      reference,
+      effectiveQuantity: Math.min(reference.quantity, ceiling),
+      remainingQuantity: Math.max(
+        0,
+        ceiling - Math.min(reference.quantity, ceiling)
+      ),
+      canIncrement: reference.quantity < ceiling,
+      quantityAdjusted: reference.quantity > ceiling,
+      lineTotalCents: 2500 * Math.min(reference.quantity, ceiling),
+    })),
+    subtotalCents: 2500,
+    allPurchasable: true,
+  });
+  const increase = () =>
+    screen.getByRole("button", { name: /Increase .*quantity/i });
+
+  beforeEach(() => {
+    localStorage.clear();
+    vi.clearAllMocks();
+    localStorage.setItem("cosmicBeauty.guestCart.v1", JSON.stringify([item]));
+    storefrontApi.getLanding.mockResolvedValue(shell);
+    storefrontApi.getProducts.mockResolvedValue({ products: [] });
+  });
+
+  it("stops at the ceiling and never renders the unit beyond it", async () => {
+    const user = userEvent.setup();
+    storefrontApi.validateCart.mockImplementation(ceilingOf(3));
+    renderPage(<StorefrontCartPage />);
+    expect(await screen.findByText("Moon Serum")).toBeVisible();
+    expect(await screen.findByText("2 items remaining")).toBeVisible();
+
+    await user.click(increase());
+    expect(await screen.findByText("1 item remaining")).toBeVisible();
+    await user.click(increase());
+    expect(await screen.findByText("0 items remaining")).toBeVisible();
+    await waitFor(() => expect(increase()).toBeDisabled());
+    expect(screen.getByLabelText(/Quantity for/)).toHaveValue("3");
+  });
+
+  it("hides healthy stock on the Cart page while retaining the hard ceiling", async () => {
+    const user = userEvent.setup();
+    storefrontApi.validateCart.mockImplementation(ceilingOf(5));
+    renderPage(<StorefrontCartPage />);
+    expect(await screen.findByText("Moon Serum")).toBeVisible();
+    expect(screen.queryByText(/items? remaining/)).toBeNull();
+    expect(increase()).toBeEnabled();
+
+    await user.click(increase());
+    expect(await screen.findByText("3 items remaining")).toBeVisible();
+    for (let click = 0; click < 6; click += 1)
+      if (!increase().disabled) await user.click(increase());
+    await waitFor(() => expect(increase()).toBeDisabled());
+    expect(screen.getByLabelText(/Quantity for/)).toHaveValue("5");
+    expect(screen.getByText("0 items remaining")).toBeVisible();
+  });
+
+  it("clamps a burst of clicks to the ceiling", async () => {
+    const user = userEvent.setup();
+    storefrontApi.validateCart.mockImplementation(ceilingOf(3));
+    renderPage(<StorefrontCartPage />);
+    expect(await screen.findByText("2 items remaining")).toBeVisible();
+    for (let click = 0; click < 6; click += 1)
+      if (!increase().disabled) await user.click(increase());
+    await waitFor(() =>
+      expect(screen.getByLabelText(/Quantity for/)).toHaveValue("3")
+    );
+    expect(screen.queryByDisplayValue("4")).toBeNull();
+  });
+
+  it("refuses an overshoot in the handler, not only on the button", async () => {
+    const user = userEvent.setup();
+    storefrontApi.validateCart.mockImplementation(ceilingOf(3));
+    renderPage(
+      <>
+        <StorefrontCartPage />
+        <CeilingProbe />
+      </>
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText("Known ceiling")).toHaveTextContent("3")
+    );
+    await user.click(screen.getByRole("button", { name: "Force nine" }));
+    expect(screen.getByLabelText("Live quantity")).toHaveTextContent("3");
+  });
+
+  it("refuses an increase while no ceiling has been authorised", async () => {
+    const user = userEvent.setup();
+    // The first validation never answers, so nothing has authorised a unit.
+    storefrontApi.validateCart.mockReturnValue(new Promise(() => {}));
+    renderPage(
+      <>
+        <StorefrontCartPage />
+        <CeilingProbe />
+      </>
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText("Known ceiling")).toHaveTextContent("null")
+    );
+    await user.click(screen.getByRole("button", { name: "Force nine" }));
+    expect(screen.getByLabelText("Live quantity")).toHaveTextContent("1");
+    expect(increase()).toBeDisabled();
+  });
+
+  it("applies a ceiling the server later lowers", async () => {
+    const user = userEvent.setup();
+    storefrontApi.validateCart.mockImplementation(ceilingOf(3));
+    renderPage(<StorefrontCartPage />);
+    expect(await screen.findByText("2 items remaining")).toBeVisible();
+    await user.click(increase());
+    await waitFor(() =>
+      expect(screen.getByLabelText(/Quantity for/)).toHaveValue("2")
+    );
+
+    // Stock fell to one unit while the basket sat open.
+    storefrontApi.validateCart.mockImplementation(ceilingOf(1));
+    await user.click(screen.getByRole("button", { name: /Decrease/i }));
+    await waitFor(() =>
+      expect(screen.getByLabelText(/Quantity for/)).toHaveValue("1")
+    );
+    await waitFor(() => expect(increase()).toBeDisabled());
+    expect(screen.getByText("0 items remaining")).toBeVisible();
+  });
+});
+
+describe("checkout stock corrections", () => {
+  const fill = (user) => {
+    fireEvent.change(screen.getByLabelText(/Full Name/), {
+      target: { value: "Luna Moon" },
+    });
+    fireEvent.change(screen.getByLabelText(/WhatsApp Number/), {
+      target: { value: "70123456" },
+    });
+    fireEvent.change(screen.getByLabelText(/Email/), {
+      target: { value: "luna@example.test" },
+    });
+    fireEvent.change(screen.getByLabelText(/Delivery Address/), {
+      target: { value: "Main Street 10" },
+    });
+    fireEvent.change(screen.getByLabelText(/Area\/Region/), {
+      target: { value: "Beirut" },
+    });
+    return user.click(screen.getByRole("radio", { name: /Inside Beirut/ }));
+  };
+  const checkoutShell = (items, overrides = {}) => ({
+    ...shell,
+    items,
+    subtotalCents: 2500,
+    allPurchasable: true,
+    deliveryOptions: [{ id: "beirut", label: "Inside Beirut", feeCents: 500 }],
+    deliveryFeeCents: 500,
+    totalCents: 3000,
+    fieldErrors: {},
+    readyToPlace: true,
+    customer: {
+      fullName: "Luna Moon",
+      phone: "70123456",
+      email: "luna@example.test",
+      address: "Main Street 10",
+      area: "Beirut",
+      notes: "",
+    },
+    ...overrides,
+  });
+
+  beforeEach(() => {
+    localStorage.clear();
+    vi.clearAllMocks();
+    storefrontApi.getLanding.mockResolvedValue(shell);
+    storefrontApi.getProducts.mockResolvedValue({ products: [] });
+    // The provider revalidates the basket behind every Checkout render.
+    storefrontApi.validateCart.mockImplementation(async (references) => ({
+      ...shell,
+      items: references.map((reference, index) => ({
+        ...row,
+        index,
+        reference,
+        effectiveQuantity: reference.quantity,
+        remainingQuantity: 5,
+        canIncrement: true,
+      })),
+      subtotalCents: 2500,
+      allPurchasable: true,
+    }));
+  });
+
+  it("refuses to place a reduced quantity silently", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem(
+      "cosmicBeauty.guestCart.v1",
+      JSON.stringify([{ ...item, quantity: 3 }])
+    );
+    // Three units are available while the form is filled in.
+    let stock = 3;
+    storefrontApi.validateCheckout.mockImplementation(async (payload) =>
+      checkoutShell([
+        {
+          ...row,
+          reference: payload.items[0],
+          effectiveQuantity: Math.min(payload.items[0].quantity, stock),
+          remainingQuantity: Math.max(
+            0,
+            stock - Math.min(payload.items[0].quantity, stock)
+          ),
+          quantityAdjusted: payload.items[0].quantity > stock,
+          canIncrement: payload.items[0].quantity < stock,
+        },
+      ])
+    );
+    renderPage(<StorefrontCheckoutPage />);
+    await screen.findByRole("heading", { name: "Customer" });
+    await fill(user);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Place Order" })).toBeEnabled()
+    );
+    // Someone else takes the last two units in the moment before submitting.
+    stock = 1;
+    await user.click(screen.getByRole("button", { name: "Place Order" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Only 1 item is currently available"
+    );
+    expect(storefrontApi.placeOrder).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(
+        JSON.parse(localStorage.getItem("cosmicBeauty.guestCart.v1"))[0]
+          .quantity
+      ).toBe(1)
+    );
+  });
+
+  it("carries Custom Set component selections into the placement", async () => {
+    const user = userEvent.setup();
+    const componentSelections = [
+      {
+        groupId: "c0000000-0000-4000-8000-000000000001",
+        sku: "GOLI-60",
+      },
+    ];
+    const setItem = { ...item, slug: "cosmic-set", componentSelections };
+    localStorage.setItem(
+      "cosmicBeauty.guestCart.v1",
+      JSON.stringify([setItem])
+    );
+    storefrontApi.validateCheckout.mockImplementation(async (payload) =>
+      checkoutShell([
+        {
+          ...row,
+          reference: payload.items[0],
+          effectiveQuantity: payload.items[0].quantity,
+          remainingQuantity: 2,
+          canIncrement: true,
+        },
+      ])
+    );
+    renderPage(<StorefrontCheckoutPage />);
+    await screen.findByRole("heading", { name: "Customer" });
+    await fill(user);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Place Order" })).toBeEnabled()
+    );
+    await user.click(screen.getByRole("button", { name: "Place Order" }));
+    await waitFor(() =>
+      expect(storefrontApi.placeOrder).toHaveBeenCalledOnce()
+    );
+    expect(storefrontApi.placeOrder.mock.calls[0][0].items).toEqual([
+      { slug: "cosmic-set", quantity: 1, selections: [], componentSelections },
+    ]);
   });
 });

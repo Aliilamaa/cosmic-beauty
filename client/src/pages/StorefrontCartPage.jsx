@@ -1,9 +1,12 @@
-import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import StorefrontFooter from "../components/StorefrontFooter.jsx";
-import StorefrontHeader from "../components/StorefrontHeader.jsx";
+import PageTitle from "../components/PageTitle.jsx";
 import { useCart } from "../context/CartContext.jsx";
 import * as storefrontApi from "../services/storefrontApi.js";
+import {
+  quantityState,
+  remainingLabel,
+  shouldShowRemaining,
+} from "../utils/cartQuantity.js";
 import { centsToDollars } from "../utils/money.js";
 
 const money = (value) => `USD ${centsToDollars(value)}`;
@@ -16,34 +19,15 @@ export default function StorefrontCartPage() {
     identity,
     validation,
     retryValidation,
+    maxQuantityFor,
+    remainingFor,
   } = useCart();
-  const [emptyShell, setEmptyShell] = useState(null);
-  useEffect(() => {
-    if (items.length) return undefined;
-    let active = true;
-    storefrontApi.getLanding().then(
-      (data) => active && setEmptyShell(data),
-      () => active && setEmptyShell(null)
-    );
-    return () => {
-      active = false;
-    };
-  }, [items]);
   const data = validation.data;
-  const navigation = data?.navigation ?? {
-    categories: emptyShell?.categories ?? [],
-    brands: emptyShell?.brands ?? [],
-  };
   const rows = data?.items ?? [];
-  const storeDetails = data?.storeDetails ?? emptyShell?.storeDetails;
   return (
-    <div className="storefront-page">
-      <StorefrontHeader
-        categories={navigation.categories}
-        brands={navigation.brands}
-        instagramUrl={storeDetails?.instagramUrl}
-      />
-      <main className="storefront-cart-page">
+    <>
+      <PageTitle section="Cart" />
+      <main id="main" className="storefront-cart-page">
         <div className="storefront-cart-heading">
           <h1>Your Cart</h1>
           {items.length ? (
@@ -84,6 +68,13 @@ export default function StorefrontCartPage() {
                     (candidate) => candidate.index === index
                   );
                   const key = identity(item);
+                  const quantity = quantityState({
+                    key,
+                    quantity: item.quantity,
+                    row,
+                    maxQuantityFor,
+                    remainingFor,
+                  });
                   return (
                     <article
                       className={`storefront-cart-line ${row?.status === "unavailable" ? "is-invalid" : ""}`}
@@ -119,6 +110,16 @@ export default function StorefrontCartPage() {
                             {row.selections
                               .map(
                                 (value) => `${value.optionName}: ${value.value}`
+                              )
+                              .join(" · ")}
+                          </p>
+                        ) : null}
+                        {row?.componentSelections?.length ? (
+                          <p>
+                            {row.componentSelections
+                              .map(
+                                (choice) =>
+                                  `${choice.groupName}: ${choice.productName}`
                               )
                               .join(" · ")}
                           </p>
@@ -162,9 +163,7 @@ export default function StorefrontCartPage() {
                           <button
                             type="button"
                             aria-label={`Increase ${row?.product?.name || "item"} quantity`}
-                            disabled={
-                              item.quantity >= 99 || row?.canIncrement === false
-                            }
+                            disabled={quantity.atMax}
                             onClick={() =>
                               updateQuantity(key, item.quantity + 1)
                             }
@@ -172,6 +171,16 @@ export default function StorefrontCartPage() {
                             +
                           </button>
                         </div>
+                        {shouldShowRemaining(quantity.remaining) ? (
+                          <p
+                            className="storefront-quantity-remaining"
+                            aria-live="polite"
+                          >
+                            <strong>
+                              {remainingLabel(quantity.remaining)}
+                            </strong>
+                          </p>
+                        ) : null}
                       </div>
                       <div className="storefront-cart-line-end">
                         <button type="button" onClick={() => removeItem(key)}>
@@ -192,7 +201,9 @@ export default function StorefrontCartPage() {
                   <strong>{money(data?.subtotalCents ?? 0)}</strong>
                 </div>
                 <p>Delivery is calculated at checkout.</p>
-                {data?.allPurchasable && !validation.loading ? (
+                {data?.allPurchasable &&
+                !validation.loading &&
+                !validation.error ? (
                   <Link className="storefront-primary-action" to="/checkout">
                     PROCEED TO CHECKOUT
                   </Link>
@@ -210,10 +221,6 @@ export default function StorefrontCartPage() {
           </>
         )}
       </main>
-      <StorefrontFooter
-        storeDetails={storeDetails}
-        publishedPolicySlugs={emptyShell?.publishedPolicySlugs}
-      />
-    </div>
+    </>
   );
 }

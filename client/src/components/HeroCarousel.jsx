@@ -71,9 +71,6 @@ export default function HeroCarousel({ slides = [], homepage = null }) {
             fetchPriority="high"
           />
         </div>
-        <div className="storefront-hero-wordmark" aria-hidden="true">
-          {homepage.heading}
-        </div>
         <div className="storefront-hero-content">
           {homepage.kicker ? (
             <p className="storefront-kicker">{homepage.kicker}</p>
@@ -151,9 +148,6 @@ export default function HeroCarousel({ slides = [], homepage = null }) {
         )}
       </div>
 
-      <div className="storefront-hero-wordmark" aria-hidden="true">
-        {homepage?.heading ?? "COSMIC BEAUTY"}
-      </div>
       <div className="storefront-hero-content">
         {(homepage?.kicker ?? "AUTHENTIC BEAUTY, CURATED IN LEBANON") ? (
           <p className="storefront-kicker">

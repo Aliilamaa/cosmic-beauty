@@ -493,7 +493,7 @@ function detailPool({
       if (sql.includes("FROM product_quick_facts"))
         return { rows: [{ label: "Finish", value: "Dewy" }] };
       if (sql.includes("WITH origin AS")) return { rows: [] };
-      if (sql.includes("SELECT relation.required_quantity"))
+      if (sql.includes("FROM custom_set_component_groups group_row"))
         return { rows: components };
       if (sql.includes("FROM product_images") && sql.includes("product_id=$1"))
         return {
@@ -542,6 +542,7 @@ function detailPool({
               regular_price_cents: 3200,
               sale_price_cents: 2800,
               image_id: "30000000-0000-4000-8000-000000000002",
+              sellable_units: 3,
               available: true,
               option_type_id: "type-size",
               option_value_id: "value-small",
@@ -551,6 +552,7 @@ function detailPool({
               regular_price_cents: 3500,
               sale_price_cents: null,
               image_id: null,
+              sellable_units: 0,
               available: false,
               option_type_id: "type-size",
               option_value_id: "value-large",
@@ -595,6 +597,7 @@ test("product detail is a sanitized consistent projection for configurable produ
     regularPriceCents: 3200,
     salePriceCents: 2800,
     available: true,
+    maxQuantity: 3,
     imageId: "30000000-0000-4000-8000-000000000002",
   });
   for (const forbidden of [
@@ -649,33 +652,54 @@ test("simple, Ready Set, and Custom Set detail shapes preserve public boundaries
   }).getProduct("moon-serum");
   assert.equal(ready.product.setType, "ready");
   assert.deepEqual(ready.product.setComponents, []);
-  const custom = await createStorefrontService({
-    pool: detailPool({
-      productOverrides: { sellable_mode: "simple", set_type: "custom" },
-      components: [
-        {
-          product_name: "Lip Color",
-          selection_label: "Shade = Rose",
-          required_quantity: 2,
-          primary_image_id: "30000000-0000-4000-8000-000000000009",
-          primary_image_version: 3,
-          primary_image_alt_text: "Rose lip color",
-        },
-      ],
-    }),
-  }).getProduct("moon-serum");
-  assert.deepEqual(custom.product.setComponents, [
-    {
-      displayName: "Lip Color — Shade = Rose",
-      requiredQuantity: 2,
-      primaryImage: {
-        id: "30000000-0000-4000-8000-000000000009",
-        version: 3,
-        altText: "Rose lip color",
+  const customPool = detailPool({
+    productOverrides: { sellable_mode: "simple", set_type: "custom" },
+    components: [
+      {
+        group_id: "40000000-0000-4000-8000-000000000001",
+        group_name: "Choose lip color",
+        group_order: 0,
+        choice_order: 0,
+        component_sku: "LIP-ROSE",
+        product_name: "Lip Color",
+        selection_label: "Shade = Rose",
+        required_quantity: 2,
+        primary_image_id: "30000000-0000-4000-8000-000000000009",
+        primary_image_version: 3,
+        primary_image_alt_text: "Rose lip color",
+        effective_price_cents: 1200,
+        available_quantity: 4,
       },
-    },
-  ]);
+    ],
+  });
+  const custom = await createStorefrontService({ pool: customPool }).getProduct(
+    "moon-serum"
+  );
+  assert.deepEqual(custom.product.setComponents, []);
   assert.equal(JSON.stringify(custom).includes("component_sku"), false);
+  assert.equal(custom.product.customSetGroups[0].name, "Choose lip color");
+  const [choice] = custom.product.customSetGroups[0].choices;
+  assert.equal(choice.sku, "LIP-ROSE");
+  /* The product name and the option label travel separately so a component
+     can be presented as a named item with its variant beneath it. */
+  assert.equal(choice.productName, "Lip Color");
+  assert.equal(choice.optionLabel, "Shade = Rose");
+  assert.equal(choice.displayName, "Lip Color — Shade = Rose");
+  assert.deepEqual(choice.primaryImage, {
+    id: "30000000-0000-4000-8000-000000000009",
+    version: 3,
+    altText: "Rose lip color",
+  });
+  /* Component imagery resolves the variant's own image ahead of the owning
+     product's primary image. */
+  const componentSql = customPool.queries.find(({ sql }) =>
+    sql.startsWith("SELECT group_row.id group_id")
+  ).sql;
+  assert.match(componentSql, /product_image[.]id=variant[.]gallery_image_id/);
+  assert.match(
+    componentSql,
+    /ORDER BY COALESCE\(product_image[.]id=variant[.]gallery_image_id,false\) DESC/
+  );
 });
 
 test("cart validation authoritatively prices a simple line in one read-only snapshot", async () => {

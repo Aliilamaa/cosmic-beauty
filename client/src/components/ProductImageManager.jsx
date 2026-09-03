@@ -266,6 +266,7 @@ const ProductImageManager = forwardRef(function ProductImageManager(
     () => ({
       focusImageControl,
       isOrderDirty: () => orderDirtyRef.current,
+      imageIds: () => activeImages.map((image) => image.id),
       async saveOrder(expectedVersion) {
         if (!orderDirtyRef.current) return { productVersion: expectedVersion };
         const result = await reorderProductImages(

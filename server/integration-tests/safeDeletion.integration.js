@@ -432,6 +432,7 @@ test(
         /rollback would risk inventory history loss/i
       );
       await migrate("up", 2);
+      await migrate("up", total - 12);
       const reused = await productService.createVariant(
         rollbackProduct.id,
         {
@@ -1213,6 +1214,97 @@ test(
         variants: 0,
         options: 0,
       });
+
+      /* A Draft that never held Simple stock has nothing to conserve, so each
+         new Variation takes its own independent starting stock. */
+      const freshProduct = await productService.createProduct(
+          {
+            name: "Fresh Configurable Draft",
+            slug: "fresh-configurable-draft",
+            brandId,
+            categoryId,
+            description: "A Draft given Variations before it ever held stock.",
+            basePriceCents: 2500,
+            sellableMode: "simple",
+            simpleSku: "FRESH-CONFIG-00",
+            simpleSalePriceCents: null,
+            simpleLowStockThreshold: null,
+          },
+          actorUserId
+        ),
+        freshOptionTypeId = createId(),
+        freshFirstValueId = createId(),
+        freshSecondValueId = createId(),
+        freshFirstVariantId = createId(),
+        freshSecondVariantId = createId(),
+        freshConfiguration = {
+          optionTypes: [
+            {
+              id: freshOptionTypeId,
+              name: "Size",
+              isActive: true,
+              values: [
+                {
+                  id: freshFirstValueId,
+                  value: "60 Gummies",
+                  isActive: true,
+                  priceAdjustmentCents: 0,
+                },
+                {
+                  id: freshSecondValueId,
+                  value: "120 Gummies",
+                  isActive: true,
+                  priceAdjustmentCents: 1000,
+                },
+              ],
+            },
+          ],
+          variants: [
+            {
+              id: freshFirstVariantId,
+              sku: "FRESH-CONFIG-60",
+              regularPriceCents: null,
+              isRegularPriceOverridden: false,
+              salePriceCents: null,
+              isDefault: false,
+              isActive: true,
+              optionValueIds: [freshFirstValueId],
+            },
+            {
+              id: freshSecondVariantId,
+              sku: "FRESH-CONFIG-120",
+              regularPriceCents: null,
+              isRegularPriceOverridden: false,
+              salePriceCents: null,
+              isDefault: false,
+              isActive: true,
+              optionValueIds: [freshSecondValueId],
+            },
+          ],
+        };
+      await productService.replaceConfiguration(
+        freshProduct.id,
+        {
+          ...freshConfiguration,
+          version: freshProduct.version,
+          stockAllocations: [
+            { variantId: freshFirstVariantId, quantity: 5 },
+            { variantId: freshSecondVariantId, quantity: 3 },
+          ],
+        },
+        actorUserId
+      );
+      const freshConfigured = await productService.getProduct(freshProduct.id);
+      assert.equal(freshConfigured.sellableMode, "configurable");
+      assert.deepEqual(
+        Object.fromEntries(
+          freshConfigured.variants.map((variant) => [
+            variant.sku,
+            variant.onHandQuantity,
+          ])
+        ),
+        { "FRESH-CONFIG-60": 5, "FRESH-CONFIG-120": 3 }
+      );
       const firstConfiguration = await productService.replaceConfiguration(
         simpleProduct.id,
         {
@@ -1608,6 +1700,7 @@ test(
         ).rows[0].count,
         1
       );
+      await migrate("down", total - 12);
       await assert.rejects(
         migrate("down", 2),
         /rollback would lose or misrepresent Simple-product inventory history/i

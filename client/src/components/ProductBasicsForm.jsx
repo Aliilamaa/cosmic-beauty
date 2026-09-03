@@ -7,6 +7,7 @@ export default function ProductBasicsForm({
   brands,
   onSubmit,
   showProductInventory = true,
+  showBasePrice = true,
   setTypeLocked = false,
   onSetTypeChange,
   onBasePriceChange,
@@ -93,23 +94,25 @@ export default function ProductBasicsForm({
             />
           </FormField>
         ) : null}
-        <FormField label="Base price (USD)">
-          <CurrencyInput
-            label="Base price (USD)"
-            describedBy="base-price-help"
-            optional
-            value={form.basePriceCents}
-            onChange={(basePriceCents) => {
-              if (onBasePriceChange) onBasePriceChange(basePriceCents);
-              else setForm({ ...form, basePriceCents });
-            }}
-          />
-          <small id="base-price-help" className="block-muted">
-            A skeletal Draft may leave this blank. A positive base price is
-            required before a sellable item can be saved or the product
-            activated.
-          </small>
-        </FormField>
+        {showBasePrice ? (
+          <FormField label="Base price (USD)">
+            <CurrencyInput
+              label="Base price (USD)"
+              describedBy="base-price-help"
+              optional
+              value={form.basePriceCents}
+              onChange={(basePriceCents) => {
+                if (onBasePriceChange) onBasePriceChange(basePriceCents);
+                else setForm({ ...form, basePriceCents });
+              }}
+            />
+            <small id="base-price-help" className="block-muted">
+              A skeletal Draft may leave this blank. A positive base price is
+              required before a sellable item can be saved or the product
+              activated.
+            </small>
+          </FormField>
+        ) : null}
         <FormField
           label="Set & Bundles"
           error={issue("setType")?.message}

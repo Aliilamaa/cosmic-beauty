@@ -1,5 +1,6 @@
 import { AppError } from "../utils/appError.js";
 import { PUBLIC_AVAILABLE_QUANTITY_SQL } from "../utils/storefrontAvailabilitySql.js";
+import { priceCustomSet } from "../utils/customSetPricing.js";
 import {
   publicBrandSlugs,
   publicCategoryViews,
@@ -9,6 +10,7 @@ import {
 const MAX_LINES = 50;
 const MAX_QUANTITY = 99;
 const MAX_SELECTIONS = 5;
+const MAX_COMPONENT_SELECTIONS = 20;
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -36,7 +38,11 @@ function parseItems(input) {
   return input.items.map((item) => {
     if (!item || typeof item !== "object" || Array.isArray(item)) fail();
     const keys = Object.keys(item);
-    if (!keys.every((key) => ["slug", "quantity", "selections"].includes(key)))
+    if (
+      !keys.every((key) =>
+        ["slug", "quantity", "selections", "componentSelections"].includes(key)
+      )
+    )
       fail();
     if (!keys.includes("slug") || !keys.includes("quantity")) fail();
     if (
@@ -73,10 +79,43 @@ function parseItems(input) {
         };
       })
       .sort((a, b) => a.optionTypeId.localeCompare(b.optionTypeId));
-    const identity = `${item.slug}:${canonical.map((value) => `${value.optionTypeId}=${value.optionValueId}`).join(",")}`;
+    const componentSelections = item.componentSelections ?? [];
+    if (
+      !Array.isArray(componentSelections) ||
+      componentSelections.length > MAX_COMPONENT_SELECTIONS
+    )
+      fail();
+    const groupIds = new Set();
+    const canonicalComponents = componentSelections
+      .map((selection) => {
+        if (
+          !exactKeys(selection, ["groupId", "sku"]) ||
+          !UUID_PATTERN.test(selection.groupId)
+        )
+          fail();
+        const groupId = selection.groupId.toLowerCase();
+        if (groupIds.has(groupId))
+          fail("Cart item contains duplicate Custom Set groups.");
+        groupIds.add(groupId);
+        return {
+          groupId,
+          sku:
+            typeof selection.sku === "string"
+              ? selection.sku.trim().toUpperCase()
+              : "",
+        };
+      })
+      .sort((a, b) => a.groupId.localeCompare(b.groupId));
+    if (canonicalComponents.some(({ sku }) => !sku || sku.length > 64)) fail();
+    const identity = `${item.slug}:${canonical.map((value) => `${value.optionTypeId}=${value.optionValueId}`).join(",")}:${canonicalComponents.map((value) => `${value.groupId}=${value.sku}`).join(",")}`;
     if (identities.has(identity)) fail("Cart contains duplicate items.");
     identities.add(identity);
-    return { slug: item.slug, quantity: item.quantity, selections: canonical };
+    return {
+      slug: item.slug,
+      quantity: item.quantity,
+      selections: canonical,
+      componentSelections: canonicalComponents,
+    };
   });
 }
 
@@ -135,6 +174,7 @@ function unavailable(
     message,
     product,
     selections: [],
+    componentSelections: [],
     regularPriceCents: null,
     salePriceCents: null,
     unitPriceCents: null,
@@ -142,6 +182,7 @@ function unavailable(
     effectiveQuantity: null,
     quantityAdjusted: false,
     canIncrement: false,
+    remainingQuantity: 0,
   };
 }
 
@@ -161,7 +202,8 @@ export async function validateCartOnClient(client, items) {
     const productResult = await client.query(
       `SELECT product.id,product.slug,product.name,product.brand_id,brand.name brand_name,
               product.sellable_mode,product.set_type,product.base_price_cents,
-              product.simple_sale_price_cents,
+              product.simple_sale_price_cents,product.custom_set_pricing_mode,
+              product.custom_set_discount_basis_points,product.custom_set_manual_price_cents,
               image.id primary_image_id,image.version primary_image_version,image.alt_text primary_image_alt_text,
               (${PUBLIC_AVAILABLE_QUANTITY_SQL})::integer available_quantity
          FROM catalog_products product
@@ -195,6 +237,8 @@ export async function validateCartOnClient(client, items) {
     let salePrice = product.simple_sale_price_cents;
     let availableQuantity = Number(product.available_quantity ?? 0);
     let selectedLabels = [];
+    let selectedComponents = [];
+    let customSetPricing = null;
     if (product.sellable_mode === "configurable") {
       if (!item.selections.length) {
         rows.push(
@@ -260,7 +304,128 @@ export async function validateCartOnClient(client, items) {
       availableQuantity = variant.available_quantity;
       selectedLabels = variant.selections;
       presentation.primaryImage = image(variant);
-    } else if (item.selections.length) {
+    } else if (product.set_type === "custom") {
+      if (item.selections.length) {
+        rows.push(
+          unavailable(
+            index,
+            item,
+            "This product does not use Options.",
+            "CART_VARIATION_INVALID",
+            presentation
+          )
+        );
+        continue;
+      }
+      const choices = await client.query(
+        `SELECT group_row.id group_id,group_row.name group_name,group_row.required_quantity,
+                choice.component_sku,registry.product_id,registry.variant_id,
+                COALESCE(simple_product.name,variant_product.name) product_name,
+                COALESCE(variant.sale_price_cents,variant.regular_price_cents,
+                         simple_product.simple_sale_price_cents,simple_product.base_price_cents) effective_price_cents,
+                CASE WHEN registry.product_id IS NOT NULL THEN simple_product.status='active' AND simple_product.sellable_mode='simple' AND simple_product.set_type<>'custom'
+                     ELSE variant.is_active AND variant_product.status='active' AND variant_product.sellable_mode='configurable' END eligible,
+                CASE WHEN registry.product_id IS NOT NULL THEN COALESCE(simple_level.available_quantity,0)
+                     ELSE COALESCE(variant_level.available_quantity,0) END available_quantity
+           FROM custom_set_component_groups group_row
+           JOIN custom_set_group_choices choice ON choice.group_id=group_row.id
+           JOIN catalog_skus registry ON registry.sku=choice.component_sku
+           LEFT JOIN catalog_products simple_product ON simple_product.id=registry.product_id
+           LEFT JOIN simple_inventory_levels simple_level ON simple_level.product_id=simple_product.id
+           LEFT JOIN product_variants variant ON variant.id=registry.variant_id
+           LEFT JOIN inventory_levels variant_level ON variant_level.variant_id=variant.id
+           LEFT JOIN catalog_products variant_product ON variant_product.id=variant.product_id
+          WHERE group_row.custom_set_product_id=$1
+          ORDER BY group_row.display_order,choice.display_order`,
+        [product.id]
+      );
+      const groups = new Map();
+      for (const choice of choices.rows) {
+        if (!groups.has(choice.group_id)) groups.set(choice.group_id, []);
+        groups.get(choice.group_id).push(choice);
+      }
+      if (!groups.size || item.componentSelections.length !== groups.size) {
+        rows.push(
+          unavailable(
+            index,
+            item,
+            "Complete every Custom Set choice before adding this item.",
+            "CART_SET_SELECTION_INVALID",
+            presentation
+          )
+        );
+        continue;
+      }
+      const requiredBySku = new Map();
+      let componentTotal = 0;
+      let invalidSelection = false;
+      for (const selection of item.componentSelections) {
+        const choice = groups
+          .get(selection.groupId)
+          ?.find((row) => row.component_sku === selection.sku);
+        if (
+          !choice ||
+          !choice.eligible ||
+          !Number.isSafeInteger(choice.effective_price_cents) ||
+          choice.effective_price_cents <= 0
+        ) {
+          invalidSelection = true;
+          break;
+        }
+        requiredBySku.set(
+          choice.component_sku,
+          (requiredBySku.get(choice.component_sku) ?? 0) +
+            choice.required_quantity
+        );
+        componentTotal +=
+          choice.effective_price_cents * choice.required_quantity;
+        selectedComponents.push({
+          groupId: choice.group_id,
+          groupName: choice.group_name,
+          sku: choice.component_sku,
+          productName: choice.product_name,
+          requiredQuantity: choice.required_quantity,
+          effectivePriceCents: choice.effective_price_cents,
+        });
+      }
+      if (invalidSelection) {
+        rows.push(
+          unavailable(
+            index,
+            item,
+            "A selected Custom Set choice is no longer available.",
+            "CART_SET_SELECTION_INVALID",
+            presentation
+          )
+        );
+        continue;
+      }
+      availableQuantity = Math.min(
+        ...selectedComponents.map((choice) => {
+          const row = choices.rows.find(
+            (candidate) =>
+              candidate.group_id === choice.groupId &&
+              candidate.component_sku === choice.sku
+          );
+          return Math.floor(
+            Number(row.available_quantity) / requiredBySku.get(choice.sku)
+          );
+        })
+      );
+      const pricingInput = {
+        mode: product.custom_set_pricing_mode,
+        discountBasisPoints: product.custom_set_discount_basis_points,
+        manualPriceCents: product.custom_set_manual_price_cents,
+      };
+      const priced = priceCustomSet(componentTotal, pricingInput);
+      regularPrice = componentTotal;
+      salePrice = pricingInput.mode === "automatic" ? null : priced;
+      customSetPricing = {
+        ...pricingInput,
+        componentTotalCents: componentTotal,
+        unitPriceCents: priced,
+      };
+    } else if (item.selections.length || item.componentSelections.length) {
       rows.push(
         unavailable(
           index,
@@ -300,6 +465,8 @@ export async function validateCartOnClient(client, items) {
       message: null,
       product: presentation,
       selections: selectedLabels,
+      componentSelections: selectedComponents,
+      customSetPricing,
       regularPriceCents: regularPrice,
       salePriceCents: salePrice,
       unitPriceCents: unitPrice,
@@ -309,6 +476,16 @@ export async function validateCartOnClient(client, items) {
       canIncrement:
         effectiveQuantity < availableQuantity &&
         effectiveQuantity < MAX_QUANTITY,
+      // How many further units of THIS line the customer may still add,
+      // relative to the quantity already in their basket. It is deliberately
+      // not the stock level: browse and product surfaces still expose only a
+      // boolean, and this figure only reaches someone who already holds the
+      // item. Capped by the per-line maximum so it never reports headroom the
+      // basket rules would refuse anyway.
+      remainingQuantity: Math.max(
+        0,
+        Math.min(availableQuantity, MAX_QUANTITY) - effectiveQuantity
+      ),
     });
   }
   const subtotalCents = rows.reduce(

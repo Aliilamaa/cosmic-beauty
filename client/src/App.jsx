@@ -4,6 +4,7 @@ import AdminOnlyRoute from "./components/AdminOnlyRoute.jsx";
 import ProtectedRoute from "./components/ProtectedRoute.jsx";
 import { AuthProvider } from "./context/AuthContext.jsx";
 import AdminLayout from "./layouts/AdminLayout.jsx";
+import StorefrontLayout from "./layouts/StorefrontLayout.jsx";
 import AdminForbiddenPage from "./pages/AdminForbiddenPage.jsx";
 import AdminLoginPage from "./pages/AdminLoginPage.jsx";
 import AdminNotFoundPage from "./pages/AdminNotFoundPage.jsx";
@@ -48,53 +49,64 @@ function App() {
   return (
     <CartProvider>
       <Routes>
-        <Route path="/" element={<StorefrontLandingPage />} />
-        <Route path="/shop" element={<StorefrontShopPage />} />
-        <Route path="/products/:slug" element={<StorefrontProductPage />} />
-        <Route path="/cart" element={<StorefrontCartPage />} />
-        <Route path="/checkout" element={<StorefrontCheckoutPage />} />
-        <Route
-          path="/order-confirmation"
-          element={<StorefrontOrderConfirmationPage />}
-        />
-        <Route path="/about" element={<StorefrontAboutPage />} />
-        <Route
-          path="/delivery-policy"
-          element={
-            <StorefrontPolicyPage
-              slug="delivery"
-              fallbackTitle="Delivery Policy"
-            />
-          }
-        />
-        <Route
-          path="/cancellation-refund-policy"
-          element={
-            <StorefrontPolicyPage
-              slug="cancellation-refund"
-              fallbackTitle="Cancellation and Refund Policy"
-            />
-          }
-        />
-        <Route
-          path="/privacy-policy"
-          element={
-            <StorefrontPolicyPage
-              slug="privacy"
-              fallbackTitle="Privacy Policy"
-            />
-          }
-        />
-        <Route
-          path="/terms"
-          element={
-            <StorefrontPolicyPage
-              slug="terms"
-              fallbackTitle="Terms and Conditions"
-            />
-          }
-        />
-        <Route path="/track-order" element={<StorefrontTrackOrderPage />} />
+        <Route element={<StorefrontLayout />}>
+          <Route path="/" element={<StorefrontLandingPage />} />
+          <Route path="/shop" element={<StorefrontShopPage />} />
+          <Route path="/products/:slug" element={<StorefrontProductPage />} />
+          <Route path="/cart" element={<StorefrontCartPage />} />
+          <Route path="/checkout" element={<StorefrontCheckoutPage />} />
+          <Route
+            path="/order-confirmation"
+            element={<StorefrontOrderConfirmationPage />}
+          />
+          <Route path="/about" element={<StorefrontAboutPage />} />
+          <Route
+            path="/delivery-policy"
+            element={
+              <StorefrontPolicyPage
+                slug="delivery"
+                fallbackTitle="Delivery Policy"
+              />
+            }
+          />
+          <Route
+            path="/cancellation-refund-policy"
+            element={
+              <StorefrontPolicyPage
+                slug="cancellation-refund"
+                fallbackTitle="Cancellation and Refund Policy"
+              />
+            }
+          />
+          <Route
+            path="/privacy-policy"
+            element={
+              <StorefrontPolicyPage
+                slug="privacy"
+                fallbackTitle="Privacy Policy"
+              />
+            }
+          />
+          <Route
+            path="/terms"
+            element={
+              <StorefrontPolicyPage
+                slug="terms"
+                fallbackTitle="Terms and Conditions"
+              />
+            }
+          />
+          <Route path="/track-order" element={<StorefrontTrackOrderPage />} />
+          <Route
+            path="*"
+            element={
+              <StorefrontMessagePage
+                title="Page not found"
+                message="The page you requested does not exist."
+              />
+            }
+          />
+        </Route>
         <Route path="/admin" element={<AdminAuthBoundary />}>
           <Route path="login" element={<AdminLoginPage />} />
           <Route path="forgot-password" element={<ForgotPasswordPage />} />
@@ -135,15 +147,6 @@ function App() {
           </Route>
           <Route path="*" element={<AdminNotFoundPage />} />
         </Route>
-        <Route
-          path="*"
-          element={
-            <StorefrontMessagePage
-              title="Page not found"
-              message="The page you requested does not exist."
-            />
-          }
-        />
       </Routes>
     </CartProvider>
   );

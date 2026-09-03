@@ -14,12 +14,14 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
+import StorefrontLayout from "../layouts/StorefrontLayout.jsx";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import StorefrontShopPage from "../pages/StorefrontShopPage.jsx";
 import * as storefrontApi from "../services/storefrontApi.js";
 
 vi.mock("../services/storefrontApi.js", () => ({
   getProducts: vi.fn(),
+  getLanding: vi.fn(),
   storefrontImageUrl: vi.fn(
     (id, rendition, version) =>
       `/api/storefront/images/${id}/${rendition}?v=${version}`
@@ -130,21 +132,30 @@ function renderShop(initialEntry = "/shop") {
   return render(
     <MemoryRouter initialEntries={[initialEntry]}>
       <Routes>
-        <Route
-          path="/shop"
-          element={
-            <>
-              <StorefrontShopPage />
-              <LocationProbe />
-            </>
-          }
-        />
+        <Route element={<StorefrontLayout />}>
+          <Route
+            path="/shop"
+            element={
+              <>
+                <StorefrontShopPage />
+                <LocationProbe />
+              </>
+            }
+          />
+        </Route>
       </Routes>
     </MemoryRouter>
   );
 }
 
 beforeEach(() => {
+  // The shell fetches its own navigation data now that it is a layout.
+  storefrontApi.getLanding.mockResolvedValue({
+    categories: [],
+    brands: [],
+    storeDetails: null,
+    publishedPolicySlugs: ["delivery", "privacy"],
+  });
   vi.clearAllMocks();
   storefrontApi.getProducts.mockImplementation(async (filters) =>
     response(filters)

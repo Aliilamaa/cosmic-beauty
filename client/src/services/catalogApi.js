@@ -44,6 +44,8 @@ export const listProducts = (filters = {}) => {
 };
 export const getProduct = (id) =>
   apiRequest(`/api/admin/catalog/products/${id}`);
+export const getProductActivationIssues = (id) =>
+  apiRequest(`/api/admin/catalog/products/${id}/activation-issues`);
 export const createProduct = (body) =>
   apiRequest("/api/admin/catalog/products", { method: "POST", body });
 export const updateProduct = (id, body) =>
@@ -117,10 +119,10 @@ export const saveSetConfiguration = (id, body) =>
     method: "PUT",
     body,
   });
-export const transitionProduct = (id, action, version) =>
+export const transitionProduct = (id, action, version, edits = undefined) =>
   apiRequest(`/api/admin/catalog/products/${id}/${action}`, {
     method: "POST",
-    body: { version },
+    body: { version, ...(edits === undefined ? {} : { edits }) },
   });
 export const getSimilarProducts = (id) =>
   apiRequest(`/api/admin/catalog/products/${id}/similar`);

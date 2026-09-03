@@ -1,0 +1,287 @@
+/* Cosmic Beauty design tokens.
+
+   Three layers, in this order:
+
+     1. Primitives  — raw scales. Context-free, never used directly by a
+        component rule.
+     2. Semantic    — roles. Defined here at :root and resolved to the Admin
+        skin, which is neutral and professional.
+     3. Storefront  — the same roles re-pointed inside .storefront-page:
+        warmer surfaces, a stronger plum, and the editorial display face.
+
+   Admin is the default because it already lives at the root of the cascade
+   and spans three wrappers (.admin-shell, .auth-page, .centered-state).
+   The storefront has exactly one reliable hook, so it is the scoped side.
+   One design system, two presentation contexts — never two themes. */
+
+:root {
+  /* ---------------------------------------------------------------- plum
+     Anchored on the two plums already shipping, so nothing shifts
+     arbitrarily: 700 is today's storefront plum, 900 today's plum-dark.
+     Admin's old #713a66 lands at 500. */
+  --plum-50: #faf4f7;
+  --plum-100: #f2e6ee;
+  --plum-200: #e3cddc;
+  --plum-300: #c9a3bb;
+  --plum-400: #a4708f;
+  --plum-500: #7a4368;
+  --plum-600: #5e2a4c;
+  --plum-700: #4a1539;
+  --plum-800: #3b1029;
+  --plum-900: #321027;
+
+  /* ------------------------------------------------------------- neutral
+     Biased toward the plum hue rather than pure grey, so Admin reads as the
+     same product as the shop. Replaces 17 near-identical muted greys and 19
+     near-identical hairlines. */
+  --neutral-0: #ffffff;
+  --neutral-50: #faf8f9;
+  --neutral-100: #f3f0f2;
+  --neutral-200: #e5dfe3;
+  --neutral-300: #cfc6cc;
+  --neutral-400: #a79ea6;
+  --neutral-500: #837a83;
+  --neutral-600: #6c6470;
+  --neutral-700: #524b56;
+  --neutral-800: #3a3440;
+  --neutral-900: #1f1a22;
+
+  /* --------------------------------------------------------------- cream
+     Storefront warmth. Anchored on the existing cream and blush. */
+  --cream-50: #fffdfb;
+  --cream-100: #faf7f5;
+  --cream-200: #f5ede5;
+  --cream-300: #eadbd3;
+
+  /* -------------------------------------------------------------- status
+     One set each, replacing 7 danger reds, 3 greens and 4 amber pairs. */
+  --success-600: #24643a;
+  --success-surface: #e3f4e8;
+  --success-border: #c9e6d3;
+  --warning-700: #8a5a00;
+  --warning-surface: #fff3d6;
+  --warning-border: #f0ddae;
+  --danger-600: #a22f3b;
+  --danger-700: #7d2430;
+  --danger-surface: #fcebed;
+  --danger-border: #f2cdd2;
+  --info-600: #3f5e8c;
+  --info-surface: #e7edf6;
+  --info-border: #c9d7e9;
+
+  /* ---------------------------------------------------------- typography
+     Cormorant Garamond is declared only in the storefront block below, so
+     no Admin element can resolve to it. */
+  --font-ui:
+    Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+    "Segoe UI", sans-serif;
+  --font-display: var(--font-ui);
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Nine steps replacing 43. --text-2xs is the floor: nothing smaller. */
+  --text-2xs: 0.75rem;
+  --text-xs: 0.8125rem;
+  --text-sm: 0.875rem;
+  --text-md: 1rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.375rem;
+  --text-2xl: 1.75rem;
+  --text-3xl: 2.25rem;
+  --text-display: clamp(2.5rem, 5vw, 4rem);
+
+  /* Four weights replacing eight. 650, 750 and 900 are gone: they rendered
+     identically once a real font is loaded. */
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+
+  --leading-tight: 1.15;
+  --leading-snug: 1.35;
+  --leading-normal: 1.6;
+  --leading-relaxed: 1.75;
+
+  --tracking-tight: -0.02em;
+  --tracking-normal: 0;
+  --tracking-wide: 0.08em;
+  --tracking-wider: 0.12em;
+
+  /* ------------------------------------------------------------- spacing
+     4px base, replacing 44 ad-hoc rem values. */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 3rem;
+  --space-8: 4rem;
+  --space-9: 6rem;
+
+  /* -------------------------------------------------------------- radius
+     Five replacing 18. --radius-sharp is the storefront's deliberate
+     editorial CTA corner and is not a rounding mistake. */
+  --radius-sharp: 2px;
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+
+  /* ----------------------------------------------------------- elevation
+     Three replacing 17. */
+  --elevation-1: 0 1px 2px rgb(31 26 34 / 5%), 0 6px 16px rgb(31 26 34 / 5%);
+  --elevation-2: 0 12px 30px rgb(31 26 34 / 14%);
+  --elevation-3: 0 18px 45px rgb(31 26 34 / 20%);
+
+  /* -------------------------------------------------------------- layout
+     Three widths replacing 18 ad-hoc containers. */
+  --width-wide: 1440px;
+  --width-content: 1180px;
+  --width-reading: 760px;
+  --gutter: clamp(1rem, 3.5vw, 3rem);
+
+  /* --------------------------------------------------------- breakpoints
+     The canonical widths, replacing 14 values that had accumulated across
+     the two stylesheets (360, 375, 420, 520, 600, 680, 681, 720, 760, 767,
+     800, 900, 960, 1200 -- three of them the same tablet intent written
+     three ways, two of them the same phone intent written twice):
+
+       sm   480px   large phone
+       md   768px   tablet
+       lg  1024px   laptop
+       xl  1280px   desktop
+
+     A custom property cannot be used inside a @media query, and neither
+     PostCSS nor Sass is worth adding for that alone, so these are the
+     documented source of truth rather than a mechanism. The 14 existing
+     queries are deliberately left in place: each is converted by the phase
+     that redesigns its page, where the change can be checked against a real
+     layout instead of all at once with nothing to verify against. */
+
+  /* ------------------------------------------------------------- z-index
+     Seven layers replacing values scattered from 1 to 1200. Defined here
+     now; existing declarations are remapped by the phase that owns each
+     surface, so every change can be verified against a real interaction. */
+  --z-base: 0;
+  --z-raised: 10;
+  --z-sticky: 100;
+  --z-popover: 200;
+  --z-drawer: 300;
+  --z-modal: 400;
+  --z-toast: 500;
+
+  /* -------------------------------------------------------------- motion
+     Suppressed wholesale under prefers-reduced-motion in base.css. */
+  --duration-fast: 150ms;
+  --duration-base: 200ms;
+  --duration-slow: 300ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0.2, 1);
+  --ease-emphasized: cubic-bezier(0.2, 0, 0, 1);
+
+  /* ------------------------------------------------------ semantic roles
+     The Admin skin: neutral surfaces, plum reserved for action, focus and
+     selection. */
+  --page: var(--neutral-50);
+  --surface: var(--neutral-0);
+  --surface-sunk: var(--neutral-100);
+  --surface-raised: var(--neutral-0);
+  --surface-inverse: var(--neutral-900);
+
+  --text: var(--neutral-900);
+  --text-muted: var(--neutral-600);
+  --text-inverse: var(--neutral-0);
+
+  --border: var(--neutral-200);
+  --border-strong: var(--neutral-300);
+  /* Control boundaries carry a WCAG 1.4.11 obligation the decorative
+     hairlines above do not. */
+  --border-input: #918892;
+
+  --action: var(--plum-700);
+  --action-hover: var(--plum-800);
+  --action-text: var(--neutral-0);
+  --action-quiet-surface: var(--plum-50);
+  --action-quiet-text: var(--plum-800);
+
+  --focus-ring: var(--plum-500);
+  --focus-offset: 2px;
+
+  --disabled-text: var(--neutral-500);
+  --disabled-surface: var(--neutral-100);
+
+  /* The wash behind a modal or drawer. */
+  --scrim: rgb(31 26 34 / 55%);
+
+  /* Compatibility aliases. Roughly 4,200 lines of admin.css and
+     storefront.css still reference the original seven variables; pointing
+     them at the semantic roles migrates those rules without touching them,
+     and each is retired as its owning phase adopts the roles directly. */
+  --ink: var(--text);
+  --muted: var(--text-muted);
+  --line: var(--border);
+  --paper: var(--surface);
+  --accent: var(--action);
+  --accent-dark: var(--action-hover);
+  --danger: var(--danger-600);
+}
+
+/* ---------------------------------------------------------------------
+   Storefront skin. Only the roles that differ are re-pointed; every
+   primitive, every scale and every component rule is shared.
+   --------------------------------------------------------------------- */
+.storefront-page {
+  --font-display: "Cormorant Garamond", Georgia, "Times New Roman", serif;
+  /* A formal script, reserved for a single display line. The fallback is the
+     display serif rather than the generic `cursive` keyword, which resolves
+     to Comic Sans on Windows: a failed font load should degrade to something
+     elegant, not to a joke. */
+  --font-script: "Pinyon Script", "Cormorant Garamond", Georgia, serif;
+
+  --page: var(--neutral-0);
+  --surface: var(--neutral-0);
+  --surface-sunk: var(--cream-100);
+  --surface-warm: var(--cream-200);
+  --surface-inverse: var(--plum-900);
+
+  --border: #e7dfe2;
+  --border-strong: #d8cbd2;
+  --border-input: #8d8390;
+
+  /* The lighter storefront plum. Declared once here and consumed by every
+     primary action and by the navbar, so the brand colour lives in the
+     semantic layer rather than being repeated per component. Deeper plums
+     stay deeper on purpose: the footer keeps --surface-inverse at plum-900,
+     and hover/active step down from this value rather than up. */
+  --action: #6f3155;
+  --action-hover: var(--plum-700);
+  --action-active: var(--plum-800);
+  --action-quiet-surface: var(--cream-200);
+  --action-quiet-text: var(--plum-900);
+
+  /* ------------------------------------------------------- navbar roles
+     The shell's bar is a plum surface, so the roles that assume a light
+     ground have to be re-pointed for it -- not overridden ad hoc in
+     component rules. The focus ring is the reason this set exists rather
+     than a handful of colour swaps: --focus-ring is plum-500, which scores
+     1.94:1 against plum-700 and would leave keyboard users with no visible
+     indicator across the whole of navigation. */
+  /* The bar and the primary actions are the same brand plum, so the navbar
+     reads the action role rather than restating the value. */
+  --nav-surface: var(--action);
+  --nav-text: var(--cream-200);
+  --nav-text-muted: var(--cream-300);
+  --nav-border: rgb(255 255 255 / 16%);
+  --nav-hover-surface: rgb(255 255 255 / 12%);
+  --nav-focus-ring: var(--cream-200);
+  /* Plum on plum would be an invisible count that reads as an empty cart
+     rather than as a bug, so the badge inverts against the bar. */
+  --nav-badge-surface: var(--cream-200);
+  --nav-badge-text: var(--plum-900);
+
+  /* Compatibility aliases for the existing storefront rules. */
+  --storefront-plum: var(--action);
+  --storefront-plum-dark: var(--plum-900);
+  --storefront-cream: var(--cream-200);
+  --storefront-blush: var(--cream-300);
+  --storefront-ink: var(--text);
+}

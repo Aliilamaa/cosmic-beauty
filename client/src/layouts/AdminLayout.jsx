@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import AdminSidebar from "../components/AdminSidebar.jsx";
 import AdminTopBar from "../components/AdminTopBar.jsx";
+import PageTitle from "../components/PageTitle.jsx";
 import { useAuth } from "../hooks/useAuth.js";
 
 const titles = {
@@ -27,8 +28,14 @@ export default function AdminLayout() {
     await logout();
     navigate("/admin/login", { replace: true });
   }
+  const title = pathname.startsWith("/admin/orders/")
+    ? "Order details"
+    : pathname.startsWith("/admin/transactions/")
+      ? "Transaction details"
+      : titles[pathname] || "Admin";
   return (
     <div className="admin-shell">
+      <PageTitle section={title} admin />
       <AdminSidebar
         open={menuOpen}
         onNavigate={() => setMenuOpen(false)}
@@ -43,13 +50,7 @@ export default function AdminLayout() {
       ) : null}
       <div className="admin-workspace">
         <AdminTopBar
-          title={
-            pathname.startsWith("/admin/orders/")
-              ? "Order details"
-              : pathname.startsWith("/admin/transactions/")
-                ? "Transaction details"
-                : titles[pathname] || "Admin"
-          }
+          title={title}
           menuOpen={menuOpen}
           onMenu={() => setMenuOpen(true)}
           onLogout={handleLogout}

@@ -67,6 +67,7 @@ export function createCatalogRoutes({
   router.post("/brands/:id/reactivate", ...jsonMutation, brands.reactivate);
   router.get("/products", products.list);
   router.post("/products", ...largeJsonMutation, products.create);
+  router.get("/products/:id/activation-issues", products.activationIssues);
   router.get("/products/:id", products.get);
   router.put("/products/:id", ...largeJsonMutation, products.update);
   router.put("/products/:id/quick-facts", ...jsonMutation, products.quickFacts);

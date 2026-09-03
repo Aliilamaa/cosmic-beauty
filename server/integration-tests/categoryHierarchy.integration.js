@@ -350,6 +350,8 @@ test("Admin counts and Shop filtering agree about the whole subtree", async () =
 });
 
 test("the 019 rollback refuses to strand deep categories, then succeeds once shallow", async () => {
+  // 020 is the current head; step across it before exercising 019 itself.
+  await migrate("down", 1);
   await assert.rejects(
     migrate("down", 1),
     /Migration 019 rollback would leave categories nested deeper/
@@ -391,4 +393,5 @@ test("the 019 rollback refuses to strand deep categories, then succeeds once sha
     level.four,
   ]);
   assert.equal(await depthOf(level.five), 4);
+  await migrate("up", 1);
 });

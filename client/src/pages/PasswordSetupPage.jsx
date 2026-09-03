@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import FormField from "../components/FormField.jsx";
 import { setupPassword } from "../services/authApi.js";
+import PageTitle from "../components/PageTitle.jsx";
 
 export default function PasswordSetupPage() {
   const token = new URLSearchParams(window.location.hash.slice(1)).get("token");
@@ -25,36 +26,39 @@ export default function PasswordSetupPage() {
     }
   }
   return (
-    <main className="auth-page">
-      <form className="auth-card" onSubmit={submit}>
-        <p className="eyebrow">Cosmic Beauty Admin</p>
-        <h1>Set your password</h1>
-        <p>Use at least 12 characters and no more than 72 UTF-8 bytes.</p>
-        {error ? (
-          <p className="form-error" role="alert">
-            {error}
-          </p>
-        ) : null}
-        <FormField label="New password">
-          <input
-            type="password"
-            autoComplete="new-password"
-            required
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-          />
-        </FormField>
-        <FormField label="Confirm password">
-          <input
-            type="password"
-            autoComplete="new-password"
-            required
-            value={confirmation}
-            onChange={(e) => setConfirmation(e.target.value)}
-          />
-        </FormField>
-        <button type="submit">Save password</button>
-      </form>
-    </main>
+    <>
+      <PageTitle section="Set your password" admin />
+      <main className="auth-page">
+        <form className="auth-card" onSubmit={submit}>
+          <p className="eyebrow">Cosmic Beauty Admin</p>
+          <h1>Set your password</h1>
+          <p>Use at least 12 characters and no more than 72 UTF-8 bytes.</p>
+          {error ? (
+            <p className="form-error" role="alert">
+              {error}
+            </p>
+          ) : null}
+          <FormField label="New password">
+            <input
+              type="password"
+              autoComplete="new-password"
+              required
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+          </FormField>
+          <FormField label="Confirm password">
+            <input
+              type="password"
+              autoComplete="new-password"
+              required
+              value={confirmation}
+              onChange={(e) => setConfirmation(e.target.value)}
+            />
+          </FormField>
+          <button type="submit">Save password</button>
+        </form>
+      </main>
+    </>
   );
 }

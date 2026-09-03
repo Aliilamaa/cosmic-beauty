@@ -8,6 +8,7 @@ import {
   validateCartOnClient,
 } from "./storefrontCartService.js";
 import { validateEmail } from "../utils/validation.js";
+import { priceCustomSet } from "../utils/customSetPricing.js";
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -202,7 +203,8 @@ async function resolveProducts(client, items) {
   const products = new Map();
   for (const slug of [...new Set(items.map(({ slug }) => slug))].sort()) {
     const result = await client.query(
-      `SELECT id,slug,name,sellable_mode,set_type,simple_sku
+      `SELECT id,slug,name,sellable_mode,set_type,simple_sku,
+              custom_set_pricing_mode,custom_set_discount_basis_points,custom_set_manual_price_cents
          FROM catalog_products WHERE slug=$1 AND status='active' FOR UPDATE`,
       [slug]
     );
@@ -236,40 +238,69 @@ async function resolveVariant(client, product, item) {
   return result.rows[0];
 }
 
-async function resolveCustomComponents(client, product, orderQuantity) {
+async function resolveCustomComponents(
+  client,
+  product,
+  selections,
+  orderQuantity
+) {
   const result = await client.query(
-    `SELECT relation.display_order,relation.required_quantity,relation.component_sku,
+    `SELECT group_row.id group_id,group_row.name group_name,group_row.display_order,
+            group_row.required_quantity,choice.component_sku,
             registry.product_id,registry.variant_id,
             COALESCE(simple_product.name,variant_product.name) product_name,
             COALESCE(simple_product.id,variant_product.id) owner_product_id,
+            CASE WHEN registry.product_id IS NOT NULL THEN simple_product.status='active' AND simple_product.sellable_mode='simple' AND simple_product.set_type<>'custom'
+                 ELSE variant.is_active AND variant_product.status='active' AND variant_product.sellable_mode='configurable' END eligible,
+            CASE WHEN registry.product_id IS NOT NULL THEN simple_product.base_price_cents ELSE variant.regular_price_cents END regular_price_cents,
+            CASE WHEN registry.product_id IS NOT NULL THEN simple_product.simple_sale_price_cents ELSE variant.sale_price_cents END sale_price_cents,
+            COALESCE(variant.sale_price_cents,variant.regular_price_cents,simple_product.simple_sale_price_cents,simple_product.base_price_cents) effective_price_cents,
             COALESCE((SELECT jsonb_agg(jsonb_build_object('optionName',option_type.name,'value',option_value.value)
               ORDER BY option_type.display_order)
               FROM variant_option_values assignment
               JOIN product_option_types option_type ON option_type.id=assignment.option_type_id
               JOIN product_option_values option_value ON option_value.id=assignment.option_value_id
               WHERE assignment.variant_id=registry.variant_id),'[]'::jsonb) selections
-       FROM product_set_components relation
-       JOIN catalog_skus registry ON registry.sku=relation.component_sku
+       FROM custom_set_component_groups group_row
+       JOIN custom_set_group_choices choice ON choice.group_id=group_row.id
+       JOIN catalog_skus registry ON registry.sku=choice.component_sku
        LEFT JOIN catalog_products simple_product ON simple_product.id=registry.product_id
        LEFT JOIN product_variants variant ON variant.id=registry.variant_id
        LEFT JOIN catalog_products variant_product ON variant_product.id=variant.product_id
-      WHERE relation.set_product_id=$1 ORDER BY relation.display_order FOR SHARE OF relation`,
+      WHERE group_row.custom_set_product_id=$1 ORDER BY group_row.display_order,choice.display_order
+      FOR SHARE OF group_row,choice,registry`,
     [product.id]
   );
-  if (result.rowCount < 2)
+  const selected = selections.map((selection) =>
+    result.rows.find(
+      (row) =>
+        row.group_id === selection.groupId &&
+        row.component_sku === selection.sku
+    )
+  );
+  if (selected.length < 2 || selected.some((row) => !row || !row.eligible))
     throw publicError(
       409,
       "Custom Set contents are no longer available.",
       "ORDER_SET_UNAVAILABLE"
     );
   for (const ownerId of [
-    ...new Set(result.rows.map((row) => row.owner_product_id)),
+    ...new Set(selected.map((row) => row.owner_product_id)),
   ].sort())
-    await client.query(
-      "SELECT id FROM catalog_products WHERE id=$1 AND status='active' FOR SHARE",
-      [ownerId]
-    );
-  return result.rows.map((row) => ({
+    if (
+      !(
+        await client.query(
+          "SELECT id FROM catalog_products WHERE id=$1 AND status='active' FOR SHARE",
+          [ownerId]
+        )
+      ).rowCount
+    )
+      throw publicError(
+        409,
+        "A Custom Set choice is no longer eligible.",
+        "ORDER_SET_UNAVAILABLE"
+      );
+  return selected.map((row) => ({
     ...row,
     totalQuantity: row.required_quantity * orderQuantity,
   }));
@@ -319,6 +350,7 @@ async function resolveOrderLines(client, resolved, cartRows) {
       components = await resolveCustomComponents(
         client,
         product,
+        item.componentSelections,
         item.quantity
       );
       for (const component of components)
@@ -331,6 +363,25 @@ async function resolveOrderLines(client, resolved, cartRows) {
             sku: component.component_sku,
           },
           component.totalQuantity
+        );
+      const componentTotal = components.reduce(
+        (sum, component) =>
+          sum + component.effective_price_cents * component.required_quantity,
+        0
+      );
+      const authoritativePrice = priceCustomSet(componentTotal, {
+        mode: product.custom_set_pricing_mode,
+        discountBasisPoints: product.custom_set_discount_basis_points,
+        manualPriceCents: product.custom_set_manual_price_cents,
+      });
+      if (
+        authoritativePrice !== cart.unitPriceCents ||
+        componentTotal !== cart.regularPriceCents
+      )
+        throw publicError(
+          409,
+          "A Custom Set price changed. Review the updated Cart.",
+          "ORDER_CART_CHANGED"
         );
     } else {
       addDemand(
@@ -613,8 +664,10 @@ export function createOrderService({
           `INSERT INTO order_items
             (id,order_id,display_order,product_id,variant_id,product_name_snapshot,
              sellable_mode_snapshot,set_type_snapshot,sku_snapshot,selected_options_snapshot,
-             regular_price_cents,sale_price_cents,unit_price_cents,quantity,line_total_cents)
-           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+             regular_price_cents,sale_price_cents,unit_price_cents,quantity,line_total_cents,
+             pricing_mode_snapshot,calculated_component_total_cents,
+             discount_basis_points_snapshot,manual_price_cents_snapshot)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
           [
             itemId,
             orderId,
@@ -631,14 +684,20 @@ export function createOrderService({
             line.cart.unitPriceCents,
             line.item.quantity,
             line.cart.lineTotalCents,
+            line.cart.customSetPricing?.mode ?? null,
+            line.cart.customSetPricing?.componentTotalCents ?? null,
+            line.cart.customSetPricing?.discountBasisPoints ?? null,
+            line.cart.customSetPricing?.manualPriceCents ?? null,
           ]
         );
         for (const component of line.components)
           await client.query(
             `INSERT INTO order_item_components
               (id,order_item_id,display_order,product_id,variant_id,product_name_snapshot,
-               sku_snapshot,selected_options_snapshot,required_quantity_per_set,total_quantity)
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+               sku_snapshot,selected_options_snapshot,required_quantity_per_set,total_quantity,
+               group_id_snapshot,group_name_snapshot,regular_price_cents_snapshot,
+               sale_price_cents_snapshot,effective_price_cents_snapshot)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
             [
               createId(),
               itemId,
@@ -650,6 +709,11 @@ export function createOrderService({
               JSON.stringify(component.selections),
               component.required_quantity,
               component.totalQuantity,
+              component.group_id,
+              component.group_name,
+              component.regular_price_cents,
+              component.sale_price_cents,
+              component.effective_price_cents,
             ]
           );
       }

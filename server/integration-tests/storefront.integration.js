@@ -126,7 +126,6 @@ async function insertImage(db, storage, productId, actorId, label) {
 
 function assertPublic(value) {
   const forbidden = new Set([
-    "sku",
     "availableQuantity",
     "lowStockThreshold",
     "auditEvents",
@@ -333,11 +332,9 @@ test("current schema supports sanitized storefront, Cart, Checkout, and image re
         brandId,
         categoryId: childCategoryId,
         description: "Custom Set public description.",
-        basePriceCents: 6000,
-        simpleSalePriceCents: 5500,
+        basePriceCents: null,
         sellableMode: "simple",
         setType: "custom",
-        simpleSku: `G4-CUSTOM-${marker}`.toUpperCase(),
       },
       actorId
     );
@@ -346,15 +343,32 @@ test("current schema supports sanitized storefront, Cart, Checkout, and image re
       custom.id,
       await insertImage(db, storage, custom.id, actorId, "Custom Set")
     );
+    const customGroupA = randomUUID();
+    const customGroupB = randomUUID();
     const customConfiguration = await productService.replaceSetConfiguration(
       custom.id,
       {
         version: custom.version,
         setType: "custom",
-        components: [
-          { sku: componentA.simpleSku, requiredQuantity: 1 },
-          { sku: componentB.simpleSku, requiredQuantity: 2 },
+        groups: [
+          {
+            id: customGroupA,
+            name: "Choose first item",
+            requiredQuantity: 1,
+            choices: [{ sku: componentA.simpleSku }],
+          },
+          {
+            id: customGroupB,
+            name: "Choose second item",
+            requiredQuantity: 2,
+            choices: [{ sku: componentB.simpleSku }],
+          },
         ],
+        pricing: {
+          mode: "automatic",
+          discountBasisPoints: null,
+          manualPriceCents: null,
+        },
       },
       actorId
     );
@@ -497,8 +511,10 @@ test("current schema supports sanitized storefront, Cart, Checkout, and image re
         assert.equal(detail.product.optionTypes.length, 1);
         assert.equal(detail.product.variations.length, 1);
       }
-      if (product.id === custom.id)
-        assert.equal(detail.product.setComponents.length, 2);
+      if (product.id === custom.id) {
+        assert.equal(detail.product.setComponents.length, 0);
+        assert.equal(detail.product.customSetGroups.length, 2);
+      }
     }
 
     const beforeWrites = await db.query(
@@ -520,7 +536,15 @@ test("current schema supports sanitized storefront, Cart, Checkout, and image re
         selections: [{ optionTypeId, optionValueId }],
       },
       { slug: ready.slug, quantity: 1, selections: [] },
-      { slug: custom.slug, quantity: 1, selections: [] },
+      {
+        slug: custom.slug,
+        quantity: 1,
+        selections: [],
+        componentSelections: [
+          { groupId: customGroupA, sku: componentA.simpleSku },
+          { groupId: customGroupB, sku: componentB.simpleSku },
+        ],
+      },
     ];
     const cart = await cartService.validateCart({ items: references });
     assert.equal(cart.items.length, 4);
@@ -647,6 +671,21 @@ test("current schema supports sanitized storefront, Cart, Checkout, and image re
     const detail = await orderService.getOrder(orderId);
     assert.equal(detail.items.length, 4);
     assert.equal(detail.components.length, 2);
+    const customSnapshot = await db.query(
+      `SELECT sku_snapshot,set_type_snapshot,pricing_mode_snapshot,
+              calculated_component_total_cents
+         FROM order_items
+        WHERE order_id=$1 AND set_type_snapshot='custom'`,
+      [orderId]
+    );
+    assert.deepEqual(customSnapshot.rows, [
+      {
+        sku_snapshot: null,
+        set_type_snapshot: "custom",
+        pricing_mode_snapshot: "automatic",
+        calculated_component_total_cents: 7500,
+      },
+    ]);
     let lifecycle = await orderService.updateStatus(
       orderId,
       { expectedVersion: persistedOrder.rows[0].version, status: "confirmed" },

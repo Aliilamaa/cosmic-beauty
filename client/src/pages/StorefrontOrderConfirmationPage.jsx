@@ -1,9 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import StorefrontFooter from "../components/StorefrontFooter.jsx";
-import StorefrontHeader from "../components/StorefrontHeader.jsx";
+import PageTitle from "../components/PageTitle.jsx";
 import { useCart } from "../context/CartContext.jsx";
-import * as storefrontApi from "../services/storefrontApi.js";
 import { centsToDollars } from "../utils/money.js";
 import { loadConfirmation } from "../utils/orderSession.js";
 import {
@@ -19,7 +17,6 @@ export default function StorefrontOrderConfirmationPage() {
   const navigate = useNavigate();
   const { items: cartItems } = useCart();
   const [confirmation] = useState(loadConfirmation);
-  const [shell, setShell] = useState(null);
   const [copyStatus, setCopyStatus] = useState("");
 
   useEffect(() => {
@@ -27,14 +24,7 @@ export default function StorefrontOrderConfirmationPage() {
       navigate(cartItems.length ? "/checkout" : "/shop", { replace: true });
       return undefined;
     }
-    let active = true;
-    storefrontApi.getLanding().then(
-      (data) => active && setShell(data),
-      () => active && setShell(null)
-    );
-    return () => {
-      active = false;
-    };
+    return undefined;
   }, [cartItems.length, confirmation, navigate]);
 
   if (!confirmation) return null;
@@ -49,13 +39,12 @@ export default function StorefrontOrderConfirmationPage() {
   }
 
   return (
-    <div className="storefront-page storefront-confirmation-page">
-      <StorefrontHeader
-        categories={shell?.categories ?? []}
-        brands={shell?.brands ?? []}
-        instagramUrl={shell?.storeDetails?.instagramUrl}
-      />
-      <main className="storefront-confirmation-shell">
+    <>
+      <PageTitle section="Order Confirmation" />
+      <main
+        id="main"
+        className="storefront-confirmation-shell storefront-confirmation-page"
+      >
         <header>
           <span className="storefront-state-mark" aria-hidden="true" />
           <p>Order placed successfully</p>
@@ -152,10 +141,6 @@ export default function StorefrontOrderConfirmationPage() {
           Continue Shopping
         </Link>
       </main>
-      <StorefrontFooter
-        storeDetails={shell?.storeDetails}
-        publishedPolicySlugs={shell?.publishedPolicySlugs}
-      />
-    </div>
+    </>
   );
 }

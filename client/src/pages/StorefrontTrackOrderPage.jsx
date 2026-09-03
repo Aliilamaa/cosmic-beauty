@@ -1,6 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import StorefrontFooter from "../components/StorefrontFooter.jsx";
-import StorefrontHeader from "../components/StorefrontHeader.jsx";
+import { useRef, useState } from "react";
+import PageTitle from "../components/PageTitle.jsx";
 import * as storefrontApi from "../services/storefrontApi.js";
 import { centsToDollars } from "../utils/money.js";
 
@@ -28,7 +27,6 @@ function SnapshotSelections({ selections = [] }) {
 }
 
 export default function StorefrontTrackOrderPage() {
-  const [shell, setShell] = useState(null);
   const [trackingId, setTrackingId] = useState("");
   const [phone, setPhone] = useState("");
   const [order, setOrder] = useState(null);
@@ -40,17 +38,6 @@ export default function StorefrontTrackOrderPage() {
   const trackingRef = useRef(null);
   const errorRef = useRef(null);
   const statusHeadingRef = useRef(null);
-
-  useEffect(() => {
-    let active = true;
-    storefrontApi.getLanding().then(
-      (data) => active && setShell(data),
-      () => active && setShell(null)
-    );
-    return () => {
-      active = false;
-    };
-  }, []);
 
   async function submit(event) {
     event.preventDefault();
@@ -102,13 +89,9 @@ export default function StorefrontTrackOrderPage() {
   }
 
   return (
-    <div className="storefront-page storefront-track-page">
-      <StorefrontHeader
-        categories={shell?.categories ?? []}
-        brands={shell?.brands ?? []}
-        instagramUrl={shell?.storeDetails?.instagramUrl}
-      />
-      <main className="storefront-track-shell">
+    <>
+      <PageTitle section="Track Order" />
+      <main id="main" className="storefront-track-shell storefront-track-page">
         <p className="sr-only" role="status" aria-live="polite">
           {announcement}
         </p>
@@ -326,10 +309,6 @@ export default function StorefrontTrackOrderPage() {
           </section>
         )}
       </main>
-      <StorefrontFooter
-        storeDetails={shell?.storeDetails}
-        publishedPolicySlugs={shell?.publishedPolicySlugs}
-      />
-    </div>
+    </>
   );
 }

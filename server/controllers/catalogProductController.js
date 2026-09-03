@@ -18,6 +18,13 @@ export function createCatalogProductController({
         n(e);
       }
     },
+    activationIssues: async (q, r, n) => {
+      try {
+        r.json(await productService.getActivationIssues(q.params.id));
+      } catch (e) {
+        n(e);
+      }
+    },
     create: async (q, r, n) => {
       try {
         r.status(201).json({
@@ -242,12 +249,19 @@ export function createCatalogProductController({
     transition: async (q, r, n) => {
       try {
         r.json({
-          product: await productService.transitionProduct(
-            q.params.id,
-            q.params.action,
-            q.body.version,
-            q.adminUser.id
-          ),
+          product:
+            q.params.action === "activate"
+              ? await productService.activateProduct(
+                  q.params.id,
+                  q.body,
+                  q.adminUser.id
+                )
+              : await productService.transitionProduct(
+                  q.params.id,
+                  q.params.action,
+                  q.body.version,
+                  q.adminUser.id
+                ),
         });
       } catch (e) {
         n(e);

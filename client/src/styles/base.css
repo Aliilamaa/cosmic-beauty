@@ -1,0 +1,169 @@
+/* Element defaults, focus, typography and motion.
+   Applies to both presentation contexts, through semantic tokens only. */
+
+body {
+  color: var(--text);
+  background: var(--page);
+  font-family: var(--font-ui);
+  font-size: var(--text-md);
+  font-weight: var(--weight-regular);
+  line-height: var(--leading-normal);
+  /* Real weights are loaded, so refuse synthesised ones: a missing cut
+     should fall back to the nearest real weight, not a smeared fake. */
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+a {
+  color: inherit;
+}
+
+/* One focus ring for the whole application. This replaces four competing
+   definitions -- two of which targeted the same selectors in different
+   files, so which one won depended on bundle order. */
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+
+button {
+  border: 0;
+  border-radius: var(--radius-md);
+  padding: var(--space-3) var(--space-4);
+  color: var(--action-text);
+  background: var(--action);
+  font-weight: var(--weight-semibold);
+}
+/* Wrapped in :where() so this scores (0,0,1) rather than (0,2,1). Without it
+   the hover state outranked every single-class component rule, so any quiet
+   button that reset only `background` got a solid --action-hover back the
+   moment a pointer touched it -- which is how a full-viewport backdrop button
+   turned the whole page opaque plum. A component that declares its own
+   background now keeps it in every state. */
+button:where(:hover:not(:disabled)) {
+  background: var(--action-hover);
+}
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+input,
+select,
+textarea {
+  width: 100%;
+  border: 1px solid var(--border-input);
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+  color: var(--text);
+  background: var(--surface);
+}
+input:disabled,
+select:disabled,
+textarea:disabled {
+  color: var(--disabled-text);
+  background: var(--disabled-surface);
+  cursor: not-allowed;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+th,
+td {
+  padding: var(--space-3);
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+/* Composite type styles, as classes rather than components: markup opts in
+   without a React abstraction standing between it and the token. */
+.type-display {
+  font-family: var(--font-display);
+  font-size: var(--text-display);
+  font-weight: var(--weight-regular);
+  line-height: var(--leading-tight);
+  letter-spacing: var(--tracking-tight);
+  text-wrap: balance;
+}
+.type-h1 {
+  font-family: var(--font-display);
+  font-size: var(--text-3xl);
+  font-weight: var(--weight-regular);
+  line-height: var(--leading-tight);
+  letter-spacing: var(--tracking-tight);
+  text-wrap: balance;
+}
+.type-h2 {
+  font-size: var(--text-2xl);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-snug);
+}
+.type-h3 {
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-snug);
+}
+.type-body {
+  font-size: var(--text-md);
+  line-height: var(--leading-normal);
+}
+.type-body-sm {
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+}
+.type-label {
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--tracking-wide);
+  text-transform: uppercase;
+}
+.type-caption {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: var(--leading-snug);
+}
+
+/* Shared accessibility utilities. .visually-hidden and .storefront-sr-only
+   are kept as aliases so no markup has to change; they now resolve to one
+   correct implementation instead of three of varying quality. */
+.sr-only,
+.visually-hidden,
+.storefront-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.plain-text-content {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Reduced motion, applied application-wide. The previous rule covered
+   .storefront-page only, leaving every Admin transition -- the sidebar
+   drawer among them -- unprotected.
+
+   Animation and transition are reduced to an imperceptible duration rather
+   than removed: state still changes, callbacks that depend on transitionend
+   or Animation.finished still fire, and progress indicators still render.
+   Only the movement goes. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}

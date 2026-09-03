@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import ProductGallery from "../components/ProductGallery.jsx";
-import StorefrontFooter from "../components/StorefrontFooter.jsx";
-import StorefrontHeader from "../components/StorefrontHeader.jsx";
+import PageTitle from "../components/PageTitle.jsx";
 import StorefrontProductCard from "../components/StorefrontProductCard.jsx";
 import * as storefrontApi from "../services/storefrontApi.js";
 import { centsToDollars } from "../utils/money.js";
+import {
+  MAX_LINE_QUANTITY,
+  remainingLabel,
+  shouldShowRemaining,
+} from "../utils/cartQuantity.js";
 import { useCart } from "../context/CartContext.jsx";
 
 function money(cents) {
@@ -18,11 +22,78 @@ function priceRange(product) {
   const minimum = money(product.minimumPriceCents);
   return product.minimumPriceCents === product.maximumPriceCents
     ? minimum
-    : `${minimum} – ${money(product.maximumPriceCents)}`;
+    : `From ${minimum}`;
 }
 
 function validQuantity(value) {
   return /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value));
+}
+
+/** Never below one, never above the basket cap or the authoritative ceiling. */
+function clampQuantity(value, ceiling) {
+  const limit = Number.isInteger(ceiling)
+    ? Math.min(MAX_LINE_QUANTITY, ceiling)
+    : MAX_LINE_QUANTITY;
+  return Math.max(1, Math.min(value, Math.max(1, limit)));
+}
+
+function customSetPrice(product, selected) {
+  const groups = product.customSetGroups ?? [];
+  if (
+    product.setType !== "custom" ||
+    !groups.length ||
+    Object.keys(selected).length !== groups.length
+  )
+    return null;
+  const total = groups.reduce((sum, group) => {
+    const choice = group.choices.find(({ sku }) => sku === selected[group.id]);
+    return choice
+      ? sum + choice.effectivePriceCents * group.requiredQuantity
+      : Number.NaN;
+  }, 0);
+  if (!Number.isSafeInteger(total)) return null;
+  if (product.customSetPricing.mode === "manual")
+    return product.customSetPricing.manualPriceCents;
+  if (product.customSetPricing.mode === "discount")
+    return Math.floor(
+      (total * (10000 - product.customSetPricing.discountBasisPoints) + 5000) /
+        10000
+    );
+  return total;
+}
+
+const componentName = (choice) => choice.productName ?? choice.displayName;
+
+/* Component imagery resolves to the selected variant's own image, then the
+   owning product's primary image, then the storefront placeholder. The
+   server sends whichever of the first two exists as `primaryImage`. */
+function ComponentImage({ choice, decorative = false }) {
+  const name = componentName(choice);
+  if (!choice.primaryImage)
+    return (
+      <span
+        className="storefront-custom-set-thumbnail storefront-image-placeholder"
+        {...(decorative
+          ? { "aria-hidden": "true" }
+          : { role: "img", "aria-label": `No image for ${name}` })}
+      >
+        COSMIC BEAUTY
+      </span>
+    );
+  return (
+    <img
+      className="storefront-custom-set-thumbnail"
+      src={storefrontApi.storefrontImageUrl(
+        choice.primaryImage.id,
+        "thumbnail",
+        choice.primaryImage.version
+      )}
+      alt={decorative ? "" : choice.primaryImage.altText || name}
+      width="64"
+      height="72"
+      loading="lazy"
+    />
+  );
 }
 
 function RelatedSection({ title, products }) {
@@ -95,6 +166,7 @@ export default function StorefrontProductPage() {
   const [state, setState] = useState({ key: null, data: null, error: null });
   const [retry, setRetry] = useState(0);
   const [selections, setSelections] = useState({});
+  const [componentSelections, setComponentSelections] = useState({});
   const [quantity, setQuantity] = useState("1");
   const requestKey = `${slug}:${retry}`;
   const loading = state.key !== requestKey;
@@ -105,6 +177,20 @@ export default function StorefrontProductPage() {
       (data) => {
         if (active) {
           setSelections({});
+          setComponentSelections(
+            Object.fromEntries(
+              (data.product.customSetGroups ?? [])
+                .filter(
+                  (group) =>
+                    group.choices.filter((choice) => choice.available)
+                      .length === 1
+                )
+                .map((group) => [
+                  group.id,
+                  group.choices.find((choice) => choice.available).sku,
+                ])
+            )
+          );
           setQuantity("1");
           setState({ key: requestKey, data, error: null });
         }
@@ -142,25 +228,27 @@ export default function StorefrontProductPage() {
     );
   }
 
-  const navigation = state.data?.navigation ?? { categories: [], brands: [] };
   if (loading)
     return (
-      <div className="storefront-page">
-        <StorefrontHeader categories={[]} brands={[]} />
-        <main className="storefront-state storefront-state-page" role="status">
+      <>
+        <main
+          id="main"
+          className="storefront-state storefront-state-page"
+          role="status"
+        >
           <span className="storefront-state-mark" aria-hidden="true" />
           <h1>Loading product…</h1>
           <p>Preparing the product details.</p>
         </main>
-        <StorefrontFooter />
-      </div>
+      </>
     );
   if (state.error) {
     const notFound = state.error.status === 404;
     return (
-      <div className="storefront-page">
-        <StorefrontHeader categories={[]} brands={[]} />
+      <>
+        <PageTitle section={notFound ? "Product unavailable" : "Product"} />
         <main
+          id="main"
           className="storefront-state storefront-state-page"
           role={notFound ? undefined : "alert"}
         >
@@ -184,31 +272,106 @@ export default function StorefrontProductPage() {
             </button>
           )}
         </main>
-        <StorefrontFooter />
-      </div>
+      </>
     );
   }
 
   const regularPrice = exactVariation?.regularPriceCents;
   const salePrice = exactVariation?.salePriceCents;
+  /* A group offering a single allowed SKU leaves the customer no decision, so
+     it is presented as an included item rather than a one-option question. */
+  const customSetGroups = product.customSetGroups ?? [];
+  const includedComponents = customSetGroups
+    .filter((group) => group.choices.length === 1)
+    .map((group) => ({ group, choice: group.choices[0] }));
+  const chooseGroups = customSetGroups.filter(
+    (group) => group.choices.length > 1
+  );
   const selectionComplete =
-    product.sellableMode !== "configurable" || Boolean(exactVariation);
+    (product.sellableMode !== "configurable" || Boolean(exactVariation)) &&
+    (product.setType !== "custom" ||
+      !product.customSetGroups?.length ||
+      Object.keys(componentSelections).length ===
+        product.customSetGroups.length);
   const available =
     product.sellableMode !== "configurable" ||
     exactVariation?.available === true;
-  const quantityError = validQuantity(quantity)
+  /**
+   * The absolute quantity this page may offer for whatever is selected right
+   * now, or null while the selection is still incomplete.
+   *
+   * One rule per sellable kind, each reading the inventory that actually owns
+   * the units: a Configurable line is bounded by its chosen Variation and
+   * never by the parent, and a Custom Set by the scarcest component it was
+   * built from, after each group's requiredQuantity has been applied.
+   */
+  const quantityCeiling = (() => {
+    if (product.sellableMode === "configurable")
+      return exactVariation ? (exactVariation.maxQuantity ?? null) : null;
+    if (product.setType === "custom") {
+      if (!customSetGroups.length || !selectionComplete) return null;
+      const chosen = customSetGroups.map((group) =>
+        group.choices.find(
+          (choice) => choice.sku === componentSelections[group.id]
+        )
+      );
+      if (chosen.some((choice) => !Number.isInteger(choice?.maxQuantity)))
+        return null;
+      return Math.min(...chosen.map((choice) => choice.maxQuantity));
+    }
+    return Number.isInteger(product.maxQuantity) ? product.maxQuantity : null;
+  })();
+  /* A quantity the ceiling already refuses is never rendered: changing the
+     selected Variation or component corrects what is on screen at once,
+     rather than leaving an impossible figure for the Cart to pull back. */
+  const displayQuantity =
+    validQuantity(quantity) &&
+    Number(quantity) !== clampQuantity(Number(quantity), quantityCeiling)
+      ? String(clampQuantity(Number(quantity), quantityCeiling))
+      : quantity;
+  const liveQuantity = validQuantity(displayQuantity)
+    ? Number(displayQuantity)
+    : null;
+  const atQuantityCeiling =
+    liveQuantity !== null &&
+    (liveQuantity >= MAX_LINE_QUANTITY ||
+      (Number.isInteger(quantityCeiling) && liveQuantity >= quantityCeiling));
+  const quantityRemaining =
+    Number.isInteger(quantityCeiling) && liveQuantity !== null
+      ? Math.max(0, quantityCeiling - liveQuantity)
+      : null;
+  const quantityError = validQuantity(displayQuantity)
     ? ""
     : "Enter a whole number of 1 or more.";
-  const effectivePrice = exactVariation
-    ? money(exactVariation.salePriceCents ?? exactVariation.regularPriceCents)
-    : priceRange(product);
+  const selectedCustomPrice = customSetPrice(product, componentSelections);
+  const effectivePrice =
+    selectedCustomPrice !== null
+      ? money(selectedCustomPrice)
+      : exactVariation
+        ? money(
+            exactVariation.salePriceCents ?? exactVariation.regularPriceCents
+          )
+        : product.setType === "custom" &&
+            product.customSetPricing &&
+            product.customSetPricing.mode !== "manual"
+          ? `From ${money(product.minimumPriceCents)}`
+          : priceRange(product);
   function goBack() {
     if ((window.history.state?.idx ?? 0) > 0) navigate(-1);
     else navigate("/shop");
   }
+  /* The ceiling is enforced in the handler, not only on the disabled
+     attribute: a burst of clicks resolves against the newest quantity through
+     the functional update, so it can reach the ceiling and never pass it. */
   function changeQuantity(change) {
-    const current = validQuantity(quantity) ? Number(quantity) : 1;
-    setQuantity(String(Math.max(1, current + change)));
+    setQuantity((current) =>
+      String(
+        clampQuantity(
+          (validQuantity(current) ? Number(current) : 1) + change,
+          quantityCeiling
+        )
+      )
+    );
   }
   function addToCart() {
     const selected =
@@ -218,18 +381,25 @@ export default function StorefrontProductPage() {
           )
         : [];
     addItem(
-      { slug: product.slug, quantity: Number(quantity), selections: selected },
+      {
+        slug: product.slug,
+        quantity: clampQuantity(Number(quantity), quantityCeiling),
+        selections: selected,
+        ...(product.setType === "custom"
+          ? {
+              componentSelections: Object.entries(componentSelections).map(
+                ([groupId, sku]) => ({ groupId, sku })
+              ),
+            }
+          : {}),
+      },
       product.name
     );
   }
   return (
-    <div className="storefront-page">
-      <StorefrontHeader
-        categories={navigation.categories}
-        brands={navigation.brands}
-        instagramUrl={state.data.storeDetails?.instagramUrl}
-      />
-      <main>
+    <>
+      <PageTitle section={product.name} />
+      <main id="main">
         <div className="storefront-product-shell">
           <div className="storefront-product-detail">
             <div className="storefront-product-media-column">
@@ -266,7 +436,9 @@ export default function StorefrontProductPage() {
                 className="storefront-product-detail-price"
                 aria-live="polite"
               >
-                {exactVariation ? (
+                {selectedCustomPrice !== null ? (
+                  <strong>{money(selectedCustomPrice)}</strong>
+                ) : exactVariation ? (
                   salePrice !== null ? (
                     <>
                       <del>{money(regularPrice)}</del>
@@ -276,7 +448,13 @@ export default function StorefrontProductPage() {
                     <strong>{money(regularPrice)}</strong>
                   )
                 ) : (
-                  <strong>{priceRange(product)}</strong>
+                  <strong>
+                    {product.setType === "custom" &&
+                    product.customSetPricing &&
+                    product.customSetPricing.mode !== "manual"
+                      ? `From ${money(product.minimumPriceCents)}`
+                      : priceRange(product)}
+                  </strong>
                 )}
               </div>
               <ProductDescription
@@ -306,6 +484,77 @@ export default function StorefrontProductPage() {
                   </div>
                 </fieldset>
               ))}
+              {includedComponents.length ? (
+                <section
+                  className="storefront-custom-set-included"
+                  aria-labelledby="custom-set-included-heading"
+                >
+                  <h3 id="custom-set-included-heading">Included in your set</h3>
+                  <ul>
+                    {includedComponents.map(({ group, choice }) => (
+                      <li key={group.id} className="storefront-custom-set-item">
+                        <ComponentImage choice={choice} />
+                        <span className="storefront-custom-set-item-copy">
+                          <strong>{componentName(choice)}</strong>
+                          {choice.optionLabel ? (
+                            <span className="storefront-custom-set-item-option">
+                              {choice.optionLabel}
+                            </span>
+                          ) : null}
+                          <span className="storefront-custom-set-item-price">
+                            {money(choice.effectivePriceCents)}
+                            {group.requiredQuantity > 1
+                              ? ` · ×${group.requiredQuantity}`
+                              : ""}
+                          </span>
+                          {choice.available ? null : (
+                            <span className="storefront-field-error">
+                              Currently unavailable
+                            </span>
+                          )}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ) : null}
+              {chooseGroups.map((group) => (
+                <fieldset key={group.id} className="storefront-option-selector">
+                  <legend>
+                    {group.name}
+                    {group.requiredQuantity > 1
+                      ? ` (includes ×${group.requiredQuantity})`
+                      : ""}
+                  </legend>
+                  <div>
+                    {group.choices.map((choice) => (
+                      <label
+                        key={choice.sku}
+                        className="storefront-custom-set-choice"
+                      >
+                        <input
+                          type="radio"
+                          name={`custom-set-${group.id}`}
+                          value={choice.sku}
+                          checked={componentSelections[group.id] === choice.sku}
+                          disabled={!choice.available}
+                          onChange={() =>
+                            setComponentSelections((current) => ({
+                              ...current,
+                              [group.id]: choice.sku,
+                            }))
+                          }
+                        />
+                        <ComponentImage choice={choice} decorative />
+                        <span>
+                          {choice.displayName} ·{" "}
+                          {money(choice.effectivePriceCents)}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
+              ))}
               {product.sellableMode === "configurable" ? (
                 <p className="storefront-selection-status" aria-live="polite">
                   {!selectionComplete
@@ -315,13 +564,24 @@ export default function StorefrontProductPage() {
                       : "Selected variation is unavailable."}
                 </p>
               ) : null}
+              {product.setType === "custom" ? (
+                <p className="storefront-selection-status" aria-live="polite">
+                  {selectionComplete
+                    ? "Your Custom Set is complete."
+                    : chooseGroups.some(
+                          (group) => !componentSelections[group.id]
+                        )
+                      ? "Choose one item from every group."
+                      : "An included item is currently unavailable."}
+                </p>
+              ) : null}
               <div className="storefront-product-quantity-row">
                 <span>Quantity</span>
                 <div className="storefront-quantity-control">
                   <button
                     type="button"
                     aria-label="Decrease quantity"
-                    disabled={validQuantity(quantity) && Number(quantity) <= 1}
+                    disabled={liveQuantity !== null && liveQuantity <= 1}
                     onClick={() => changeQuantity(-1)}
                   >
                     −
@@ -329,7 +589,7 @@ export default function StorefrontProductPage() {
                   <input
                     inputMode="numeric"
                     aria-label="Quantity"
-                    value={quantity}
+                    value={displayQuantity}
                     aria-invalid={Boolean(quantityError)}
                     aria-describedby="product-quantity-error"
                     onChange={(event) => setQuantity(event.target.value)}
@@ -337,12 +597,18 @@ export default function StorefrontProductPage() {
                   <button
                     type="button"
                     aria-label="Increase quantity"
+                    disabled={atQuantityCeiling}
                     onClick={() => changeQuantity(1)}
                   >
                     +
                   </button>
                 </div>
               </div>
+              {shouldShowRemaining(quantityRemaining) ? (
+                <p className="storefront-quantity-remaining" aria-live="polite">
+                  <strong>{remainingLabel(quantityRemaining)}</strong>
+                </p>
+              ) : null}
               <p id="product-quantity-error" className="storefront-field-error">
                 {quantityError}
               </p>
@@ -353,7 +619,7 @@ export default function StorefrontProductPage() {
                   Boolean(quantityError) ||
                   !selectionComplete ||
                   !available ||
-                  Number(quantity) > 99
+                  quantityCeiling === 0
                 }
                 onClick={addToCart}
                 aria-label={`Add ${product.name} to cart`}
@@ -428,10 +694,6 @@ export default function StorefrontProductPage() {
           products={state.data.similarProducts}
         />
       </main>
-      <StorefrontFooter
-        storeDetails={state.data.storeDetails}
-        publishedPolicySlugs={state.data.publishedPolicySlugs}
-      />
-    </div>
+    </>
   );
 }

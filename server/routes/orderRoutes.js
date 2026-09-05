@@ -49,5 +49,13 @@ export function createAdminOrderRoutes({
     csrfProtection,
     controller.payment
   );
+  router.patch(
+    "/:id/refund",
+    authorizeRoles(ADMIN_ROLES.ADMIN),
+    requireTrustedOrigin,
+    requireJson,
+    csrfProtection,
+    controller.refund
+  );
   return router;
 }

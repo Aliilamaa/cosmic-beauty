@@ -519,14 +519,85 @@ test("multiple paid Orders aggregate and the breakdown stays truthful", async ()
     !after.breakdown.some((row) => row.paymentMethod === "whish"),
     "no Whish line may be fabricated"
   );
-  // No deferred event type exists to be counted in the first place.
+  // These Orders were only ever paid, so only payment rows exist to count:
+  // nothing reverses a payment unless a refund was actually performed.
   const kinds = await pool.query(
     "SELECT DISTINCT type,payment_method FROM transactions"
   );
   assert.deepEqual(
     kinds.rows,
     [{ type: "payment", payment_method: "cash_on_delivery" }],
-    "no Whish or refund Transaction may exist"
+    "no Whish Transaction may exist, and no refund may appear unbidden"
+  );
+});
+
+test("a refund reverses Revenue and leaves both events in the ledger", async () => {
+  const month = (
+    await pool.query(
+      "SELECT to_char(now() AT TIME ZONE 'Asia/Beirut','YYYY-MM') AS period_month"
+    )
+  ).rows[0].period_month;
+  const before = await revenueService.getMonthlyRevenue({ month });
+  const { orderId } = await placeAndPay();
+  const paid = await revenueService.getMonthlyRevenue({ month });
+  const money = await orderMoney(orderId);
+
+  const version = (
+    await pool.query("SELECT version FROM orders WHERE id=$1", [orderId])
+  ).rows[0].version;
+  await orderService.refundOrder(orderId, { expectedVersion: version }, actorId);
+  const after = await revenueService.getMonthlyRevenue({ month });
+
+  // Revenue returns to exactly where it started: the reversal removes the
+  // subtotal the payment added, and nothing more.
+  assert.equal(after.summary.revenueCents, before.summary.revenueCents);
+  assert.equal(
+    BigInt(after.summary.refundCents) - BigInt(before.summary.refundCents),
+    BigInt(money.subtotal_cents)
+  );
+  // Gross figures and payment counts are untouched by a reversal: the money
+  // really was received, and one payment really did earn Revenue.
+  assert.equal(
+    after.summary.amountReceivedCents,
+    paid.summary.amountReceivedCents
+  );
+  assert.equal(after.summary.deliveryFeeCents, paid.summary.deliveryFeeCents);
+  assert.equal(after.summary.transactionCount, paid.summary.transactionCount);
+  assert.equal(after.summary.orderCount, paid.summary.orderCount);
+
+  // The ledger keeps both events, the refund naming the payment it reverses.
+  const rows = await pool.query(
+    "SELECT id,type,amount_cents,subtotal_cents,related_transaction_id FROM transactions WHERE order_id=$1 ORDER BY type",
+    [orderId]
+  );
+  assert.deepEqual(
+    rows.rows.map((row) => row.type),
+    ["payment", "refund"]
+  );
+  const [original, reversal] = rows.rows;
+  assert.equal(reversal.amount_cents, original.amount_cents);
+  assert.equal(reversal.subtotal_cents, original.subtotal_cents);
+  assert.equal(
+    reversal.related_transaction_id,
+    original.id,
+    "a refund must name the payment it reverses"
+  );
+
+  // And the Order is settled as refunded on both axes.
+  const order = (
+    await pool.query("SELECT status,payment_status FROM orders WHERE id=$1", [
+      orderId,
+    ])
+  ).rows[0];
+  assert.deepEqual(order, { status: "refunded", payment_status: "refunded" });
+
+  // A second refund is impossible, at the service and at the index beneath it.
+  const settled = (
+    await pool.query("SELECT version FROM orders WHERE id=$1", [orderId])
+  ).rows[0].version;
+  await assert.rejects(
+    orderService.refundOrder(orderId, { expectedVersion: settled }, actorId),
+    (error) => error.code === "INVALID_REFUND_TRANSITION"
   );
 });
 
@@ -545,37 +616,51 @@ test("every Revenue read is one coherent snapshot while payments commit", async 
 
   function assertCoherent(result, label) {
     const { summary, breakdown, entries, pagination } = result;
+    // Entries list every qualifying event, payments and reversals alike, while
+    // the counts below deliberately describe payments only.
+    const payments = entries.filter((entry) => entry.type === "payment");
+    const refunds = entries.filter((entry) => entry.type === "refund");
     // The fixture is far below the page limit, so one response holds its whole
     // snapshot and can be reconciled against itself exactly.
     assert.ok(
       pagination.total < Number(pagination.limit),
       `${label}: fixture must fit one page`
     );
-    assert.equal(summary.transactionCount, pagination.total, label);
     assert.equal(entries.length, pagination.total, label);
+    assert.equal(summary.transactionCount, payments.length, label);
     // One payment per Order is a database guarantee, so these must agree.
     assert.equal(summary.orderCount, summary.transactionCount, label);
     assert.equal(
-      new Set(entries.map((entry) => entry.trackingId)).size,
-      entries.length,
-      `${label}: no Transaction may appear twice`
+      new Set(payments.map((entry) => entry.trackingId)).size,
+      payments.length,
+      `${label}: no payment may appear twice`
     );
 
-    // Exact string-safe money arithmetic, never floating point.
+    // Exact string-safe money arithmetic, never floating point. Revenue is the
+    // one signed total, so every entry reconciles to it directly.
     assert.equal(
       sum(entries, "revenueCents"),
       BigInt(summary.revenueCents),
       `${label}: entries must reconcile to Revenue`
     );
+    // Gross figures describe money actually taken in, so they reconcile
+    // against the payments alone: a reversal must never inflate them.
     assert.equal(
-      sum(entries, "amountReceivedCents"),
+      sum(payments, "amountReceivedCents"),
       BigInt(summary.amountReceivedCents),
       label
     );
     assert.equal(
-      sum(entries, "deliveryFeeCents"),
+      sum(payments, "deliveryFeeCents"),
       BigInt(summary.deliveryFeeCents),
       label
+    );
+    // The refunded magnitude is reported positive; the entries carry it as the
+    // negative contribution it makes to Revenue.
+    assert.equal(
+      sum(refunds, "revenueCents"),
+      -BigInt(summary.refundCents),
+      `${label}: reversals must reconcile to the refunded total`
     );
 
     // The breakdown is the same snapshot cut a different way.
@@ -598,10 +683,16 @@ test("every Revenue read is one coherent snapshot while payments commit", async 
     // received while a delivery fee exists.
     if (BigInt(summary.deliveryFeeCents) > 0n)
       assert.notEqual(summary.revenueCents, summary.amountReceivedCents, label);
+    // The composition identity the Revenue ring is drawn from: what was
+    // received is exactly what was kept, what delivery took, and what went
+    // back. It holds whenever every reversal reverses a payment of the same
+    // period, which is true of this fixture.
     assert.equal(
-      BigInt(summary.revenueCents) + BigInt(summary.deliveryFeeCents),
+      BigInt(summary.revenueCents) +
+        BigInt(summary.deliveryFeeCents) +
+        BigInt(summary.refundCents),
       BigInt(summary.amountReceivedCents),
-      `${label}: COD parts must sum to the amount received`
+      `${label}: the parts must sum to the amount received`
     );
   }
 
@@ -676,6 +767,7 @@ test("an empty month reports exact zeros without fabricating a breakdown", async
     revenueCents: "0",
     amountReceivedCents: "0",
     deliveryFeeCents: "0",
+    refundCents: "0",
     transactionCount: 0,
     orderCount: 0,
     currency: "USD",

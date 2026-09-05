@@ -20,14 +20,22 @@ const ORDER_TIME_ZONE = "Asia/Beirut";
 // payment Transaction. Stated once so the dashboard cannot drift from it.
 const COD_AWAITING_PAYMENT_SQL =
   "payment_method='cash_on_delivery' AND payment_status='pending' AND status='delivered'";
+// refunded is reachable only from the two settled states, and only through
+// refundOrder: updateStatus still refuses it, because a refund that did not
+// also write its ledger row would be a claim that money moved when none did.
 const TRANSITIONS = Object.freeze({
   placed: new Set(["confirmed", "denied"]),
   confirmed: new Set(["out_for_delivery", "denied"]),
   out_for_delivery: new Set(["delivered", "denied"]),
-  delivered: new Set(),
-  denied: new Set(),
+  delivered: new Set(["refunded"]),
+  denied: new Set(["refunded"]),
   refunded: new Set(),
 });
+// Refunding a Whish payment means asking Whish to return the money. Until that
+// provider integration exists, only cash the business physically holds can be
+// given back, so a Whish refund is refused rather than recorded as if it had
+// happened.
+const REFUNDABLE_METHODS = new Set(["cash_on_delivery"]);
 
 function publicError(status, message, code, details) {
   const error = new AppError(status, message, code);
@@ -778,6 +786,7 @@ export function createOrderService({
         await adminNotificationService.notifyNewOrder(client, {
           orderId,
           trackingId,
+          totalCents: total,
         });
       await client.query("COMMIT");
       return { order: await loadPublicOrder(pool, orderId), replayed: false };
@@ -895,11 +904,13 @@ export function createOrderService({
         "Invalid Order status request.",
         "INVALID_ORDER_STATUS"
       );
+    // A refund is a financial event, not a status edit: it must create the
+    // Transaction that reverses the payment, which only refundOrder does.
     if (input.status === "refunded")
       throw publicError(
         409,
-        "Refund processing is not available yet.",
-        "REFUND_DEFERRED"
+        "Refund an Order through the Refund action, not a status change.",
+        "REFUND_REQUIRES_REFUND_ACTION"
       );
     const client = await pool.connect();
     try {
@@ -922,6 +933,20 @@ export function createOrderService({
           409,
           "That Order status transition is not allowed.",
           "INVALID_ORDER_TRANSITION"
+        );
+      // Denying an Order the customer has already paid for would settle it
+      // while the business still holds their money, with nothing recording
+      // that it is owed back. The denial is refused until the payment can
+      // actually be reversed. No COD Order can reach this state (COD is only
+      // marked Paid once delivered, which is not deniable); it is the guard
+      // that stands between a paid Whish Order and stranded customer money.
+      if (input.status === "denied" && order.payment_status === "paid")
+        throw publicError(
+          409,
+          REFUNDABLE_METHODS.has(order.payment_method)
+            ? "Refund this paid Order before denying it."
+            : "This paid Order cannot be denied until its payment can be refunded.",
+          "REFUND_REQUIRED_BEFORE_DENIAL"
         );
       let inventoryStatus = order.inventory_status;
       if (input.status === "denied") {
@@ -1128,6 +1153,143 @@ export function createOrderService({
     }
   }
 
+  // The reversal counterpart to updatePayment, and its mirror image: it locks
+  // the Order, records one immutable Transaction, and moves the Order to its
+  // settled state in a single database transaction. Every amount is copied
+  // from the payment being reversed -- never from the request -- so a refund
+  // can only ever return exactly what was taken.
+  //
+  // Full refunds only in this phase. A partial unique index on the payment
+  // link (migration 022) makes a second refund of the same payment impossible
+  // even under concurrent requests.
+  async function refundOrder(id, input, actorUserId) {
+    if (!UUID_PATTERN.test(id))
+      throw publicError(404, "Order not found", "NOT_FOUND");
+    if (
+      !input ||
+      Object.keys(input).some(
+        (key) => !["expectedVersion", "reason"].includes(key)
+      ) ||
+      !Number.isInteger(input.expectedVersion) ||
+      (input.reason !== undefined &&
+        (typeof input.reason !== "string" || input.reason.trim().length > 500))
+    )
+      throw publicError(400, "Invalid Order refund request.", "INVALID_REFUND");
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const current = await client.query(
+        "SELECT * FROM orders WHERE id=$1 FOR UPDATE",
+        [id]
+      );
+      if (!current.rowCount)
+        throw publicError(404, "Order not found", "NOT_FOUND");
+      const order = current.rows[0];
+      if (order.version !== input.expectedVersion)
+        throw publicError(
+          409,
+          "The Order changed. Reload and try again.",
+          "ORDER_CONFLICT"
+        );
+      if (order.payment_status !== "paid")
+        throw publicError(
+          409,
+          "Only a paid Order can be refunded.",
+          "INVALID_REFUND_TRANSITION"
+        );
+      if (!REFUNDABLE_METHODS.has(order.payment_method))
+        throw publicError(
+          409,
+          "Refunding this payment method is not available yet.",
+          "REFUND_PROVIDER_UNAVAILABLE"
+        );
+      if (!TRANSITIONS[order.status]?.has("refunded"))
+        throw publicError(
+          409,
+          "This Order can be refunded only once it is delivered or denied.",
+          "INVALID_REFUND_TRANSITION"
+        );
+      // The payment being reversed supplies the money and the link. Reading it
+      // under the Order lock also serializes concurrent refund attempts.
+      const payment = await client.query(
+        "SELECT * FROM transactions WHERE order_id=$1 AND type='payment'",
+        [id]
+      );
+      if (!payment.rowCount)
+        throw publicError(
+          409,
+          "This Order has no payment to refund.",
+          "INVALID_REFUND_TRANSITION"
+        );
+      const original = payment.rows[0];
+      const existing = await client.query(
+        "SELECT 1 FROM transactions WHERE related_transaction_id=$1 AND type='refund'",
+        [original.id]
+      );
+      if (existing.rowCount)
+        throw publicError(
+          409,
+          "This Order was already refunded.",
+          "ORDER_ALREADY_REFUNDED"
+        );
+      const updated = await client.query(
+        `UPDATE orders SET payment_status='refunded',status='refunded',
+           version=version+1,updated_at=now() WHERE id=$1 RETURNING *`,
+        [id]
+      );
+      await client.query(
+        `INSERT INTO transactions
+          (id,order_id,order_tracking_id_snapshot,type,payment_method,
+           amount_cents,subtotal_cents,delivery_fee_cents,currency,source,
+           related_transaction_id,actor_user_id)
+         VALUES($1,$2,$3,'refund',$4,$5,$6,$7,$8,'admin_refund',$9,$10)`,
+        [
+          createId(),
+          id,
+          order.tracking_id,
+          original.payment_method,
+          original.amount_cents,
+          original.subtotal_cents,
+          original.delivery_fee_cents,
+          original.currency,
+          original.id,
+          actorUserId,
+        ]
+      );
+      // Both transitions are recorded: the money moved and the Order settled.
+      await client.query(
+        `INSERT INTO order_status_history(id,order_id,event_type,from_value,to_value,reason,actor_user_id)
+         VALUES($1,$2,'payment_status','paid','refunded',$3,$4)`,
+        [createId(), id, input.reason?.trim() || null, actorUserId]
+      );
+      await client.query(
+        `INSERT INTO order_status_history(id,order_id,event_type,from_value,to_value,reason,actor_user_id)
+         VALUES($1,$2,'order_status',$3,'refunded',$4,$5)`,
+        [
+          createId(),
+          id,
+          order.status,
+          input.reason?.trim() || null,
+          actorUserId,
+        ]
+      );
+      await recordAudit(client, {
+        actorUserId,
+        action: "order.refunded",
+        targetType: "order",
+        targetId: id,
+        metadata: { trackingId: order.tracking_id },
+      });
+      await client.query("COMMIT");
+      return { order: mapAdminOrder(updated.rows[0]) };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   // Operational counts for the Admin Overview. Order semantics live here, in
   // the module that owns them, rather than being restated by the dashboard:
   // the pending-COD predicate below is exactly the Mark Paid eligibility that
@@ -1144,6 +1306,9 @@ export function createOrderService({
            AS needs_confirmation,
          count(*) FILTER (WHERE status='confirmed')::integer
            AS confirmed,
+         count(*) FILTER (
+           WHERE status='confirmed' AND payment_status='pending'
+         )::integer AS orders_in_progress,
          count(*) FILTER (WHERE status='out_for_delivery')::integer
            AS out_for_delivery,
          count(*) FILTER (
@@ -1166,6 +1331,7 @@ export function createOrderService({
       orders: {
         needsConfirmation: row.needs_confirmation,
         confirmed: row.confirmed,
+        ordersInProgress: row.orders_in_progress,
         outForDelivery: row.out_for_delivery,
         placedToday: row.placed_today,
         deliveredThisMonth: row.delivered_this_month,
@@ -1186,6 +1352,7 @@ export function createOrderService({
     getOrder,
     updateStatus,
     updatePayment,
+    refundOrder,
     getOverviewCounts,
   };
 }

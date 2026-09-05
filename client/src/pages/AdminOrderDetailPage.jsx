@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import ConfirmActionDialog from "../components/ConfirmActionDialog.jsx";
 import OrderStatusBadge from "../components/OrderStatusBadge.jsx";
 import { useAuth } from "../hooks/useAuth.js";
+import { ToastContext } from "../hooks/useToast.js";
 import * as ordersApi from "../services/adminOrdersApi.js";
 import { centsToDollars } from "../utils/money.js";
 import {
@@ -35,12 +36,18 @@ function historyLabel(event) {
 export default function AdminOrderDetailPage() {
   const { id } = useParams();
   const { user } = useAuth();
+  /* Read through the context rather than useToast(): the hook throws when no
+     ToastProvider is mounted. The inline status region below is what actually
+     announces every outcome, so the toast is a courtesy on top of it and a
+     missing provider degrades instead of crashing. */
+  const toast = useContext(ToastContext);
   const [detail, setDetail] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [pending, setPending] = useState(false);
   const [confirmDeny, setConfirmDeny] = useState(false);
+  const [confirmRefund, setConfirmRefund] = useState(false);
   const request = useRef(0);
   const errorRef = useRef(null);
 
@@ -123,7 +130,15 @@ export default function AdminOrderDetailPage() {
     order.paymentMethod === "cash_on_delivery" &&
     order.paymentStatus === "pending" &&
     order.status === "delivered";
-  const hasActions = isAdmin && (next || mayDeny || mayMarkPaid);
+  /* Mirrors refundOrder's own guard exactly, so the action never appears where
+     the server would refuse it. The payment-method clause is what keeps Whish
+     out: refunding Whish means asking Whish to return the money, which has no
+     provider integration yet. */
+  const mayRefund =
+    order.paymentMethod === "cash_on_delivery" &&
+    order.paymentStatus === "paid" &&
+    ["delivered", "denied"].includes(order.status);
+  const hasActions = isAdmin && (next || mayDeny || mayMarkPaid || mayRefund);
 
   return (
     <section className="panel admin-order-detail" aria-labelledby="order-title">
@@ -182,6 +197,16 @@ export default function AdminOrderDetailPage() {
                 }
               >
                 {pending ? "Marking Paid…" : "Mark Paid"}
+              </button>
+            ) : null}
+            {mayRefund ? (
+              <button
+                type="button"
+                className="secondary"
+                disabled={pending}
+                onClick={() => setConfirmRefund(true)}
+              >
+                Refund
               </button>
             ) : null}
             {mayDeny ? (
@@ -380,6 +405,34 @@ export default function AdminOrderDetailPage() {
               "Order denied and stock returned."
             );
             setConfirmDeny(false);
+          }}
+        />
+      ) : null}
+
+      {/* The amount is stated so "full refund" is a figure rather than a
+          claim, and it is read from the Order the server returned -- there is
+          no amount input, because the reversal is calculated from the payment
+          being reversed and nothing a client sends could change it. */}
+      {confirmRefund ? (
+        <ConfirmActionDialog
+          title="Refund this Order?"
+          message={`This refunds the full ${money(order.totalCents)} payment for ${order.trackingId}. The Order and its payment will both show Refunded. This cannot be undone.`}
+          confirmLabel={pending ? "Refunding…" : "Refund Order"}
+          danger
+          pending={pending}
+          onCancel={() => !pending && setConfirmRefund(false)}
+          onConfirm={async () => {
+            const refunded = await mutate(
+              (version) =>
+                ordersApi.refundOrder(id, { expectedVersion: version }),
+              "Order refunded."
+            );
+            if (refunded)
+              toast?.showToast?.({
+                tone: "success",
+                message: "Order refunded.",
+              });
+            setConfirmRefund(false);
           }}
         />
       ) : null}

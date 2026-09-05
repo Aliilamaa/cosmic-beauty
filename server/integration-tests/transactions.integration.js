@@ -127,6 +127,17 @@ test("migrations 015-016 create a guarded bigint Transactions ledger", async () 
     assert.match(uniquePayment.rows[0].indexdef, /UNIQUE/);
     assert.match(uniquePayment.rows[0].indexdef, /'payment'/);
     assert.match(uniquePayment.rows[0].indexdef, /\(order_id\)/);
+    // 022's counterpart guarantee: a payment can be reversed once and only
+    // once, so a double refund is impossible even under concurrent requests.
+    // Encodes the full-refund-only rule -- this index must be dropped when
+    // partial refunds are introduced.
+    const uniqueRefund = await pool.query(
+      "SELECT indexdef FROM pg_indexes WHERE indexname='transactions_one_refund_per_payment'"
+    );
+    assert.equal(uniqueRefund.rowCount, 1);
+    assert.match(uniqueRefund.rows[0].indexdef, /UNIQUE/);
+    assert.match(uniqueRefund.rows[0].indexdef, /'refund'/);
+    assert.match(uniqueRefund.rows[0].indexdef, /\(related_transaction_id\)/);
     const scopes = await pool.query(
       `SELECT pg_get_constraintdef(oid) definition FROM pg_constraint
        WHERE conname='auth_rate_limits_scope_check'`

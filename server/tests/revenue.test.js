@@ -32,8 +32,10 @@ const BREAKDOWN_ROW = {
   revenue_cents: "5500",
   amount_received_cents: "6000",
   delivery_fee_cents: "500",
+  refund_cents: "0",
   transaction_count: 1,
   order_count: 1,
+  entry_count: 1,
 };
 const TOTAL_ROW = { ...BREAKDOWN_ROW, payment_method: null, is_total: 1 };
 const ENTRY_ROW = {
@@ -101,6 +103,7 @@ test("COD Revenue is the subtotal, never the full amount received", async () => 
   assert.equal(entry.amountReceivedCents, "6000");
   assert.equal(entry.deliveryFeeCents, "500");
 
+  assert.equal(result.summary.refundCents, "0");
   assert.deepEqual(result.breakdown, [
     {
       paymentMethod: "cash_on_delivery",
@@ -126,9 +129,12 @@ test("Revenue entries expose no internal Transaction identifiers", async () => {
     "paymentMethod",
     "revenueCents",
     "trackingId",
+    "type",
   ]);
-  // orderId exists only because the Admin Order detail route needs it; the
-  // Transaction UUID, actor, source and audit metadata stay out of Revenue.
+  // type is the one ledger field Revenue must expose: without it a reversal
+  // cannot be told apart from the payment it reverses. orderId exists only
+  // because the Admin Order detail route needs it; the Transaction UUID,
+  // actor, source and audit metadata stay out of Revenue.
   for (const forbidden of [
     "transactionId",
     "id",
@@ -137,7 +143,6 @@ test("Revenue entries expose no internal Transaction identifiers", async () => {
     "externalReference",
     "relatedTransactionId",
     "createdAt",
-    "type",
   ])
     assert.equal(
       entries[0][forbidden],
@@ -171,6 +176,7 @@ test("the Revenue response exposes exactly its approved fields", async () => {
     "currency",
     "deliveryFeeCents",
     "orderCount",
+    "refundCents",
     "revenueCents",
     "transactionCount",
   ]);
@@ -268,16 +274,71 @@ test("only rule-mapped financial events can contribute to Revenue", async () => 
   for (const needle of ["ROLLUP", "ORDER BY occurred_at DESC"]) {
     const statement = find(pool, needle);
     assert.match(statement.sql, /\(type=\$3 AND payment_method=\$4\)/);
-    assert.deepEqual(statement.values.slice(0, 4), [
+    // The four rules bind eight consecutive slots after the period bounds:
+    // both methods pay in, and both reverse out.
+    assert.deepEqual(statement.values.slice(0, 10), [
       PERIOD.starts_at,
       PERIOD.ends_at,
       "payment",
       "cash_on_delivery",
+      "payment",
+      "whish",
+      "refund",
+      "cash_on_delivery",
+      "refund",
+      "whish",
     ]);
-    // Deferred events are excluded by the predicate itself, not by hoping no
-    // such row exists. No caller value is interpolated into statement text.
-    assert.doesNotMatch(statement.sql, /whish|refund|cash_on_delivery/);
+    // Every rule value stays a bound parameter: an event qualifies through the
+    // predicate, and no rule value is ever interpolated into statement text.
+    assert.doesNotMatch(statement.sql, /whish|cash_on_delivery/);
+    assert.doesNotMatch(statement.sql, /'(payment|refund)'/);
   }
+});
+
+test("a refund reverses Revenue without inflating any gross figure", async () => {
+  // One $55 + $5 payment and its full reversal in the same month.
+  const total = {
+    ...TOTAL_ROW,
+    revenue_cents: "0",
+    amount_received_cents: "6000",
+    delivery_fee_cents: "500",
+    refund_cents: "5500",
+    transaction_count: 1,
+    order_count: 1,
+    entry_count: 2,
+  };
+  const pool = stubPool({
+    aggregate: [total],
+    entries: [
+      { ...ENTRY_ROW, type: "refund" },
+      ENTRY_ROW,
+    ],
+  });
+  const result = await createRevenueService({ pool }).getMonthlyRevenue({});
+
+  // Revenue is net, and the composition still adds up to what was received.
+  assert.equal(result.summary.revenueCents, "0");
+  assert.equal(result.summary.refundCents, "5500");
+  assert.equal(result.summary.amountReceivedCents, "6000");
+  assert.equal(result.summary.deliveryFeeCents, "500");
+  // A reversal is not a Revenue-generating payment and never counts as one.
+  assert.equal(result.summary.transactionCount, 1);
+  assert.equal(result.summary.orderCount, 1);
+  // The ledger keeps both events, and the entries list shows both.
+  assert.equal(result.pagination.total, 2);
+  const [refund, payment] = result.entries;
+  assert.equal(refund.type, "refund");
+  assert.equal(refund.revenueCents, "-5500");
+  // The reversal's own amounts stay the true, positive amounts of the event.
+  assert.equal(refund.amountReceivedCents, "6000");
+  assert.equal(payment.type, "payment");
+  assert.equal(payment.revenueCents, "5500");
+
+  // Gross money and payment counts are scoped to the paying rules, so a
+  // reversal cannot inflate them; only Revenue itself is signed.
+  const aggregate = find(pool, "ROLLUP").sql;
+  assert.match(aggregate, /THEN -subtotal_cents/);
+  assert.match(aggregate, /FILTER \(WHERE/);
 });
 
 test("Revenue passes bigint money through without coercion", async () => {
@@ -311,6 +372,7 @@ test("an empty month reports exact zeros and fabricates no breakdown", async () 
     revenueCents: "0",
     amountReceivedCents: "0",
     deliveryFeeCents: "0",
+    refundCents: "0",
     transactionCount: 0,
     orderCount: 0,
     currency: "USD",
@@ -349,16 +411,16 @@ test("Revenue pagination is bounded and derived from one snapshot count", async 
   const result = await service.getMonthlyRevenue({ page: "2", limit: "50" });
 
   assert.deepEqual(result.pagination, { page: 2, limit: 50, total: 1 });
-  // The page total reuses the rollup's count, so no second COUNT query can
-  // disagree with the summary.
-  assert.equal(result.pagination.total, result.summary.transactionCount);
+  // The page total reuses the rollup's own count of qualifying events, so no
+  // second COUNT query can disagree with the list it paginates. It counts
+  // reversals too, which transactionCount deliberately does not.
   assert.equal(
-    pool.statements.filter(({ sql }) => sql.includes("count(*)")).length,
+    pool.statements.filter(({ sql }) => sql.includes("ROLLUP")).length,
     1
   );
   const page = find(pool, "ORDER BY occurred_at DESC");
-  assert.match(page.sql, /LIMIT \$5 OFFSET \$6/);
-  assert.deepEqual(page.values.slice(4), [50, 50]);
+  assert.match(page.sql, /LIMIT \$11 OFFSET \$12/);
+  assert.deepEqual(page.values.slice(10), [50, 50]);
 });
 
 test("Revenue query parameters are strictly allow-listed", async () => {

@@ -14,27 +14,54 @@ const MAX_LIMIT = 100;
 // The single place a financial event becomes Revenue. Both the SQL predicate
 // and the aggregation basis are generated from this map, so an event type that
 // is not listed here is filtered out of every query and cannot contribute by
-// accident. Whish and refunds are deliberately absent: they are deferred, and
-// adding either must be an explicit decision, not an emergent side effect.
+// accident.
+//
+// sign is what lets a reversal be expressed as accounting rather than as a
+// second, subtractive code path: a payment adds its merchandise subtotal, a
+// refund removes the subtotal it reverses. Delivery is never a basis, so the
+// fee is excluded from Revenue for every method -- including Whish, where the
+// customer pays it as part of one amount.
 const REVENUE_RULES = Object.freeze([
   Object.freeze({
     type: "payment",
     paymentMethod: "cash_on_delivery",
     basis: "subtotal_cents",
+    sign: 1,
+  }),
+  Object.freeze({
+    type: "payment",
+    paymentMethod: "whish",
+    basis: "subtotal_cents",
+    sign: 1,
+  }),
+  Object.freeze({
+    type: "refund",
+    paymentMethod: "cash_on_delivery",
+    basis: "subtotal_cents",
+    sign: -1,
+  }),
+  Object.freeze({
+    type: "refund",
+    paymentMethod: "whish",
+    basis: "subtotal_cents",
+    sign: -1,
   }),
 ]);
 
-// A rule's basis is the only identifier this service puts into statement text.
-// Constraining it to known money columns keeps that generation provably safe
-// even if the rule map is edited later.
+// A rule's basis and sign are the only rule-derived text this service puts into
+// a statement. Constraining both to known values keeps that generation provably
+// safe even if the rule map is edited later.
 const BASIS_COLUMNS = new Set([
   "subtotal_cents",
   "amount_cents",
   "delivery_fee_cents",
 ]);
-for (const rule of REVENUE_RULES)
+for (const rule of REVENUE_RULES) {
   if (!BASIS_COLUMNS.has(rule.basis))
     throw new Error(`Unsupported Revenue basis column: ${rule.basis}`);
+  if (rule.sign !== 1 && rule.sign !== -1)
+    throw new Error(`Unsupported Revenue sign: ${rule.sign}`);
+}
 
 function invalidQuery(message) {
   return new AppError(400, message, "INVALID_REVENUE_QUERY");
@@ -81,25 +108,55 @@ function validateQuery(query) {
 // Rule conditions and the basis CASE share parameter slots so the filter and
 // the aggregation can never drift apart.
 function ruleConditions(firstIndex) {
-  return REVENUE_RULES.map(
-    (_, index) =>
-      `(type=$${firstIndex + index * 2} AND payment_method=$${
-        firstIndex + index * 2 + 1
-      })`
-  ).join(" OR ");
+  return REVENUE_RULES.map((_, index) => ruleCondition(firstIndex, index)).join(
+    " OR "
+  );
 }
 
 function ruleValues() {
   return REVENUE_RULES.flatMap((rule) => [rule.type, rule.paymentMethod]);
 }
 
+// Every generated fragment addresses rules by their index in the map, so the
+// filter, the signed basis, and the sign-scoped aggregates all bind the same
+// parameter slots and cannot drift apart.
+function ruleCondition(firstIndex, index) {
+  return `(type=$${firstIndex + index * 2} AND payment_method=$${
+    firstIndex + index * 2 + 1
+  })`;
+}
+
+// Conditions for one direction only. Gross figures and payment counts are
+// scoped to the positive rules so a reversal can never inflate what was
+// received, what delivery was collected, or how many payments earned Revenue.
+function signedConditions(firstIndex, sign) {
+  return REVENUE_RULES.map((rule, index) => ({ rule, index }))
+    .filter(({ rule }) => rule.sign === sign)
+    .map(({ index }) => ruleCondition(firstIndex, index))
+    .join(" OR ");
+}
+
 function basisExpression(firstIndex) {
   const branches = REVENUE_RULES.map(
     (rule, index) =>
-      `WHEN (type=$${firstIndex + index * 2} AND payment_method=$${
-        firstIndex + index * 2 + 1
-      }) THEN ${rule.basis}`
+      `WHEN ${ruleCondition(firstIndex, index)} THEN ${
+        rule.sign < 0 ? "-" : ""
+      }${rule.basis}`
   ).join(" ");
+  return `CASE ${branches} ELSE 0 END`;
+}
+
+// The refunded magnitude is reported positive: it is a display total for the
+// composition breakdown, not a second Revenue calculation. revenueCents stays
+// the one signed net figure.
+function refundBasisExpression(firstIndex) {
+  const branches = REVENUE_RULES.map((rule, index) => ({ rule, index }))
+    .filter(({ rule }) => rule.sign < 0)
+    .map(
+      ({ rule, index }) =>
+        `WHEN ${ruleCondition(firstIndex, index)} THEN ${rule.basis}`
+    )
+    .join(" ");
   return `CASE ${branches} ELSE 0 END`;
 }
 
@@ -117,11 +174,20 @@ function money(value) {
   return value === null || value === undefined ? "0" : String(value);
 }
 
+// A negative aggregate already carries its own sign from PostgreSQL. Entry
+// rows do not: the stored column is always positive and the direction lives in
+// the rule, so the sign is applied here rather than by arithmetic in SQL.
+function signedMoney(value, sign) {
+  const amount = money(value);
+  return sign < 0 && amount !== "0" ? `-${amount}` : amount;
+}
+
 function emptySummary() {
   return {
     revenueCents: "0",
     amountReceivedCents: "0",
     deliveryFeeCents: "0",
+    refundCents: "0",
     transactionCount: 0,
     orderCount: 0,
     currency: REVENUE_CURRENCY,
@@ -178,14 +244,27 @@ export function createRevenueService({ pool }) {
 
       // ROLLUP yields the per-method breakdown and the grand total in one pass,
       // so every total is summed by PostgreSQL over bigint rather than in JS.
+      //
+      // Two scopes, deliberately: revenue_cents is the signed net across every
+      // qualifying event, while the gross money and the counts are restricted
+      // to the positive rules. That is what keeps a refund from ever inflating
+      // what was received, the delivery collected, or the number of payments
+      // that earned Revenue. entry_count spans both directions because it
+      // paginates the entries list, which shows reversals too.
+      const positive = signedConditions(3, 1);
       const aggregate = await client.query(
         `SELECT payment_method,
                 GROUPING(payment_method) is_total,
                 SUM(${basisExpression(3)}) revenue_cents,
-                SUM(amount_cents) amount_received_cents,
-                SUM(delivery_fee_cents) delivery_fee_cents,
-                count(*)::integer transaction_count,
-                count(DISTINCT order_id)::integer order_count
+                SUM(CASE WHEN ${positive} THEN amount_cents ELSE 0 END)
+                  amount_received_cents,
+                SUM(CASE WHEN ${positive} THEN delivery_fee_cents ELSE 0 END)
+                  delivery_fee_cents,
+                SUM(${refundBasisExpression(3)}) refund_cents,
+                count(*) FILTER (WHERE ${positive})::integer transaction_count,
+                count(DISTINCT order_id) FILTER (WHERE ${positive})::integer
+                  order_count,
+                count(*)::integer entry_count
            FROM transactions ${where}
           GROUP BY ROLLUP(payment_method)
           ORDER BY is_total, payment_method`,
@@ -194,7 +273,11 @@ export function createRevenueService({ pool }) {
 
       const totalRow = aggregate.rows.find((row) => row.is_total === 1);
       const summary = totalRow
-        ? { ...mapAggregate(totalRow), currency: REVENUE_CURRENCY }
+        ? {
+            ...mapAggregate(totalRow),
+            refundCents: money(totalRow.refund_cents),
+            currency: REVENUE_CURRENCY,
+          }
         : emptySummary();
       // Only methods with real contributing rows appear; an absent method is
       // never fabricated as a zero line.
@@ -229,17 +312,30 @@ export function createRevenueService({ pool }) {
         // reference, related transaction or audit metadata is exposed. The
         // Order relationship is carried by orderId alone, which is all the
         // existing Admin Order detail route needs.
-        entries: entries.rows.map((row) => ({
-          orderId: row.order_id,
-          trackingId: row.order_tracking_id_snapshot,
-          occurredAt: row.occurred_at,
-          paymentMethod: row.payment_method,
-          amountReceivedCents: money(row.amount_cents),
-          deliveryFeeCents: money(row.delivery_fee_cents),
-          // A field selection driven by the rule map, never arithmetic.
-          revenueCents: money(row[ruleFor(row).basis]),
-        })),
-        pagination: { page, limit, total: summary.transactionCount },
+        entries: entries.rows.map((row) => {
+          const rule = ruleFor(row);
+          return {
+            // type is what lets a reversal be read as one: without it a refund
+            // row is indistinguishable from the payment it reverses.
+            type: row.type,
+            orderId: row.order_id,
+            trackingId: row.order_tracking_id_snapshot,
+            occurredAt: row.occurred_at,
+            paymentMethod: row.payment_method,
+            amountReceivedCents: money(row.amount_cents),
+            deliveryFeeCents: money(row.delivery_fee_cents),
+            // A field selection driven by the rule map, never arithmetic --
+            // the rule's direction supplies the sign.
+            revenueCents: signedMoney(row[rule.basis], rule.sign),
+          };
+        }),
+        // Entries list reversals as well as payments, so the page total counts
+        // every qualifying event -- not transactionCount, which is payments.
+        pagination: {
+          page,
+          limit,
+          total: totalRow ? totalRow.entry_count : 0,
+        },
       };
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});

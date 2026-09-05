@@ -210,6 +210,162 @@ describe("Orders Gate 3 — Order detail", () => {
   });
 });
 
+/* Refunds. The control moves real money, so what it must never do matters as
+   much as what it does: never appear for Staff, never appear for Whish, never
+   offer an amount, and never reach the endpoint as a status edit. */
+describe("Orders Gate 3 — COD Refund action", () => {
+  const paidOrder = (overrides = {}) => ({
+    ...detail,
+    order: {
+      ...order,
+      status: "delivered",
+      paymentStatus: "paid",
+      ...overrides,
+    },
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    ordersApi.updateOrderStatus.mockResolvedValue({ order });
+    ordersApi.updateOrderPayment.mockResolvedValue({ order });
+    ordersApi.refundOrder.mockResolvedValue({ order });
+  });
+
+  it("offers Refund only where the payment can actually be reversed", async () => {
+    // Every state the server would accept.
+    for (const status of ["delivered", "denied"]) {
+      const view = renderDetail("admin", paidOrder({ status }));
+      expect(
+        await screen.findByRole("button", { name: "Refund" })
+      ).toHaveClass("secondary");
+      view.unmount();
+    }
+
+    // Every state it would refuse, including the two that matter most: an
+    // unpaid Order has nothing to reverse, and Whish has no provider to
+    // reverse it through.
+    const refused = [
+      { paymentStatus: "pending" },
+      { paymentStatus: "refunded" },
+      { paymentMethod: "whish" },
+      { status: "out_for_delivery" },
+      { status: "confirmed" },
+    ];
+    for (const overrides of refused) {
+      const view = renderDetail("admin", paidOrder(overrides));
+      await screen.findByRole("heading", { name: "Order" });
+      expect(
+        screen.queryByRole("button", { name: /Refund/i }),
+        `${JSON.stringify(overrides)} must not offer a Refund`
+      ).toBeNull();
+      view.unmount();
+    }
+  });
+
+  it("never offers Refund to Staff", async () => {
+    renderDetail("staff", paidOrder());
+    expect(await screen.findByText(/Read-only access/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Refund/i })).toBeNull();
+  });
+
+  it("confirms a full refund, states the amount, and offers no amount input", async () => {
+    const user = userEvent.setup();
+    renderDetail("admin", paidOrder());
+    await user.click(await screen.findByRole("button", { name: "Refund" }));
+
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent(/refunds the full USD 30\.00 payment/i);
+    expect(dialog).toHaveTextContent(order.trackingId);
+    expect(dialog).toHaveTextContent(/cannot be undone/i);
+    // Nothing about the money is the Admin's to choose.
+    expect(within(dialog).queryByRole("textbox")).toBeNull();
+    expect(within(dialog).queryByRole("spinbutton")).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Refund Order" })).toHaveClass(
+      "danger"
+    );
+
+    // Cancelling must leave the payment exactly as it was.
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(ordersApi.refundOrder).not.toHaveBeenCalled();
+  });
+
+  it("refunds through its own endpoint with the version alone, then reloads", async () => {
+    const user = userEvent.setup();
+    const refunded = {
+      ...detail,
+      order: {
+        ...order,
+        status: "refunded",
+        paymentStatus: "refunded",
+        version: 4,
+      },
+    };
+    ordersApi.getOrder
+      .mockResolvedValueOnce(paidOrder())
+      .mockResolvedValue(refunded);
+    render(
+      <AuthContext.Provider value={{ user: { role: "admin" }, loading: false }}>
+        <MemoryRouter initialEntries={[`/admin/orders/${order.id}`]}>
+          <Routes>
+            <Route
+              path="/admin/orders/:id"
+              element={<AdminOrderDetailPage />}
+            />
+          </Routes>
+        </MemoryRouter>
+      </AuthContext.Provider>
+    );
+
+    await user.click(await screen.findByRole("button", { name: "Refund" }));
+    await user.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Refund Order",
+      })
+    );
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // Its own endpoint, carrying the version and nothing else -- a refund is
+    // never expressible as a payment or status edit.
+    expect(ordersApi.refundOrder).toHaveBeenCalledWith(order.id, {
+      expectedVersion: 3,
+    });
+    expect(ordersApi.updateOrderStatus).not.toHaveBeenCalled();
+    expect(ordersApi.updateOrderPayment).not.toHaveBeenCalled();
+
+    // The refunded state is read back from the server, never assumed.
+    expect(ordersApi.getOrder).toHaveBeenCalledTimes(2);
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Order refunded."
+    );
+    expect(screen.getAllByText("Refunded").length).toBeGreaterThan(0);
+    // And the action is gone, because the Order can only be refunded once.
+    expect(screen.queryByRole("button", { name: "Refund" })).toBeNull();
+  });
+
+  it("surfaces a refused refund as an accessible alert", async () => {
+    const user = userEvent.setup();
+    ordersApi.refundOrder.mockRejectedValue(
+      Object.assign(new Error("This Order was already refunded."), {
+        code: "ORDER_ALREADY_REFUNDED",
+        status: 409,
+      })
+    );
+    renderDetail("admin", paidOrder());
+    await user.click(await screen.findByRole("button", { name: "Refund" }));
+    await user.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Refund Order",
+      })
+    );
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("This Order was already refunded.");
+    // Focus moves inside requestAnimationFrame, matching the Deny alert below.
+    await waitFor(() => expect(alert).toHaveFocus(), { timeout: 3000 });
+  });
+});
+
 describe("Orders Gate 3 — Deny dialog pending behavior", () => {
   beforeEach(() => {
     vi.clearAllMocks();

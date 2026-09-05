@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
+import { parseCatalogCsv } from "./catalogCsv.js";
 
 const CSV_COUNTS = {
   "products.csv": "products",
@@ -10,20 +11,6 @@ const CSV_COUNTS = {
 
 function sha256(buffer) {
   return createHash("sha256").update(buffer).digest("hex");
-}
-
-function dataRowCount(buffer) {
-  const text = buffer.toString("utf8");
-  let records = 0,
-    quoted = false;
-  for (let index = 0; index < text.length; index += 1) {
-    if (text[index] === '"') {
-      if (quoted && text[index + 1] === '"') index += 1;
-      else quoted = !quoted;
-    } else if (text[index] === "\n" && !quoted) records += 1;
-  }
-  if (text.length && !text.endsWith("\n")) records += 1;
-  return Math.max(0, records - 1);
 }
 
 function requiredInteger(value, label) {
@@ -64,7 +51,7 @@ export async function verifyCatalogImportBundle({
       throw new Error(
         `${filename} SHA-256 does not match the candidate manifest`
       );
-    const rows = dataRowCount(buffer),
+    const rows = parseCatalogCsv(buffer).rows.length,
       expectedRows = requiredInteger(
         manifest.counts[countKey],
         `counts.${countKey}`

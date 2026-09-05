@@ -43,7 +43,7 @@ export function parseCatalogCsv(input, limits = {}) {
   };
   const pushRecord = () => {
     pushField();
-    if (!(record.length === 1 && record[0] === ""))
+    if (!(record.length === 1 && record[0].trim() === ""))
       records.push({ line: recordLine, fields: record });
     record = [];
     if (records.length > options.maxRows + 1)

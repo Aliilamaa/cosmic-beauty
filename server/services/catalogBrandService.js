@@ -6,6 +6,7 @@ import {
   validateVersion,
 } from "../utils/catalogValidation.js";
 import { recordAudit } from "./auditService.js";
+import { publicBrandSlugs } from "../utils/storefrontProjections.js";
 
 function publicBrand(row) {
   return {
@@ -79,7 +80,15 @@ export function createCatalogBrandService({ pool }) {
        ORDER BY brand.normalized_name`,
       [search]
     );
-    return result.rows.map(publicBrand);
+    /* Slugs are derived over the whole set, the same way the storefront
+       derives them, so Admin and Shop agree on the key the committed logo
+       pack is filed under. No column, no migration -- this is the existing
+       projection helper, reused. */
+    const slugs = publicBrandSlugs(result.rows);
+    return result.rows.map((row) => ({
+      ...publicBrand(row),
+      slug: slugs.get(row.id),
+    }));
   }
 
   async function createBrand(input, actorUserId) {
@@ -216,12 +225,12 @@ export function createCatalogBrandService({ pool }) {
         throw new AppError(404, "Brand not found", "BRAND_NOT_FOUND");
       const brand = locked.rows[0];
       if (brand.version !== version) throw versionConflict();
-      if (brand.is_active)
-        throw new AppError(
-          409,
-          "Archive this Brand before permanently deleting it.",
-          "BRAND_DELETE_REQUIRES_ARCHIVE"
-        );
+      /* An active Brand can now be deleted in one step.
+         `BRAND_DELETE_REQUIRES_ARCHIVE` used to stand here and force an
+         archive first, which protected nothing on its own -- the guard that
+         actually prevents data loss is the product-dependency check below,
+         and it is unchanged, as are the version check and the audit row.
+         Deleting is still admin-only and still confirmed in the UI. */
       const dependency = await client.query(
         "SELECT EXISTS(SELECT 1 FROM catalog_products WHERE brand_id=$1) value",
         [id]

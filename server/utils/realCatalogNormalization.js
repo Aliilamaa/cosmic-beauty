@@ -396,7 +396,8 @@ export function normalizeCatalogRows(rows, researchByRow = new Map()) {
     const componentsConfirmed =
       proposedType !== "Ready Set" ||
       research.componentStatus === "COMPONENTS_CONFIRMED";
-    if (!componentsConfirmed)
+    const componentsBlockReadiness = !componentsConfirmed && !readySetConfirmed;
+    if (componentsBlockReadiness)
       addCatalogIssue(
         "READY_SET_COMPONENTS_UNRESOLVED",
         "Fixed commercial set components are not confirmed"
@@ -415,7 +416,7 @@ export function normalizeCatalogRows(rows, researchByRow = new Map()) {
           confidence !== "HIGH" ||
           proposedCategoryPath === "Needs Category Review" ||
           !readySetConfirmed ||
-          !componentsConfirmed
+          componentsBlockReadiness
         ? "NEEDS_REVIEW"
         : "IMPORT_READY";
     const inferredImageStatus = !research.imageUrl
@@ -456,6 +457,10 @@ export function normalizeCatalogRows(rows, researchByRow = new Map()) {
       imageReasonCodes,
       issues: [...catalogIssues],
       researchNotes: research.researchNotes ?? "",
+      description: research.description ?? "",
+      ingredients: research.ingredients ?? "",
+      howToUse: research.howToUse ?? "",
+      warnings: research.warnings ?? "",
       imageVariantMatch: research.imageVariantMatch ?? "",
       variantEvidenceStatus: group
         ? groupConfirmed

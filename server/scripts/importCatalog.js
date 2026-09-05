@@ -3,7 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createPool } from "../config/db.js";
-import { loadConfig, loadDatabaseConfig } from "../config/env.js";
+import { loadCatalogImportConfig, loadDatabaseConfig } from "../config/env.js";
 import {
   createCatalogImportService,
   CatalogImportError,
@@ -96,7 +96,9 @@ export async function runCatalogImport(arguments_ = process.argv.slice(2)) {
     console.log(usage);
     return;
   }
-  const config = flags.dryRun ? loadDatabaseConfig() : loadConfig();
+  const config = flags.dryRun
+    ? loadDatabaseConfig()
+    : loadCatalogImportConfig();
   if (
     !flags.dryRun &&
     (config.nodeEnvironment !== flags.expectedEnvironment ||

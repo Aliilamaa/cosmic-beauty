@@ -24,3 +24,9 @@ test("catalog CSV parser rejects malformed and over-limit input", () => {
   );
   assert.throws(() => parseCatalogCsv("a,b\n1", {}), /expected 2 columns/);
 });
+
+test("catalog CSV parser ignores trailing blank records", () => {
+  for (const source of ["a", "a\n", "a\n\n\n", "a\n  \n\t\n"])
+    assert.equal(parseCatalogCsv(source).rows.length, 0);
+  assert.equal(parseCatalogCsv("a,b\n1,2\n\n").rows.length, 1);
+});

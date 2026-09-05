@@ -501,3 +501,40 @@ test("bundle verifier locks generic manifest counts, CSVs, and images", async (t
     /image filenames do not match/
   );
 });
+
+test("bundle verifier counts parser-blank CSV records as zero", async (t) => {
+  for (const emptyRows of ["", "\n", "\n\n", "\n  \n\t\n"]) {
+    const root = await fixture({ products: "" });
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const variations = headers.variations + emptyRows;
+    const components = headers.components + emptyRows;
+    await writeFile(path.join(root, "variations.csv"), variations);
+    await writeFile(path.join(root, "set-components.csv"), components);
+    const hash = (value) => createHash("sha256").update(value).digest("hex");
+    const products = await readFile(path.join(root, "products.csv"));
+    const manifest = {
+      counts: {
+        products: 0,
+        variations: 0,
+        setComponents: 0,
+        images: 0,
+        importReadySourceRows: 0,
+      },
+      files: {
+        "products.csv": { sha256: hash(products) },
+        "variations.csv": { sha256: hash(variations) },
+        "set-components.csv": { sha256: hash(components) },
+      },
+      images: [],
+      sourceAccounting: [],
+    };
+    const manifestText = `${JSON.stringify(manifest)}\n`;
+    await writeFile(path.join(root, "candidate-manifest.json"), manifestText);
+    const verified = await verifyCatalogImportBundle({
+      inputDirectory: root,
+      expectedManifestSha256: hash(manifestText),
+    });
+    assert.equal(verified.files["variations.csv"].rows, 0);
+    assert.equal(verified.files["set-components.csv"].rows, 0);
+  }
+});

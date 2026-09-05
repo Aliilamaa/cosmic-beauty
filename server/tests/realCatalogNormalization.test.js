@@ -150,6 +150,35 @@ test("ready sets track identity and component completeness separately", () => {
   assert.equal(set.componentStatus, "COMPONENTS_CONFIRMED");
 });
 
+test("approved Ready Set component gaps are informational for readiness", () => {
+  for (const sourceRow of [48, 50, 319, 320]) {
+    const [set] = normalizeCatalogRows(
+      [{ ...base, sourceRow, originalName: "Approved Ready Set" }],
+      new Map([
+        [
+          sourceRow,
+          {
+            canonicalBrand: "Sephora Collection",
+            canonicalProductName: "Approved Ready Set",
+            productPageUrl: "https://www.sephora.com/approved-ready-set",
+            confidence: "HIGH",
+            readySetStatus: "CONFIRMED_READY_SET",
+            componentStatus: "COMPONENTS_INCOMPLETE",
+            proposedCategoryPath: "Beauty > Sets & Kits",
+            proposedType: "Ready Set",
+          },
+        ],
+      ])
+    );
+    assert.equal(set.catalogStatus, "IMPORT_READY");
+    assert.equal(set.componentStatus, "COMPONENTS_INCOMPLETE");
+    assert.equal(
+      set.catalogReasonCodes.includes("READY_SET_COMPONENTS_UNRESOLVED"),
+      false
+    );
+  }
+});
+
 test("a resolved configurable sibling survives an unresolved sibling", () => {
   const rows = normalizeCatalogRows(
     [

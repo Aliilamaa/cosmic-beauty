@@ -25,6 +25,7 @@ function overviewStockItem(item) {
     productId: item.productId,
     productName: item.productName,
     sku: item.sku,
+    primaryImage: item.primaryImage,
     availableQuantity: item.availableQuantity,
     threshold: item.effectiveLowStockThreshold,
   };

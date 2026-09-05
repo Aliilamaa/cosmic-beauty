@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import AdminIcon from "../components/AdminIcon.jsx";
 import CatalogFilters from "../components/CatalogFilters.jsx";
 import InventoryAdjustmentDialog from "../components/InventoryAdjustmentDialog.jsx";
 import InventoryHistoryDialog from "../components/InventoryHistoryDialog.jsx";
@@ -12,6 +14,7 @@ import {
 
 const PAGE_SIZE = 25;
 const MAXIMUM_THRESHOLD = 2_147_483_647;
+const URL_STOCK_STATES = new Set(["low_stock", "sold_out"]);
 
 function stockStateLabel(stockState) {
   if (stockState === "sold_out") return "Sold Out";
@@ -41,9 +44,13 @@ function setMappedRef(map, key, node) {
 }
 
 export default function AdminInventoryPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlStockState = searchParams.get("stockState");
   const [items, setItems] = useState([]),
     [search, setSearch] = useState(""),
-    [stockState, setStockState] = useState(""),
+    [stockState, setStockState] = useState(() =>
+      URL_STOCK_STATES.has(urlStockState) ? urlStockState : ""
+    ),
     [page, setPage] = useState(1),
     [pagination, setPagination] = useState({ page: 1, totalPages: 1 }),
     [loaded, setLoaded] = useState(false),
@@ -74,6 +81,22 @@ export default function AdminInventoryPage() {
     actionMenuRef = useRef(null);
 
   loadedRef.current = loaded;
+
+  // Consume the URL's stockState once: it seeds the initial filter (from the
+  // Overview Restock/Low stock cards) but must not fight the CatalogFilters
+  // dropdown the moment the admin changes it locally.
+  useEffect(() => {
+    if (!searchParams.has("stockState")) return;
+    setSearchParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        next.delete("stockState");
+        return next;
+      },
+      { replace: true }
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const load = useCallback(
     async ({
@@ -734,7 +757,7 @@ export default function AdminInventoryPage() {
                             setMappedRef(actionMenuRefs, item.variantId, node)
                           }
                           type="button"
-                          className="secondary inventory-actions-trigger"
+                          className="admin-menu-trigger inventory-actions-trigger"
                           aria-label={`Inventory actions for ${item.productName}`}
                           aria-haspopup="menu"
                           aria-expanded={
@@ -742,7 +765,7 @@ export default function AdminInventoryPage() {
                           }
                           onClick={(event) => toggleActionMenu(event, item)}
                         >
-                          <span aria-hidden="true">⋯</span>
+                          <AdminIcon name="more" />
                         </button>
                       </td>
                     </tr>
@@ -787,23 +810,24 @@ export default function AdminInventoryPage() {
       {actionMenu ? (
         <div
           ref={actionMenuRef}
-          className="inventory-actions-menu"
+          className="inventory-actions-menu admin-menu"
           role="menu"
           aria-label={`Inventory actions for ${actionMenu.item.productName}`}
           style={{ left: actionMenu.left, top: actionMenu.top }}
         >
-          <a
-            role="menuitem"
-            href={`/admin/products/${actionMenu.item.productId}`}
-          >
-            Edit
-          </a>
+          {/* "Edit" used to lead this menu. It was a raw <a href> that left
+              Inventory entirely for the product editor -- the same
+              destination the Products list already links to -- so it was a
+              duplicate wearing the clothes of an inventory action. Gone.
+              What remains is the three things you can actually do to stock
+              from here. */}
           <button
             role="menuitem"
             onClick={() =>
               chooseAction(() => beginThresholdEdit(actionMenu.item))
             }
           >
+            <AdminIcon name="alert" />
             Threshold
           </button>
           <button
@@ -812,6 +836,7 @@ export default function AdminInventoryPage() {
               chooseAction(() => void loadHistory(actionMenu.item))
             }
           >
+            <AdminIcon name="transactions" />
             History
           </button>
           <button
@@ -823,6 +848,7 @@ export default function AdminInventoryPage() {
               })
             }
           >
+            <AdminIcon name="inventory" />
             Adjust
           </button>
         </div>

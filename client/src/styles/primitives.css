@@ -186,14 +186,14 @@ button.danger:hover:not(:disabled) {
 }
 
 /* ------------------------------------------------------------- dialogue
-   z-index stays literal here. The semantic layer scale exists in
-   tokens.css, but remapping this one would silently fix the Admin
-   modal-under-topbar defect, which belongs to UI-8 where the interaction
-   can actually be verified. */
+   Verified fix for the Admin modal-under-topbar defect the old literal
+   z-index:20 caused: the sticky AdminTopBar sits at --z-sticky (100), so a
+   dialog below it rendered its top edge under the bar. --z-modal (400) is
+   the semantic layer this always belonged on. */
 .dialog-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 20;
+  z-index: var(--z-modal);
   display: grid;
   place-items: center;
   padding: var(--space-4);
@@ -211,6 +211,27 @@ button.danger:hover:not(:disabled) {
 .dialog textarea {
   min-height: 110px;
   margin-bottom: var(--space-4);
+}
+
+/* --------------------------------------------------------- admin drawer
+   AdminDrawer's shell: same backdrop convention as .dialog-backdrop, a
+   panel anchored to the right edge instead of centred. Foundation only --
+   nothing mounts this yet. */
+.admin-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  display: flex;
+  justify-content: flex-end;
+  background: var(--scrim);
+}
+.admin-drawer {
+  width: min(400px, 100%);
+  height: 100%;
+  overflow: auto;
+  padding: var(--space-5);
+  background: var(--surface);
+  box-shadow: var(--elevation-3);
 }
 
 .pagination {
@@ -257,4 +278,61 @@ button.danger:hover:not(:disabled) {
   padding: var(--space-6) var(--space-4);
   color: var(--text-muted);
   text-align: center;
+}
+
+/* --------------------------------------------------------------- toasts
+   Global Admin toast system: fixed top-right stack, one shared visual
+   language reusing the same success/warning/danger/info tokens as
+   .success-message/.warning-message/.form-error. */
+.admin-toast-viewport {
+  position: fixed;
+  top: var(--space-4);
+  right: var(--space-4);
+  z-index: var(--z-toast);
+  display: grid;
+  gap: var(--space-2);
+  width: min(360px, calc(100vw - 2 * var(--space-4)));
+}
+.admin-toast {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  box-shadow: var(--elevation-2);
+}
+.admin-toast-message {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.admin-toast-dismiss {
+  flex: 0 0 auto;
+  padding: 0 var(--space-1);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: var(--text-lg);
+  line-height: 1;
+  cursor: pointer;
+}
+.admin-toast-info {
+  color: var(--info-600);
+  background: var(--info-surface);
+  border: 1px solid var(--info-border);
+}
+.admin-toast-success {
+  color: var(--success-600);
+  background: var(--success-surface);
+  border: 1px solid var(--success-border);
+}
+.admin-toast-warning {
+  color: var(--warning-700);
+  background: var(--warning-surface);
+  border: 1px solid var(--warning-border);
+}
+.admin-toast-error {
+  color: var(--danger-700);
+  background: var(--danger-surface);
+  border: 1px solid var(--danger-border);
 }

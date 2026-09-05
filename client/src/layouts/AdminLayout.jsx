@@ -3,6 +3,7 @@ import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import AdminSidebar from "../components/AdminSidebar.jsx";
 import AdminTopBar from "../components/AdminTopBar.jsx";
 import PageTitle from "../components/PageTitle.jsx";
+import { ToastProvider } from "../context/ToastContext.jsx";
 import { useAuth } from "../hooks/useAuth.js";
 
 const titles = {
@@ -34,31 +35,33 @@ export default function AdminLayout() {
       ? "Transaction details"
       : titles[pathname] || "Admin";
   return (
-    <div className="admin-shell">
-      <PageTitle section={title} admin />
-      <AdminSidebar
-        open={menuOpen}
-        onNavigate={() => setMenuOpen(false)}
-        onLogout={handleLogout}
-      />
-      {menuOpen ? (
-        <button
-          className="sidebar-scrim"
-          aria-label="Close navigation"
-          onClick={() => setMenuOpen(false)}
-        />
-      ) : null}
-      <div className="admin-workspace">
-        <AdminTopBar
-          title={title}
-          menuOpen={menuOpen}
-          onMenu={() => setMenuOpen(true)}
+    <ToastProvider>
+      <div className="admin-shell">
+        <PageTitle section={title} admin />
+        <AdminSidebar
+          open={menuOpen}
+          onNavigate={() => setMenuOpen(false)}
           onLogout={handleLogout}
         />
-        <main className="admin-content">
-          <Outlet />
-        </main>
+        {menuOpen ? (
+          <button
+            className="sidebar-scrim"
+            aria-label="Close navigation"
+            onClick={() => setMenuOpen(false)}
+          />
+        ) : null}
+        <div className="admin-workspace">
+          <AdminTopBar
+            title={title}
+            menuOpen={menuOpen}
+            onMenu={() => setMenuOpen(true)}
+            onLogout={handleLogout}
+          />
+          <main className="admin-content">
+            <Outlet />
+          </main>
+        </div>
       </div>
-    </div>
+    </ToastProvider>
   );
 }

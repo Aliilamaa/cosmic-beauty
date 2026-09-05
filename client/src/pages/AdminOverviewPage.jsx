@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import AdminIcon from "../components/AdminIcon.jsx";
 import { Link } from "react-router-dom";
 import OrderStatusBadge from "../components/OrderStatusBadge.jsx";
+import ProductThumbnail from "../components/ProductThumbnail.jsx";
 import { useAuth } from "../hooks/useAuth.js";
 import * as overviewApi from "../services/adminOverviewApi.js";
 import { centsStringToDollars } from "../utils/money.js";
@@ -11,30 +13,53 @@ const money = (value, currency = "USD") =>
 // Order totals come through the Orders projection, which already bounds them.
 const orderMoney = (value) => `USD ${centsStringToDollars(value)}`;
 
-const QUICK_ACTIONS = [
-  ["orders", "/admin/orders", "View Orders"],
-  ["products", "/admin/products", "Products"],
-  ["inventory", "/admin/inventory", "Inventory"],
-  ["revenue", "/admin/revenue", "Revenue"],
-  ["users", "/admin/settings/users", "Users"],
-];
-
 const timeOf = (value) => new Date(value).toLocaleString();
 
-function SummaryCard({ title, value, detail, to, primary = false }) {
+/**
+ * One dashboard statistic.
+ *
+ * A circular icon well, the figure at display size, and the whole card as
+ * the link -- the reference reads at a glance because the number is the
+ * loudest thing on it and the title is a quiet label above, which is the
+ * reverse of how this card used to be weighted.
+ */
+function SummaryCard({
+  title,
+  value,
+  detail,
+  to,
+  icon,
+  tone = "",
+  primary = false,
+}) {
   const headingId = `overview-card-${title.replaceAll(" ", "-").toLowerCase()}`;
+  /* A section with a real heading, not a link wrapping everything. Making
+     the whole card an <a> did give a big target, but it cost the h3 and the
+     region landmark -- the page lost its heading outline and a screen
+     reader lost the named region for each figure. The link is restored as a
+     stretched overlay instead: full-card target, semantics intact. */
   return (
     <section
-      className={`admin-overview-card${primary ? " admin-overview-card-primary" : ""}`}
+      className={`admin-stat-card${primary ? " is-primary" : ""}${tone ? ` ${tone}` : ""}`}
       aria-labelledby={headingId}
     >
-      <h3 id={headingId}>{title}</h3>
-      <p className="admin-overview-figure">{value}</p>
-      {detail ? <p className="admin-overview-detail">{detail}</p> : null}
+      <span className={`admin-stat-icon ${tone}`.trim()} aria-hidden="true">
+        <AdminIcon name={icon} />
+      </span>
+      <span className="admin-stat-body">
+        <h3 className="admin-stat-title" id={headingId}>
+          {title}
+        </h3>
+        <span className="admin-stat-figure">{value}</span>
+        {detail ? <span className="admin-stat-detail">{detail}</span> : null}
+      </span>
       {to ? (
-        <Link className="admin-overview-card-link" to={to}>
-          View
-        </Link>
+        <>
+          <Link className="admin-stat-link" to={to}>
+            <span className="visually-hidden">View {title}</span>
+          </Link>
+          <AdminIcon name="chevron" className="admin-stat-chevron" />
+        </>
       ) : null}
     </section>
   );
@@ -90,7 +115,6 @@ export default function AdminOverviewPage() {
   // A section renders only when the server sent it. The client performs no
   // permission logic of its own.
   const revenue = data?.revenue;
-  const capabilities = data?.capabilities ?? {};
   const unavailable = data?.unavailable ?? [];
 
   return (
@@ -116,12 +140,6 @@ export default function AdminOverviewPage() {
 
       <div className="status-region" role="status" aria-live="polite">
         {loading ? <p>Loading Overview…</p> : null}
-        {!loading && !error && data ? (
-          <p>
-            Overview updated
-            {unavailable.length ? " with some sections unavailable" : ""}.
-          </p>
-        ) : null}
       </div>
 
       {error ? (
@@ -144,21 +162,13 @@ export default function AdminOverviewPage() {
 
       {data ? (
         <>
-          <div className="admin-overview-summary">
-            {revenue ? (
-              <SummaryCard
-                primary
-                title="Revenue this month"
-                value={money(revenue.revenueCents, revenue.currency)}
-                detail={`${revenue.month} · products subtotal, delivery fees excluded`}
-                to="/admin/revenue"
-              />
-            ) : null}
+          <div className="admin-stat-row">
             {orders ? (
               <SummaryCard
                 title="Needs confirmation"
                 value={orders.needsConfirmation}
                 detail={`${orders.outForDelivery} out for delivery`}
+                icon="orders"
                 to="/admin/orders"
               />
             ) : null}
@@ -171,15 +181,38 @@ export default function AdminOverviewPage() {
                     ? `${money(pendingCod.amountCents)} awaiting collection`
                     : "Delivered, awaiting Mark Paid"
                 }
+                icon="cash"
                 to="/admin/orders"
               />
             ) : null}
             {inventory ? (
               <SummaryCard
-                title="Stock alerts"
+                title="Low stock"
                 value={inventory.lowStockCount ?? 0}
-                detail={`${inventory.outOfStockCount ?? 0} sold out`}
-                to="/admin/inventory"
+                detail="Below their restock threshold"
+                icon="alert"
+                tone="is-warning"
+                to="/admin/inventory?stockState=low_stock"
+              />
+            ) : null}
+            {inventory ? (
+              <SummaryCard
+                title="Restock needed"
+                value={inventory.outOfStockCount ?? 0}
+                detail="Sold out products"
+                icon="alert"
+                tone="is-danger"
+                to="/admin/inventory?stockState=sold_out"
+              />
+            ) : null}
+            {revenue ? (
+              <SummaryCard
+                primary
+                title="Revenue this month"
+                value={money(revenue.revenueCents, revenue.currency)}
+                detail={`${revenue.month} · delivery fees excluded`}
+                icon="revenue"
+                to="/admin/revenue"
               />
             ) : null}
           </div>
@@ -262,6 +295,11 @@ export default function AdminOverviewPage() {
                   <ul className="admin-overview-stock-list">
                     {inventory.lowStock.map((item) => (
                       <li key={item.sellableId}>
+                        <ProductThumbnail
+                          image={item.primaryImage}
+                          productName={item.productName}
+                          size="list"
+                        />
                         <span className="admin-overview-stock-name">
                           <Link to={`/admin/products/${item.productId}`}>
                             {item.productName}
@@ -278,22 +316,6 @@ export default function AdminOverviewPage() {
                 ) : (
                   <p>Nothing is running low.</p>
                 )}
-              </section>
-
-              <section
-                className="panel admin-overview-actions"
-                aria-labelledby="overview-actions-title"
-              >
-                <h3 id="overview-actions-title">Quick actions</h3>
-                <div className="admin-overview-action-links">
-                  {QUICK_ACTIONS.filter(([key]) => capabilities[key]).map(
-                    ([key, to, label]) => (
-                      <Link key={key} className="button-link secondary" to={to}>
-                        {label}
-                      </Link>
-                    )
-                  )}
-                </div>
               </section>
             </div>
           </div>

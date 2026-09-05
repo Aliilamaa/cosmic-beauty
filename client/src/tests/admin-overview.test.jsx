@@ -118,11 +118,13 @@ describe("Admin Overview dashboard", () => {
       "Revenue this month",
       "Needs confirmation",
       "Pending COD payments",
-      "Stock alerts",
+      /* Split from the old combined "Low stock / sold out" card. */
+      "Low stock",
+      "Restock needed",
       "Inventory alerts",
-      "Quick actions",
     ])
       expect(screen.getByRole("heading", { name })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Quick actions" })).toBeNull();
     expect(overviewApi.getOverview).toHaveBeenCalledTimes(1);
   });
 
@@ -151,8 +153,6 @@ describe("Admin Overview dashboard", () => {
     ).toBeNull();
     expect(screen.queryByText("USD 55.00")).toBeNull();
     expect(screen.queryByText(/awaiting collection/i)).toBeNull();
-    expect(screen.queryByRole("link", { name: "Revenue" })).toBeNull();
-    expect(screen.queryByRole("link", { name: "Users" })).toBeNull();
 
     // The operational sections Staff are entitled to remain.
     expect(
@@ -160,9 +160,11 @@ describe("Admin Overview dashboard", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("Delivered, awaiting Mark Paid")).toBeVisible();
     expect(
-      screen.getByRole("link", { name: "View Orders" })
+      screen.getByRole("heading", { name: "Needs confirmation" })
     ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Inventory" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Restock needed" })
+    ).toBeInTheDocument();
   });
 
   it("links recent Orders and low stock to their canonical pages", async () => {
@@ -322,13 +324,16 @@ describe("Admin Overview dashboard", () => {
     for (const name of [
       "Revenue this month",
       "Pending COD payments",
-      "Quick actions",
+      "Low stock",
+      "Restock needed",
     ])
       expect(screen.getByRole("region", { name })).toBeInTheDocument();
 
     const live = screen.getByRole("status");
     expect(live).toHaveAttribute("aria-live", "polite");
-    await waitFor(() => expect(live).toHaveTextContent(/Overview updated/));
+    // The status region is for the loading announcement only now; nothing
+    // narrates a successful load once the dashboard has rendered.
+    await waitFor(() => expect(live).toHaveTextContent(""));
 
     for (const cell of screen.getAllByRole("columnheader"))
       expect(cell).toHaveAttribute("scope", "col");

@@ -33,9 +33,20 @@ function pageValue(value, fallback, maximum = Number.MAX_SAFE_INTEGER) {
   return parsed;
 }
 
+// No fallback: a product with no explicitly saved threshold cannot be Low
+// Stock, full stop. `null` is a real, permanent state ("Not set"), not a
+// placeholder for some assumed number.
+function numberOrNull(value) {
+  return value === null || value === undefined ? null : Number(value);
+}
+function isLowStock(available, threshold) {
+  return available > 0 && threshold !== null && available <= threshold;
+}
+
 function publicInventory(row) {
-  const effectiveThreshold = Number(row.effective_low_stock_threshold);
+  const threshold = numberOrNull(row.effective_low_stock_threshold);
   const available = Number(row.available_quantity);
+  const lowStock = isLowStock(available, threshold);
   return {
     sellableId: row.sellable_id ?? row.variant_id,
     sellableType: row.sellable_type ?? "variant",
@@ -54,14 +65,9 @@ function publicInventory(row) {
     reservedQuantity: Number(row.reserved_quantity),
     availableQuantity: available,
     lowStockThreshold: row.low_stock_threshold,
-    effectiveLowStockThreshold: effectiveThreshold,
-    stockState:
-      available === 0
-        ? "sold_out"
-        : available <= effectiveThreshold
-          ? "low_stock"
-          : "in_stock",
-    isLowStock: available > 0 && available <= effectiveThreshold,
+    effectiveLowStockThreshold: threshold,
+    stockState: available === 0 ? "sold_out" : lowStock ? "low_stock" : "in_stock",
+    isLowStock: lowStock,
     inventoryVersion: row.inventory_version,
     variantVersion: row.variant_version,
     productVersion: row.product_version,
@@ -70,27 +76,22 @@ function publicInventory(row) {
 }
 
 function thresholdResult({ product, variant, level, changed }) {
-  const storedThreshold = variant.low_stock_threshold;
-  const effectiveThreshold = storedThreshold ?? 5;
+  const threshold = numberOrNull(variant.low_stock_threshold);
   const available = Number(level.available_quantity);
+  const lowStock = isLowStock(available, threshold);
   return {
     variantId: variant.id,
     productId: variant.product_id,
-    lowStockThreshold: storedThreshold,
-    effectiveLowStockThreshold: effectiveThreshold,
+    lowStockThreshold: variant.low_stock_threshold,
+    effectiveLowStockThreshold: threshold,
     changed,
     version: variant.version,
     productVersion: product.version,
     onHandQuantity: Number(level.on_hand_quantity),
     reservedQuantity: Number(level.reserved_quantity),
     availableQuantity: available,
-    stockState:
-      available === 0
-        ? "sold_out"
-        : available <= effectiveThreshold
-          ? "low_stock"
-          : "in_stock",
-    isLowStock: available > 0 && available <= effectiveThreshold,
+    stockState: available === 0 ? "sold_out" : lowStock ? "low_stock" : "in_stock",
+    isLowStock: lowStock,
   };
 }
 
@@ -171,17 +172,21 @@ export function createInventoryService({ pool }) {
     ];
     if (stockState === "sold_out") where.push("available_quantity<=0");
     else if (stockState === "low_stock")
+      // A threshold must exist to count as Low Stock -- no default fills
+      // in for a product that was never explicitly given one.
       where.push(
-        "available_quantity>0 AND available_quantity<=effective_low_stock_threshold"
+        "available_quantity>0 AND effective_low_stock_threshold IS NOT NULL AND available_quantity<=effective_low_stock_threshold"
       );
     else if (stockState === "in_stock")
-      where.push("available_quantity>effective_low_stock_threshold");
+      where.push(
+        "available_quantity>0 AND (effective_low_stock_threshold IS NULL OR available_quantity>effective_low_stock_threshold)"
+      );
     values.push(pageSize, offset);
     const result = await pool.query(
       `WITH sellables AS (
          SELECT variant.id sellable_id,'variant'::text sellable_type,variant.id variant_id,
                 variant.product_id,variant.sku,variant.low_stock_threshold,
-                COALESCE(variant.low_stock_threshold,5) effective_low_stock_threshold,
+                variant.low_stock_threshold effective_low_stock_threshold,
                 level.on_hand_quantity,level.reserved_quantity,level.available_quantity,
                 level.version inventory_version,level.updated_at,variant.version variant_version,
                 product.version product_version,product.name product_name,product.status product_status
@@ -190,7 +195,7 @@ export function createInventoryService({ pool }) {
          WHERE variant.is_active AND product.sellable_mode='configurable'
          UNION ALL
          SELECT product.id,'custom_set'::text,NULL::uuid,product.id,product.simple_sku,
-                product.simple_low_stock_threshold,COALESCE(product.simple_low_stock_threshold,5),
+                product.simple_low_stock_threshold,product.simple_low_stock_threshold,
                 0::integer,0::integer,custom_stock.available_quantity,
                 NULL::integer,product.updated_at,NULL::integer,product.version,product.name,product.status
            FROM catalog_products product
@@ -215,7 +220,7 @@ export function createInventoryService({ pool }) {
           WHERE product.sellable_mode='simple' AND product.set_type='custom'
          UNION ALL
          SELECT product.id,'simple'::text,NULL::uuid,product.id,product.simple_sku,
-                product.simple_low_stock_threshold,COALESCE(product.simple_low_stock_threshold,5),
+                product.simple_low_stock_threshold,product.simple_low_stock_threshold,
                 level.on_hand_quantity,level.reserved_quantity,level.available_quantity,
                 level.version,level.updated_at,NULL::integer,product.version,product.name,product.status
            FROM simple_inventory_levels level JOIN catalog_products product ON product.id=level.product_id
@@ -241,14 +246,14 @@ export function createInventoryService({ pool }) {
       const count = await pool.query(
         `WITH sellables AS (
            SELECT variant.id sellable_id,variant.sku,level.available_quantity,
-                  COALESCE(variant.low_stock_threshold,5) effective_low_stock_threshold,
+                  variant.low_stock_threshold effective_low_stock_threshold,
                   product.name product_name,product.status product_status
              FROM inventory_levels level JOIN product_variants variant ON variant.id=level.variant_id
              JOIN catalog_products product ON product.id=variant.product_id
            WHERE variant.is_active AND product.sellable_mode='configurable'
            UNION ALL
            SELECT product.id,product.simple_sku,custom_stock.available_quantity,
-                  COALESCE(product.simple_low_stock_threshold,5),product.name,product.status
+                  product.simple_low_stock_threshold,product.name,product.status
              FROM catalog_products product
              CROSS JOIN LATERAL (
                SELECT COALESCE(min(group_stock.available_quantity),0)::integer available_quantity FROM (
@@ -271,7 +276,7 @@ export function createInventoryService({ pool }) {
             WHERE product.sellable_mode='simple' AND product.set_type='custom'
            UNION ALL
            SELECT product.id,product.simple_sku,level.available_quantity,
-                  COALESCE(product.simple_low_stock_threshold,5),product.name,product.status
+                  product.simple_low_stock_threshold,product.name,product.status
              FROM simple_inventory_levels level JOIN catalog_products product ON product.id=level.product_id
             WHERE product.sellable_mode='simple' AND product.set_type<>'custom'
          ) SELECT count(*)::integer total FROM sellables
@@ -604,7 +609,8 @@ export function createInventoryService({ pool }) {
         }
         await client.query("COMMIT");
         const available = Number(level.rows[0].available_quantity),
-          effective = value.lowStockThreshold ?? 5;
+          effective = numberOrNull(value.lowStockThreshold),
+          lowStock = isLowStock(available, effective);
         return {
           sellableId: variantId,
           sellableType: "simple",
@@ -618,13 +624,8 @@ export function createInventoryService({ pool }) {
           onHandQuantity: Number(level.rows[0].on_hand_quantity),
           reservedQuantity: Number(level.rows[0].reserved_quantity),
           availableQuantity: available,
-          stockState:
-            available === 0
-              ? "sold_out"
-              : available <= effective
-                ? "low_stock"
-                : "in_stock",
-          isLowStock: available > 0 && available <= effective,
+          stockState: available === 0 ? "sold_out" : lowStock ? "low_stock" : "in_stock",
+          isLowStock: lowStock,
         };
       }
       const variant = await client.query(
@@ -694,8 +695,8 @@ export function createInventoryService({ pool }) {
           WHERE id=$1 RETURNING version`,
         [productRow.id, actorUserId]
       );
-      const previousEffective = variantRow.low_stock_threshold ?? 5;
-      const nextEffective = value.lowStockThreshold ?? 5;
+      const previousEffective = numberOrNull(variantRow.low_stock_threshold);
+      const nextEffective = numberOrNull(value.lowStockThreshold);
       await recordAudit(client, {
         actorUserId,
         action: "inventory.low_stock_threshold_updated",

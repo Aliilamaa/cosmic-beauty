@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
+import BackToOverviewLink from "../components/BackToOverviewLink.jsx";
 import OrderStatusBadge from "../components/OrderStatusBadge.jsx";
 import * as ordersApi from "../services/adminOrdersApi.js";
 import { centsToDollars } from "../utils/money.js";
@@ -15,11 +16,19 @@ const LIMIT = 25;
 const money = (value) => `USD ${centsToDollars(value)}`;
 
 export default function AdminOrdersPage() {
+  const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [orders, setOrders] = useState([]);
-  const [filters, setFilters] = useState({
-    q: "",
-    status: "",
-    paymentStatus: "",
+  const [filters, setFilters] = useState(() => {
+    const status = searchParams.get("status");
+    const paymentStatus = searchParams.get("paymentStatus");
+    return {
+      q: "",
+      status: ORDER_STATUS_VALUES.includes(status) ? status : "",
+      paymentStatus: PAYMENT_STATUS_VALUES.includes(paymentStatus)
+        ? paymentStatus
+        : "",
+    };
   });
   const [page, setPage] = useState(1);
   const [pagination, setPagination] = useState({ total: 0 });
@@ -27,6 +36,27 @@ export default function AdminOrdersPage() {
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
   const sequence = useRef(0);
+
+  // Consume the URL's status/paymentStatus once: they seed the initial
+  // filters (from the Overview stat cards) but must not fight the filter
+  // dropdowns the moment the admin changes them locally.
+  useEffect(() => {
+    if (!searchParams.has("status") && !searchParams.has("paymentStatus"))
+      return;
+    setSearchParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        next.delete("status");
+        next.delete("paymentStatus");
+        return next;
+      },
+      // This is itself a navigation (a replace), which by default drops
+      // location.state -- carrying it forward keeps fromOverview alive so
+      // BackToOverviewLink still renders after the URL is cleaned up.
+      { replace: true, state: location.state }
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const request = ++sequence.current;
@@ -70,6 +100,7 @@ export default function AdminOrdersPage() {
 
   return (
     <section className="panel admin-orders-page" aria-labelledby="orders-title">
+      <BackToOverviewLink />
       <div className="section-heading">
         <div>
           <h2 id="orders-title">Orders</h2>
@@ -132,12 +163,13 @@ export default function AdminOrdersPage() {
           </button>
         </div>
       ) : null}
-      <div className="table-wrap admin-orders-table-wrap" aria-busy={loading}>
+      <div
+        className="table-wrap admin-orders-table-wrap admin-mobile-record-wrap"
+        aria-busy={loading}
+      >
         {orders.length ? (
-          <table className="admin-orders-table">
-            <caption className="sr-only">
-              Orders, newest first. Scroll horizontally to see every column.
-            </caption>
+          <table className="admin-orders-table admin-mobile-record-table">
+            <caption className="sr-only">Orders, newest first.</caption>
             <thead>
               <tr>
                 <th scope="col">Tracking ID</th>
@@ -151,33 +183,41 @@ export default function AdminOrdersPage() {
             <tbody>
               {orders.map((order) => (
                 <tr key={order.id}>
-                  <td>
+                  <td
+                    className="admin-mobile-record-primary"
+                    data-label="Order"
+                  >
                     <Link
-                      className="admin-order-tracking"
+                      className="admin-order-tracking admin-id-chip"
                       to={`/admin/orders/${order.id}`}
                     >
                       {order.trackingId}
                     </Link>
                   </td>
-                  <td>
+                  <td
+                    className="admin-mobile-record-primary"
+                    data-label="Customer"
+                  >
                     <span className="admin-order-customer">
                       {order.customer.fullName}
                     </span>
                   </td>
-                  <td>
+                  <td data-label="Placed">
                     <time dateTime={order.placedAt}>
                       {new Date(order.placedAt).toLocaleString()}
                     </time>
                   </td>
-                  <td>{money(order.totalCents)}</td>
-                  <td>
-                    {paymentMethodLabel(order.paymentMethod)}
+                  <td data-label="Total">{money(order.totalCents)}</td>
+                  <td className="admin-order-payment-cell" data-label="Payment">
+                    <span className="admin-order-payment-method">
+                      {paymentMethodLabel(order.paymentMethod)}
+                    </span>
                     <OrderStatusBadge
                       kind="payment"
                       value={order.paymentStatus}
                     />
                   </td>
-                  <td>
+                  <td className="admin-order-status-cell" data-label="Status">
                     <OrderStatusBadge value={order.status} />
                   </td>
                 </tr>

@@ -55,7 +55,11 @@ function SummaryCard({
       </span>
       {to ? (
         <>
-          <Link className="admin-stat-link" to={to}>
+          <Link
+            className="admin-stat-link"
+            to={to}
+            state={{ fromOverview: true }}
+          >
             <span className="visually-hidden">View {title}</span>
           </Link>
           <AdminIcon name="chevron" className="admin-stat-chevron" />
@@ -71,7 +75,6 @@ export default function AdminOverviewPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [refreshCount, setRefreshCount] = useState(0);
-  const [refreshedAt, setRefreshedAt] = useState(null);
   const sequence = useRef(0);
   const errorRef = useRef(null);
 
@@ -87,7 +90,6 @@ export default function AdminOverviewPage() {
           if (!isCurrent()) return;
           setData(response);
           setError("");
-          setRefreshedAt(new Date());
         },
         (requestError) => {
           if (!isCurrent()) return;
@@ -121,21 +123,11 @@ export default function AdminOverviewPage() {
     <div className="admin-overview">
       <div className="section-heading admin-overview-heading">
         <div>
-          <h2 id="overview-title">Welcome, {user.name}</h2>
-          <p>
-            {refreshedAt
-              ? `Last updated ${refreshedAt.toLocaleTimeString()}.`
-              : "Operational summary for your store."}
-          </p>
+          <h2 id="overview-title">
+            Welcome, {user.name || user.username || "Admin"}
+          </h2>
+          <p>Operational summary for your store.</p>
         </div>
-        <button
-          type="button"
-          className="secondary"
-          disabled={loading}
-          onClick={refresh}
-        >
-          {loading ? "Refreshing…" : "Refresh"}
-        </button>
       </div>
 
       <div className="status-region" role="status" aria-live="polite">
@@ -165,24 +157,20 @@ export default function AdminOverviewPage() {
           <div className="admin-stat-row">
             {orders ? (
               <SummaryCard
-                title="Needs confirmation"
+                title="New Orders"
                 value={orders.needsConfirmation}
                 detail={`${orders.outForDelivery} out for delivery`}
                 icon="orders"
-                to="/admin/orders"
+                to="/admin/orders?status=placed"
               />
             ) : null}
-            {pendingCod ? (
+            {orders ? (
               <SummaryCard
-                title="Pending COD payments"
-                value={pendingCod.orderCount}
-                detail={
-                  pendingCod.amountCents
-                    ? `${money(pendingCod.amountCents)} awaiting collection`
-                    : "Delivered, awaiting Mark Paid"
-                }
-                icon="cash"
-                to="/admin/orders"
+                title="Orders in Progress"
+                value={orders.ordersInProgress}
+                detail="Accepted, pending payment"
+                icon="orders"
+                to="/admin/orders?status=confirmed&paymentStatus=pending"
               />
             ) : null}
             {inventory ? (
@@ -232,7 +220,7 @@ export default function AdminOverviewPage() {
                 {recentOrders?.length ? (
                   <table className="admin-overview-table">
                     <caption className="sr-only">
-                      The five most recent Orders, newest first.
+                      The ten most recent Orders, newest first.
                     </caption>
                     <thead>
                       <tr>
@@ -247,24 +235,30 @@ export default function AdminOverviewPage() {
                     <tbody>
                       {recentOrders.map((order) => (
                         <tr key={order.id}>
-                          <td>
-                            <Link to={`/admin/orders/${order.id}`}>
+                          <td data-label="Order">
+                            <Link
+                              className="admin-id-chip"
+                              to={`/admin/orders/${order.id}`}
+                            >
                               {order.trackingId}
                             </Link>
                           </td>
-                          <td>{order.customerName}</td>
-                          <td>
+                          <td data-label="Customer">{order.customerName}</td>
+                          <td data-label="Placed">
                             <time dateTime={order.placedAt}>
                               {timeOf(order.placedAt)}
                             </time>
                           </td>
-                          <td className="admin-overview-money">
+                          <td
+                            data-label="Total"
+                            className="admin-overview-money"
+                          >
                             {orderMoney(order.totalCents)}
                           </td>
-                          <td>
+                          <td data-label="Status">
                             <OrderStatusBadge value={order.status} />
                           </td>
-                          <td>
+                          <td data-label="Payment">
                             <OrderStatusBadge
                               kind="payment"
                               value={order.paymentStatus}
@@ -295,11 +289,13 @@ export default function AdminOverviewPage() {
                   <ul className="admin-overview-stock-list">
                     {inventory.lowStock.map((item) => (
                       <li key={item.sellableId}>
-                        <ProductThumbnail
-                          image={item.primaryImage}
-                          productName={item.productName}
-                          size="list"
-                        />
+                        <span className="admin-overview-stock-thumb">
+                          <ProductThumbnail
+                            image={item.primaryImage}
+                            productName={item.productName}
+                            size="list"
+                          />
+                        </span>
                         <span className="admin-overview-stock-name">
                           <Link to={`/admin/products/${item.productId}`}>
                             {item.productName}
@@ -308,8 +304,12 @@ export default function AdminOverviewPage() {
                         </span>
                         <span className="admin-overview-stock-count">
                           {item.availableQuantity} left
-                          <small>threshold {item.threshold}</small>
                         </span>
+                        <small className="admin-overview-stock-meta">
+                          {item.threshold === null
+                            ? "Not set"
+                            : `threshold ${item.threshold}`}
+                        </small>
                       </li>
                     ))}
                   </ul>
@@ -317,6 +317,20 @@ export default function AdminOverviewPage() {
                   <p>Nothing is running low.</p>
                 )}
               </section>
+
+              {pendingCod ? (
+                <SummaryCard
+                  title="Pending COD payments"
+                  value={pendingCod.orderCount}
+                  detail={
+                    pendingCod.amountCents
+                      ? `${money(pendingCod.amountCents)} awaiting collection`
+                      : "Delivered, awaiting Mark Paid"
+                  }
+                  icon="cash"
+                  to="/admin/orders?status=delivered&paymentStatus=pending"
+                />
+              ) : null}
             </div>
           </div>
         </>

@@ -249,7 +249,7 @@ describe("Admin Revenue", () => {
     expect(within(revenueCard).queryByText("USD 60.00")).toBeNull();
 
     const received = screen
-      .getByRole("heading", { name: "Amount received", level: 3 })
+      .getByRole("heading", { name: "Gross amount received", level: 3 })
       .closest("section");
     expect(within(received).getByText("USD 60.00")).toBeInTheDocument();
     expect(within(received).queryByText(/Revenue/)).toBeNull();
@@ -349,7 +349,7 @@ describe("Admin Revenue", () => {
     // these same three figures below them.
     for (const name of [
       "Revenue total",
-      "Amount received",
+      "Gross amount received",
       "Delivery fees excluded",
     ])
       expect(

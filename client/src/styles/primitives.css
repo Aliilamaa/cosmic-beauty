@@ -40,6 +40,37 @@ button.danger:hover:not(:disabled) {
   background: var(--danger-700);
 }
 
+/* The quiet danger. Same tokens as .badge-danger and .admin-data-chip
+   .is-danger, so a destructive control matches the colour the console
+   already uses to mean "this went badly" instead of introducing a second
+   red.
+
+   For a destructive action standing alone -- Delete Brand in its own
+   dialog -- the solid fill above is right, because there is nothing for it
+   to outrank. This variant is for a destructive action sharing a row with
+   ordinary ones, where a filled slab pulls the eye to the last thing the
+   admin should reach for. Written as button.button-danger-quiet so it
+   scores the same as button.danger and wins on order. */
+button.button-danger-quiet {
+  border: 1px solid var(--danger-border);
+  color: var(--danger-700);
+  background: var(--danger-surface);
+}
+button.button-danger-quiet:where(:hover:not(:disabled)) {
+  border-color: var(--danger-600);
+  background: var(--danger-surface);
+  color: var(--danger-700);
+}
+button.button-danger-quiet:focus-visible {
+  outline: 3px solid var(--danger-600);
+  outline-offset: 2px;
+}
+button.button-danger-quiet:disabled {
+  border-color: var(--border);
+  color: var(--text-muted);
+  background: var(--surface-sunk);
+}
+
 .action-list,
 .button-row,
 /* Two more names the markup already uses for the same idea. */
@@ -199,18 +230,103 @@ button.danger:hover:not(:disabled) {
   padding: var(--space-4);
   background: var(--scrim);
 }
+/* Global Admin modal style: a compact centred card -- header with a title
+   and a close X, a body that carries its own padding, a restrained hairline
+   border rather than a heavier frame. Every field lives in .dialog-body;
+   .dialog itself carries no padding of its own so a title-less modal (rare)
+   still gets consistent spacing from .dialog-body alone. */
 .dialog {
-  width: min(560px, 100%);
+  width: min(480px, 100%);
+  /* 100dvh, not 100vh. On iOS 100vh is the large viewport -- the height the
+     page would have with the browser chrome retracted -- so a modal capped
+     at 100vh - 2rem is taller than what the customer can actually see, and
+     its footer (Save, Done, Cancel) sits below the fold with no way to
+     scroll to it: .dialog itself is overflow:hidden and only .dialog-body
+     scrolls. The vh line stays first as the fallback. */
   max-height: calc(100vh - 2rem);
-  overflow: auto;
-  padding: var(--space-5);
+  max-height: calc(100dvh - 2rem);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--surface);
   box-shadow: var(--elevation-3);
 }
+.dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+  border-bottom: 1px solid var(--border);
+}
+.dialog-header h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: var(--weight-bold);
+}
+.dialog-close {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  color: var(--text-muted);
+  background: transparent;
+  font-size: 1.25rem;
+  line-height: 1;
+}
+.dialog-close:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--neutral-100);
+}
+.dialog-body {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-5);
+  overflow: auto;
+}
+/* The footer every modal ends on: a hairline above it is enough to read as
+   its own region without a second panel or heavier border. */
+.dialog-body > .button-row,
+.dialog-body > form > .button-row {
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
 .dialog textarea {
   min-height: 110px;
   margin-bottom: var(--space-4);
+}
+/* A handful of modals (Inventory's Adjust/Threshold dialogs) build their
+   fields from a bare <label> rather than FormField -- the :not() keeps this
+   from also restyling FormField's own <label class="form-field">, which
+   already carries this same block/gap/weight shape. */
+.dialog-body label:not(.form-field) {
+  display: grid;
+  gap: 0.35rem;
+  margin-bottom: var(--space-4);
+  font-weight: var(--weight-semibold);
+}
+@media (max-width: 480px) {
+  .dialog-body .button-row {
+    flex-direction: column;
+  }
+  .dialog-body .button-row button {
+    width: 100%;
+  }
+  /* 32px clears the WCAG 24px minimum but is tight for a thumb; every other
+     dismiss/action control in the admin gets bumped to a comfortable 44px at
+     this width (see .move-button, .content-image-editor button-row), so the
+     modal close X follows the same convention here. */
+  .dialog-close {
+    width: 44px;
+    height: 44px;
+  }
 }
 
 /* --------------------------------------------------------- admin drawer
@@ -228,10 +344,44 @@ button.danger:hover:not(:disabled) {
 .admin-drawer {
   width: min(400px, 100%);
   height: 100%;
-  overflow: auto;
-  padding: var(--space-5);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   background: var(--surface);
   box-shadow: var(--elevation-3);
+}
+
+/* Subtle opening motion for every modal and drawer -- quick, not bouncy,
+   and entirely absent for anyone who has asked for reduced motion (the
+   `no-preference` guard means these rules simply don't exist for them,
+   rather than running and being neutralised). */
+@media (prefers-reduced-motion: no-preference) {
+  .dialog-backdrop,
+  .admin-drawer-backdrop {
+    animation: admin-scrim-in var(--duration-fast) var(--ease-standard);
+  }
+  .dialog {
+    animation: admin-dialog-in var(--duration-base) var(--ease-emphasized);
+  }
+  .admin-drawer {
+    animation: admin-drawer-in var(--duration-base) var(--ease-emphasized);
+  }
+}
+@keyframes admin-scrim-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes admin-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+}
+@keyframes admin-drawer-in {
+  from {
+    transform: translateX(100%);
+  }
 }
 
 .pagination {
@@ -281,9 +431,11 @@ button.danger:hover:not(:disabled) {
 }
 
 /* --------------------------------------------------------------- toasts
-   Global Admin toast system: fixed top-right stack, one shared visual
-   language reusing the same success/warning/danger/info tokens as
-   .success-message/.warning-message/.form-error. */
+   Global Admin toast system: a fixed top-right stack of compact white
+   cards. The tone is carried by an icon tile and a 3px strip along the
+   bottom edge, not by tinting the whole surface -- a wall of red behind
+   body copy is loud, harder to read, and stops the stack from reading as
+   one component when two tones are on screen together. */
 .admin-toast-viewport {
   position: fixed;
   top: var(--space-4);
@@ -291,48 +443,224 @@ button.danger:hover:not(:disabled) {
   z-index: var(--z-toast);
   display: grid;
   gap: var(--space-2);
-  width: min(360px, calc(100vw - 2 * var(--space-4)));
+  width: min(340px, calc(100vw - 2 * var(--space-4)));
+  /* The stack must never swallow clicks on the Admin header controls it
+     overlaps; each card takes its own pointer events back below. */
+  pointer-events: none;
 }
 .admin-toast {
+  position: relative;
   display: flex;
-  align-items: flex-start;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-3) calc(var(--space-3) + 3px);
+  border: 1px solid var(--neutral-200);
   border-radius: var(--radius-md);
+  background: var(--neutral-0);
+  color: var(--neutral-900);
   box-shadow: var(--elevation-2);
+  pointer-events: auto;
+  overflow: hidden;
+  animation: admin-toast-enter 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.admin-toast-leaving {
+  /* Must stay in step with EXIT_DURATION in ToastContext.jsx. */
+  animation: admin-toast-exit 180ms ease-in both;
+}
+.admin-toast-icon {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: var(--radius-pill);
+  background: var(--toast-tint);
+  color: var(--toast-accent);
+}
+.admin-toast-icon .admin-icon {
+  width: 1.125rem;
+  height: 1.125rem;
 }
 .admin-toast-message {
   flex: 1;
   min-width: 0;
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
   overflow-wrap: anywhere;
 }
 .admin-toast-dismiss {
   flex: 0 0 auto;
-  padding: 0 var(--space-1);
+  /* Visually a small glyph, but a full 44px target for touch: the padding
+     is pulled back out with a negative margin so it does not inflate the
+     card. */
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin: -0.75rem -0.5rem -0.75rem 0;
   border: 0;
   background: transparent;
-  color: inherit;
+  color: var(--neutral-500);
   font-size: var(--text-lg);
   line-height: 1;
   cursor: pointer;
+  border-radius: var(--radius-sm);
 }
-.admin-toast-info {
-  color: var(--info-600);
-  background: var(--info-surface);
-  border: 1px solid var(--info-border);
+.admin-toast-dismiss:hover {
+  color: var(--neutral-900);
+}
+.admin-toast-dismiss:focus-visible {
+  outline: 2px solid var(--toast-accent);
+  outline-offset: -4px;
+}
+/* The countdown strip. It spans the full width and drains to nothing over
+   the toast's own dwell time, so the remaining life is legible at a glance
+   without a number. */
+.admin-toast-progress {
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 3px;
+  transform-origin: left center;
+  background: var(--toast-accent);
+  animation: admin-toast-drain var(--toast-duration, 0ms) linear both;
+}
+.admin-toast-leaving .admin-toast-progress {
+  animation-play-state: paused;
 }
 .admin-toast-success {
-  color: var(--success-600);
-  background: var(--success-surface);
-  border: 1px solid var(--success-border);
-}
-.admin-toast-warning {
-  color: var(--warning-700);
-  background: var(--warning-surface);
-  border: 1px solid var(--warning-border);
+  --toast-accent: var(--success-600);
+  --toast-tint: var(--success-surface);
 }
 .admin-toast-error {
-  color: var(--danger-700);
-  background: var(--danger-surface);
-  border: 1px solid var(--danger-border);
+  --toast-accent: var(--danger-600);
+  --toast-tint: var(--danger-surface);
+}
+.admin-toast-warning {
+  --toast-accent: var(--warning-700);
+  --toast-tint: var(--warning-surface);
+}
+.admin-toast-info {
+  --toast-accent: var(--info-600);
+  --toast-tint: var(--info-surface);
+}
+@keyframes admin-toast-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0.75rem, -0.25rem, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes admin-toast-exit {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0.75rem, 0, 0) scale(0.98);
+  }
+}
+@keyframes admin-toast-drain {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+/* The vertical entrance and exit, used only by the phone layout below.
+   These are declared here at the top level, and the media query overrides
+   `animation-name` alone, rather than the media query redefining
+   `admin-toast-enter` under the same name. @keyframes are global by name --
+   a nested redefinition only changes which one wins -- and minifiers that
+   de-duplicate keyframes by name can drop the media condition entirely.
+   With `animation-fill-mode: both` on the card, any misresolution parks it
+   mid-transform. Distinct names cannot be confused. Overriding the name
+   only also keeps the approved duration, easing and fill from the base
+   rule. */
+@keyframes admin-toast-enter-vertical {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -0.75rem, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes admin-toast-exit-vertical {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, -0.75rem, 0);
+  }
+}
+/* Phone: full-bleed across the gutter, tucked under the Admin top bar so a
+   toast never covers the menu button or the notification bell.
+
+   Anchored to the TOP, not the bottom. A fixed element is positioned
+   against the layout viewport, and on iOS Safari and Chrome-Android the
+   layout viewport is taller than the visible one whenever the URL bar is
+   expanded -- so `bottom: 16px` put the stack in the band the browser
+   chrome covers. It was mounted, correctly sized and above everything in
+   the stacking order; it was simply below the fold. The top edge has no
+   equivalent failure mode, and it is where the desktop stack already
+   lives.
+
+   The safe-area insets keep the card clear of the notch and the rounded
+   display corners; they resolve to 0px everywhere that has no cutout. */
+@media (max-width: 480px) {
+  .admin-toast-viewport {
+    top: calc(
+      var(--admin-topbar-height) + var(--space-2) +
+        env(safe-area-inset-top, 0px)
+    );
+    bottom: auto;
+    left: calc(var(--space-3) + env(safe-area-inset-left, 0px));
+    right: calc(var(--space-3) + env(safe-area-inset-right, 0px));
+    width: auto;
+  }
+  .admin-toast {
+    animation-name: admin-toast-enter-vertical;
+  }
+  .admin-toast-leaving {
+    animation-name: admin-toast-exit-vertical;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* Keep the fade -- it is what makes a toast appearing legible -- but drop
+     every movement, and freeze the countdown strip rather than animating a
+     bar across the screen for several seconds. */
+  .admin-toast {
+    animation: admin-toast-enter-reduced 120ms ease both;
+  }
+  .admin-toast-leaving {
+    animation: admin-toast-exit-reduced 120ms ease both;
+  }
+  .admin-toast-progress {
+    animation: none;
+  }
+}
+@keyframes admin-toast-enter-reduced {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes admin-toast-exit-reduced {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
 }

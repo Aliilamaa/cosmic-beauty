@@ -199,6 +199,7 @@ test("a new Order fans out to active accounts in one conflict-safe statement", a
   await createAdminNotificationService({ pool }).notifyNewOrder(pool, {
     orderId: ORDER_ID,
     trackingId: "CB-0123456789ABCDEFGHJK",
+    totalCents: 12345,
   });
 
   assert.equal(pool.statements.length, 1, "one set-based insert, never N+1");
@@ -211,8 +212,12 @@ test("a new Order fans out to active accounts in one conflict-safe statement", a
     sql,
     /ON CONFLICT \(recipient_user_id, type, source_reference_id\) DO NOTHING/
   );
-  assert.deepEqual(values, ["new_order", "CB-0123456789ABCDEFGHJK", ORDER_ID]);
-  // The panel shows the tracking reference, never customer contact details.
+  assert.deepEqual(values, [
+    "new_order",
+    "Order #CB-0123456789ABCDEFGHJK placed for USD 123.45",
+    ORDER_ID,
+  ]);
+  // The panel shows operational order detail, never customer contact details.
   assert.ok(!sql.includes("customer"));
 });
 
@@ -221,9 +226,11 @@ test("the service can no longer create a login notification", async () => {
   // Login notices were withdrawn: the bell is for operational events only.
   assert.equal(service.notifyNewLogin, undefined);
   assert.deepEqual(Object.keys(service).sort(), [
+    "dismiss",
     "listNotifications",
     "markAllRead",
     "markRead",
+    "markUnread",
     "notifyNewOrder",
   ]);
   assert.equal(NOTIFICATION_TYPES.NEW_LOGIN, undefined);

@@ -1,8 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useNavigate } from "react-router-dom";
+import AdminIcon from "../components/AdminIcon.jsx";
+import AdminModal from "../components/AdminModal.jsx";
 import FormField from "../components/FormField.jsx";
 import { useAuth } from "../hooks/useAuth.js";
+import { ToastContext } from "../hooks/useToast.js";
+import {
+  mutationErrorToast,
+  refreshWarningToast,
+  successToast,
+  validationToast,
+} from "../utils/mutationFeedback.js";
 import * as usersApi from "../services/adminUsersApi.js";
 import { formatLebanonDate } from "../utils/dateTime.js";
 import {
@@ -34,9 +43,309 @@ function EmailDeliveryStatus({ delivery }) {
   );
 }
 
+function EditUserDialog({
+  user,
+  form,
+  errors,
+  busy,
+  isSelf,
+  onChange,
+  onSubmit,
+  onClose,
+}) {
+  const nameInputRef = useRef(null);
+  return (
+    <AdminModal
+      title={`Edit ${user.name}`}
+      busy={busy}
+      initialFocusRef={nameInputRef}
+      onClose={onClose}
+    >
+      <form onSubmit={onSubmit} className="stack-form" noValidate>
+        <FormField
+          label="Display name"
+          error={errors.name}
+          errorId="edit-name-error"
+        >
+          <input
+            ref={nameInputRef}
+            required
+            minLength={2}
+            maxLength={120}
+            disabled={busy}
+            aria-invalid={errors.name ? "true" : undefined}
+            aria-describedby={errors.name ? "edit-name-error" : undefined}
+            value={form.name}
+            onChange={(event) => onChange({ name: event.target.value })}
+          />
+        </FormField>
+        <FormField
+          label="Username"
+          error={errors.username}
+          errorId="edit-username-error"
+        >
+          <input
+            required
+            minLength={3}
+            maxLength={32}
+            autoComplete="off"
+            disabled={busy}
+            aria-invalid={errors.username ? "true" : undefined}
+            aria-describedby={
+              errors.username ? "edit-username-error" : undefined
+            }
+            value={form.username}
+            onChange={(event) => onChange({ username: event.target.value })}
+          />
+          <small className="field-hint">{USERNAME_POLICY_HELP}</small>
+        </FormField>
+        <FormField
+          label="Email"
+          error={errors.email}
+          errorId="edit-email-error"
+        >
+          <input
+            type="email"
+            required
+            disabled={busy}
+            aria-invalid={errors.email ? "true" : undefined}
+            aria-describedby={errors.email ? "edit-email-error" : undefined}
+            value={form.email}
+            onChange={(event) => onChange({ email: event.target.value })}
+          />
+        </FormField>
+        {isSelf ? (
+          <FormField
+            label="Current password"
+            error={errors.currentPassword}
+            errorId="edit-current-password-error"
+          >
+            <input
+              type="password"
+              autoComplete="current-password"
+              disabled={busy}
+              aria-invalid={errors.currentPassword ? "true" : undefined}
+              aria-describedby={
+                errors.currentPassword
+                  ? "edit-current-password-error"
+                  : undefined
+              }
+              value={form.currentPassword}
+              onChange={(event) =>
+                onChange({ currentPassword: event.target.value })
+              }
+            />
+            <small className="field-hint">
+              Only required if you change your own email.
+            </small>
+          </FormField>
+        ) : null}
+        {errors.general ? (
+          <p className="field-error" role="alert">
+            {errors.general}
+          </p>
+        ) : null}
+        <div className="button-row">
+          <button type="submit" disabled={busy}>
+            {busy ? "Saving…" : "Save changes"}
+          </button>
+          <button
+            type="button"
+            className="secondary"
+            disabled={busy}
+            onClick={onClose}
+          >
+            Cancel
+          </button>
+        </div>
+      </form>
+    </AdminModal>
+  );
+}
+
+function CreateStaffDialog({
+  form,
+  creating,
+  usernameError,
+  passwordError,
+  usernameInputRef,
+  onChange,
+  onSubmit,
+  onClose,
+}) {
+  const nameInputRef = useRef(null);
+  return (
+    <AdminModal
+      title="Create Staff"
+      className="admin-create-staff-dialog"
+      busy={creating}
+      initialFocusRef={nameInputRef}
+      onClose={onClose}
+    >
+      <p className="field-hint">
+        Staff accounts can manage the catalog and orders. Finance and settings
+        stay with administrators.
+      </p>
+      <form onSubmit={onSubmit} className="stack-form" noValidate>
+        <FormField label="Name">
+          <input
+            ref={nameInputRef}
+            required
+            disabled={creating}
+            value={form.name}
+            onChange={(event) => onChange({ name: event.target.value })}
+          />
+        </FormField>
+        <FormField label="Email">
+          <input
+            type="email"
+            required
+            disabled={creating}
+            value={form.email}
+            onChange={(event) => onChange({ email: event.target.value })}
+          />
+        </FormField>
+        <FormField
+          label="Username"
+          error={usernameError}
+          errorId="create-username-error"
+        >
+          <input
+            ref={usernameInputRef}
+            required
+            autoComplete="off"
+            minLength={3}
+            maxLength={32}
+            aria-label="Username"
+            aria-invalid={usernameError ? "true" : undefined}
+            aria-describedby={
+              usernameError ? "create-username-error" : undefined
+            }
+            disabled={creating}
+            value={form.username}
+            onChange={(event) => onChange({ username: event.target.value })}
+          />
+        </FormField>
+        <FormField
+          label="Password"
+          error={passwordError}
+          errorId="create-password-error"
+        >
+          <input
+            type="password"
+            required
+            minLength={12}
+            autoComplete="new-password"
+            disabled={creating}
+            aria-invalid={passwordError ? "true" : undefined}
+            aria-describedby={
+              passwordError ? "create-password-error" : undefined
+            }
+            value={form.password}
+            onChange={(event) => onChange({ password: event.target.value })}
+          />
+        </FormField>
+        <FormField label="Confirm Password">
+          <input
+            type="password"
+            required
+            minLength={12}
+            autoComplete="new-password"
+            disabled={creating}
+            value={form.confirmPassword}
+            onChange={(event) =>
+              onChange({ confirmPassword: event.target.value })
+            }
+          />
+        </FormField>
+        <div className="button-row">
+          <button type="submit" disabled={creating}>
+            {creating ? "Creating Staff…" : "Create Staff"}
+          </button>
+          <button
+            type="button"
+            className="secondary"
+            disabled={creating}
+            onClick={onClose}
+          >
+            Cancel
+          </button>
+        </div>
+      </form>
+    </AdminModal>
+  );
+}
+
+function SetPasswordDialog({ user, form, busy, onChange, onSubmit, onClose }) {
+  const passwordInputRef = useRef(null);
+  return (
+    <AdminModal
+      title={`Set password for ${user.name}`}
+      busy={busy}
+      initialFocusRef={passwordInputRef}
+      onClose={onClose}
+    >
+      <form onSubmit={onSubmit} className="stack-form" noValidate>
+        <FormField label="Password">
+          <input
+            ref={passwordInputRef}
+            type="password"
+            required
+            minLength={12}
+            autoComplete="new-password"
+            disabled={busy}
+            aria-label={`Password for ${user.name}`}
+            value={form.password}
+            onChange={(event) => onChange({ password: event.target.value })}
+          />
+        </FormField>
+        <FormField label="Confirm password">
+          <input
+            type="password"
+            required
+            minLength={12}
+            autoComplete="new-password"
+            disabled={busy}
+            aria-label={`Confirm password for ${user.name}`}
+            value={form.confirmPassword}
+            onChange={(event) =>
+              onChange({ confirmPassword: event.target.value })
+            }
+          />
+        </FormField>
+        {form.error ? (
+          <p className="field-error" role="alert">
+            {form.error}
+          </p>
+        ) : null}
+        <div className="button-row">
+          <button type="submit" disabled={busy}>
+            {busy ? "Setting password…" : "Save password"}
+          </button>
+          <button
+            type="button"
+            className="secondary"
+            disabled={busy}
+            onClick={onClose}
+          >
+            Cancel
+          </button>
+        </div>
+      </form>
+    </AdminModal>
+  );
+}
+
 export default function AdminUsersPage() {
   const navigate = useNavigate();
-  const { requireReauthentication } = useAuth();
+  const { user: authUser, requireReauthentication } = useAuth();
+  /* Read through the context rather than useToast(): the hook throws with no
+     provider mounted, and this page must still render on its own. */
+  const toast = useContext(ToastContext);
+  const showToast = useCallback(
+    (options) => toast?.showToast?.(options),
+    [toast]
+  );
   const [users, setUsers] = useState([]);
   const [form, setForm] = useState({
     name: "",
@@ -47,31 +356,33 @@ export default function AdminUsersPage() {
   });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [creatingStaffOpen, setCreatingStaffOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [createUsernameError, setCreateUsernameError] = useState("");
   const [createPasswordError, setCreatePasswordError] = useState("");
   const [createUsernameFocusRevision, setCreateUsernameFocusRevision] =
     useState(0);
-  const [usernameEditor, setUsernameEditor] = useState(null);
+  const [actionMenu, setActionMenu] = useState(null);
+  const [editingUser, setEditingUser] = useState(null);
+  const [editForm, setEditForm] = useState(null);
+  const [editErrors, setEditErrors] = useState({});
+  const [savingEdit, setSavingEdit] = useState(false);
   const [passwordEditor, setPasswordEditor] = useState(null);
   const [settingPasswordUserId, setSettingPasswordUserId] = useState(null);
-  const [renamingUserId, setRenamingUserId] = useState(null);
-  const [usernameFocusRevision, setUsernameFocusRevision] = useState(0);
-  const [busyEmailActions, setBusyEmailActions] = useState(() => new Set());
+  const [resetEmailBusyUserIds, setResetEmailBusyUserIds] = useState(
+    () => new Set()
+  );
   const [loadError, setLoadError] = useState("");
   const [refreshError, setRefreshError] = useState("");
   const [mutationError, setMutationError] = useState("");
-  const [status, setStatus] = useState("");
-  const [focusRevision, setFocusRevision] = useState(0);
+  const [menuFocusRevision, setMenuFocusRevision] = useState(0);
   const requestSequence = useRef(0);
-  const emailActionRefs = useRef(new Map());
-  const createButtonRef = useRef(null);
+  const createStaffTriggerRef = useRef(null);
   const createUsernameRef = useRef(null);
-  const usernameInputRef = useRef(null);
-  const usernameEditRefs = useRef(new Map());
-  const pendingUsernameFocusId = useRef(null);
-  const pendingFocusKey = useRef(null);
-  const editingUsernameUserId = usernameEditor?.userId;
+  const actionMenuRefs = useRef(new Map());
+  const actionMenuRef = useRef(null);
+  const pendingMenuFocusId = useRef(null);
+  const resetEmailBusyUserIdsRef = useRef(new Set());
 
   const load = useCallback(
     async ({ initial = false, announce = false } = {}) => {
@@ -80,14 +391,21 @@ export default function AdminUsersPage() {
       else setRefreshing(true);
       try {
         const result = await usersApi.getUsers();
-        if (requestId !== requestSequence.current) return false;
+        if (requestId !== requestSequence.current) return "stale";
         setUsers(result.users);
         setLoadError("");
         setRefreshError("");
-        if (announce) setStatus("Reset email statuses refreshed.");
+        if (announce)
+          /* A deliberate, non-mutating refresh the user asked for: info, not
+             success -- nothing was changed. */
+          showToast({
+            tone: "info",
+            message: "Reset email statuses refreshed.",
+            key: "users:list:refresh",
+          });
         return true;
       } catch (requestError) {
-        if (requestId !== requestSequence.current) return false;
+        if (requestId !== requestSequence.current) return "stale";
         if (initial) setLoadError(requestError.message);
         else setRefreshError(requestError.message);
         return false;
@@ -98,7 +416,7 @@ export default function AdminUsersPage() {
         }
       }
     },
-    []
+    [showToast]
   );
 
   useEffect(() => {
@@ -122,27 +440,79 @@ export default function AdminUsersPage() {
   }, []);
 
   useEffect(() => {
-    const key = pendingFocusKey.current;
-    if (!key || refreshing || busyEmailActions.has(key)) return;
-    (emailActionRefs.current.get(key) || createButtonRef.current)?.focus();
-    pendingFocusKey.current = null;
-  }, [busyEmailActions, focusRevision, refreshing, users]);
-
-  useEffect(() => {
-    if (editingUsernameUserId) {
-      usernameInputRef.current?.focus();
-      usernameInputRef.current?.select();
-      return;
-    }
-    const userId = pendingUsernameFocusId.current;
-    if (!userId) return;
-    usernameEditRefs.current.get(userId)?.focus();
-    pendingUsernameFocusId.current = null;
-  }, [editingUsernameUserId, usernameFocusRevision, users]);
-
-  useEffect(() => {
     if (createUsernameFocusRevision > 0) createUsernameRef.current?.focus();
   }, [createUsernameFocusRevision]);
+
+  // Shared focus-return path for every menu action: whatever it opened
+  // (a modal) or did (an immediate call) is gone by the time this runs, so
+  // the row's own 3-dot trigger -- the one control guaranteed to still be
+  // mounted -- is always the right place to land focus back on.
+  useEffect(() => {
+    const userId = pendingMenuFocusId.current;
+    if (!userId) return;
+    actionMenuRefs.current.get(userId)?.focus();
+    pendingMenuFocusId.current = null;
+  }, [menuFocusRevision, users]);
+
+  function returnFocusToMenuTrigger(userId) {
+    pendingMenuFocusId.current = userId;
+    setMenuFocusRevision((revision) => revision + 1);
+  }
+
+  useEffect(() => {
+    if (!actionMenu) return undefined;
+    function close(event) {
+      if (event.type === "keydown" && event.key !== "Escape") return;
+      if (
+        event.type === "pointerdown" &&
+        (actionMenuRef.current?.contains(event.target) ||
+          actionMenuRefs.current.get(actionMenu.userId)?.contains(event.target))
+      )
+        return;
+      setActionMenu(null);
+      if (event.type === "keydown")
+        actionMenuRefs.current.get(actionMenu.userId)?.focus();
+    }
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", close);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      document.removeEventListener("pointerdown", close);
+      document.removeEventListener("keydown", close);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [actionMenu]);
+
+  function toggleActionMenu(event, user) {
+    if (actionMenu?.userId === user.id) {
+      setActionMenu(null);
+      return;
+    }
+    const bounds = event.currentTarget.getBoundingClientRect(),
+      width = 200,
+      estimatedHeight = 220,
+      left = Math.max(
+        8,
+        Math.min(bounds.right - width, window.innerWidth - width - 8)
+      ),
+      top =
+        bounds.bottom + estimatedHeight <= window.innerHeight - 8
+          ? bounds.bottom + 4
+          : Math.max(8, bounds.top - estimatedHeight - 4);
+    setActionMenu({ userId: user.id, user, left, top });
+  }
+
+  function chooseAction(callback) {
+    setActionMenu(null);
+    callback();
+  }
+
+  function setActionMenuRef(userId, element) {
+    if (element) actionMenuRefs.current.set(userId, element);
+    else actionMenuRefs.current.delete(userId);
+  }
 
   async function create(event) {
     event.preventDefault();
@@ -150,23 +520,33 @@ export default function AdminUsersPage() {
     const usernameError = usernameValidationError(form.username);
     if (usernameError) {
       setCreateUsernameError(usernameError);
+      showToast(
+        validationToast("create the staff account", {
+          key: "user:new:create",
+          announce: false,
+        })
+      );
       createUsernameRef.current?.focus();
       return;
     }
     if (form.password !== form.confirmPassword) {
       setCreatePasswordError("Password and confirmation must match");
+      showToast(
+        validationToast("create the staff account", {
+          key: "user:new:create",
+          announce: false,
+        })
+      );
       return;
     }
     setMutationError("");
     setRefreshError("");
-    setStatus("");
     setCreating(true);
     try {
       const result = await usersApi.createUser({
         ...form,
         username: normalizeUsername(form.username),
       });
-      setStatus(result.message);
       setForm({
         name: "",
         username: "",
@@ -176,7 +556,17 @@ export default function AdminUsersPage() {
       });
       setCreateUsernameError("");
       setCreatePasswordError("");
-      await load();
+      setCreatingStaffOpen(false);
+      createStaffTriggerRef.current?.focus();
+      /* The list reload is part of this flow, so the toast waits for it and
+         reports the combined outcome rather than claiming success over a
+         table that may not show the new account. */
+      const refreshed = await load();
+      showToast(
+        refreshed === "failed"
+          ? refreshWarningToast(result.message, { key: "user:new:create" })
+          : successToast(result.message, { key: "user:new:create" })
+      );
     } catch (requestError) {
       if (
         requestError.code === "USERNAME_CONFLICT" ||
@@ -193,10 +583,254 @@ export default function AdminUsersPage() {
       } else {
         setMutationError(requestError.message);
       }
+      /* One summary toast for the failure. The specific inline field error
+         set above is what says which field, and stays exactly where it was. */
+      showToast(
+        mutationErrorToast("create the staff account", requestError, {
+          key: "user:new:create",
+          announce: false,
+        })
+      );
     } finally {
       setCreating(false);
-      setFocusRevision((revision) => revision + 1);
     }
+  }
+
+  function updateCreateForm(patch) {
+    setForm((current) => ({ ...current, ...patch }));
+    if (Object.prototype.hasOwnProperty.call(patch, "username"))
+      setCreateUsernameError("");
+    if (
+      Object.prototype.hasOwnProperty.call(patch, "password") ||
+      Object.prototype.hasOwnProperty.call(patch, "confirmPassword")
+    )
+      setCreatePasswordError("");
+  }
+
+  function openCreateStaff() {
+    setMutationError("");
+    setCreateUsernameError("");
+    setCreatePasswordError("");
+    setCreatingStaffOpen(true);
+  }
+
+  function closeCreateStaff() {
+    if (creating) return;
+    setCreatingStaffOpen(false);
+    setCreateUsernameError("");
+    setCreatePasswordError("");
+    createStaffTriggerRef.current?.focus();
+  }
+
+  function beginEditUser(user) {
+    setMutationError("");
+    setEditingUser(user);
+    setEditForm({
+      name: user.name,
+      username: user.username,
+      email: user.email,
+      currentPassword: "",
+    });
+    setEditErrors({});
+  }
+
+  function closeEditUser() {
+    if (savingEdit) return;
+    returnFocusToMenuTrigger(editingUser?.id);
+    setEditingUser(null);
+    setEditForm(null);
+    setEditErrors({});
+  }
+
+  function updateEditForm(patch) {
+    setEditForm((current) => ({ ...current, ...patch }));
+    setEditErrors((current) => {
+      const next = { ...current, general: "" };
+      for (const key of Object.keys(patch)) next[key] = "";
+      return next;
+    });
+  }
+
+  // Each field is its own endpoint on the server (Display Name, Username and
+  // Email are changed independently, matching that separation), so each is
+  // submitted -- and can fail -- independently. A field that already saved
+  // becomes the new baseline rather than being resent if the admin retries
+  // after a later field's error.
+  async function saveEditedUser(event) {
+    event.preventDefault();
+    if (savingEdit || !editingUser) return;
+    const original = editingUser;
+    const isSelf = authUser.id === original.id;
+    const name = editForm.name.trim();
+    const username = normalizeUsername(editForm.username);
+    const email = editForm.email.trim();
+
+    const nextErrors = {};
+    if (name.length < 2 || name.length > 120)
+      nextErrors.name = "Name must contain between 2 and 120 characters";
+    const usernameChanged = username !== original.username;
+    if (usernameChanged) {
+      const usernameError = usernameValidationError(username);
+      if (usernameError) nextErrors.username = usernameError;
+    }
+    const emailChanged = email !== original.email;
+    if (isSelf && emailChanged && !editForm.currentPassword)
+      nextErrors.currentPassword =
+        "Current password is required to change your own email";
+    if (Object.keys(nextErrors).length) {
+      setEditErrors(nextErrors);
+      return;
+    }
+
+    setMutationError("");
+    setRefreshError("");
+    setSavingEdit(true);
+    let workingUser = original;
+    /* This save is three independent requests. Any of them can commit and a
+       later one still fail, so the fields that actually landed are tracked
+       here: the terminal toast has to say "name saved, email not" rather
+       than a flat error that implies nothing was written. */
+    const committed = [];
+    const editKey = `user:${original.id}:edit`;
+    const partialFailure = (requestError) => {
+      if (!committed.length) {
+        showToast(
+          mutationErrorToast(
+            `update ${original.name}'s account`,
+            requestError,
+            {
+              key: editKey,
+              announce: false,
+            }
+          )
+        );
+        return;
+      }
+      showToast({
+        tone: "warning",
+        message: `Only part of ${original.name}'s account was updated. ${committed.join(" and ")} saved; the rest did not. Check the highlighted field.`,
+        key: editKey,
+        announce: false,
+      });
+    };
+    try {
+      if (name !== original.name) {
+        try {
+          const result = await usersApi.changeUserName(original.id, name);
+          workingUser = { ...workingUser, name: result.user.name };
+          setUsers((current) =>
+            current.map((currentUser) =>
+              currentUser.id === original.id
+                ? { ...currentUser, name: result.user.name }
+                : currentUser
+            )
+          );
+        } catch (requestError) {
+          setEditErrors({ name: requestError.message });
+          partialFailure(requestError);
+          return;
+        }
+      }
+      if (emailChanged) {
+        try {
+          const result = await usersApi.changeUserEmail(
+            original.id,
+            email,
+            isSelf ? editForm.currentPassword : undefined
+          );
+          workingUser = { ...workingUser, email: result.user.email };
+          setUsers((current) =>
+            current.map((currentUser) =>
+              currentUser.id === original.id
+                ? { ...currentUser, email: result.user.email }
+                : currentUser
+            )
+          );
+          committed.push("Name");
+        } catch (requestError) {
+          const field =
+            requestError.code === "INVALID_CURRENT_PASSWORD"
+              ? "currentPassword"
+              : "email";
+          setEditErrors({ [field]: requestError.message });
+          setEditingUser(workingUser);
+          setEditForm((current) => ({ ...current, name: workingUser.name }));
+          partialFailure(requestError);
+          return;
+        }
+      }
+      if (usernameChanged) {
+        try {
+          const result = await usersApi.changeUsername(
+            original.id,
+            username,
+            workingUser.username
+          );
+          if (result.requiresReauthentication) {
+            flushSync(() => requireReauthentication());
+            navigate("/admin/login", {
+              replace: true,
+              state: { message: "Username changed. Sign in again." },
+            });
+            return;
+          }
+          committed.push("Email");
+          workingUser = { ...workingUser, username: result.user.username };
+          setUsers((current) =>
+            current.map((currentUser) =>
+              currentUser.id === original.id
+                ? { ...currentUser, username: result.user.username }
+                : currentUser
+            )
+          );
+        } catch (requestError) {
+          if (requestError.code === "USER_CONFLICT") {
+            setMutationError(requestError.message);
+            setEditingUser(null);
+            setEditForm(null);
+            partialFailure(requestError);
+            await load();
+            return;
+          }
+          setEditErrors({ username: requestError.message });
+          partialFailure(requestError);
+          setEditingUser(workingUser);
+          setEditForm((current) => ({
+            ...current,
+            name: workingUser.name,
+            email: workingUser.email,
+          }));
+          return;
+        }
+      }
+      showToast(
+        successToast(`${workingUser.name}'s account was updated.`, {
+          key: editKey,
+        })
+      );
+      returnFocusToMenuTrigger(original.id);
+      setEditingUser(null);
+      setEditForm(null);
+      setEditErrors({});
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  function beginSetPassword(user) {
+    setMutationError("");
+    setPasswordEditor({
+      userId: user.id,
+      password: "",
+      confirmPassword: "",
+      error: "",
+    });
+  }
+
+  function closeSetPassword() {
+    if (settingPasswordUserId) return;
+    returnFocusToMenuTrigger(passwordEditor?.userId);
+    setPasswordEditor(null);
   }
 
   async function savePendingPassword(event, user) {
@@ -207,10 +841,15 @@ export default function AdminUsersPage() {
         ...editor,
         error: "Password and confirmation must match",
       }));
+      showToast(
+        validationToast(`set ${user.name}'s password`, {
+          key: `user:${user.id}:password`,
+          announce: false,
+        })
+      );
       return;
     }
     setMutationError("");
-    setStatus("");
     setSettingPasswordUserId(user.id);
     try {
       const result = await usersApi.setStaffPassword(user.id, {
@@ -218,8 +857,14 @@ export default function AdminUsersPage() {
         confirmPassword: passwordEditor.confirmPassword,
       });
       setPasswordEditor(null);
-      setStatus(result.message);
-      await load();
+      returnFocusToMenuTrigger(user.id);
+      const refreshed = await load();
+      const key = `user:${user.id}:password`;
+      showToast(
+        refreshed === "failed"
+          ? refreshWarningToast(result.message, { key })
+          : successToast(result.message, { key })
+      );
     } catch (requestError) {
       if (
         requestError.code === "PASSWORD_POLICY_ERROR" ||
@@ -232,259 +877,97 @@ export default function AdminUsersPage() {
       } else {
         setMutationError(requestError.message);
       }
+      showToast(
+        mutationErrorToast(`set ${user.name}'s password`, requestError, {
+          key: `user:${user.id}:password`,
+          announce: false,
+        })
+      );
     } finally {
       setSettingPasswordUserId(null);
     }
   }
 
-  function beginUsernameEdit(user) {
-    setMutationError("");
-    setStatus("");
-    setUsernameEditor({
-      userId: user.id,
-      currentUsername: user.username,
-      value: user.username,
-      error: "",
-    });
-  }
-
-  function cancelUsernameEdit(userId) {
-    if (renamingUserId) return;
-    pendingUsernameFocusId.current = userId;
-    setUsernameEditor(null);
-  }
-
-  async function saveUsername(event, user) {
-    event.preventDefault();
-    if (renamingUserId || usernameEditor?.userId !== user.id) return;
-    const username = normalizeUsername(usernameEditor.value);
-    const validationError = usernameValidationError(username);
-    if (validationError) {
-      setUsernameEditor((editor) => ({ ...editor, error: validationError }));
-      usernameInputRef.current?.focus();
-      return;
-    }
-    if (username === usernameEditor.currentUsername) {
-      setUsernameEditor((editor) => ({
-        ...editor,
-        error: "New username must be different from the current username",
-      }));
-      usernameInputRef.current?.focus();
-      return;
-    }
-
+  /* The single path for the row actions -- send reset email, deactivate,
+     reactivate. One terminal toast each, raised after the reload this helper
+     already performs so the outcome it reports is the one on screen.
+     `label` is the verb phrase used if the mutation fails. */
+  async function action(callback, userId, label = "complete that action") {
     setMutationError("");
     setRefreshError("");
-    setStatus("");
-    setRenamingUserId(user.id);
-    try {
-      const result = await usersApi.changeUsername(
-        user.id,
-        username,
-        usernameEditor.currentUsername
-      );
-      if (result.requiresReauthentication) {
-        flushSync(() => requireReauthentication());
-        navigate("/admin/login", {
-          replace: true,
-          state: { message: "Username changed. Sign in again." },
-        });
-        return;
-      }
-      setUsers((current) =>
-        current.map((currentUser) =>
-          currentUser.id === user.id
-            ? { ...currentUser, username: result.user.username }
-            : currentUser
-        )
-      );
-      setStatus(`Username changed to @${result.user.username}.`);
-      pendingUsernameFocusId.current = user.id;
-      setUsernameEditor(null);
-    } catch (requestError) {
-      if (requestError.code === "USER_CONFLICT") {
-        setMutationError(requestError.message);
-        pendingUsernameFocusId.current = user.id;
-        setUsernameEditor(null);
-        await load();
-      } else if (
-        requestError.code === "USERNAME_CONFLICT" ||
-        requestError.code === "VALIDATION_ERROR"
-      ) {
-        setUsernameEditor((editor) => ({
-          ...editor,
-          error: requestError.message,
-        }));
-        setUsernameFocusRevision((revision) => revision + 1);
-      } else {
-        setMutationError(requestError.message);
-      }
-    } finally {
-      setRenamingUserId(null);
-    }
-  }
-
-  function setUsernameEditRef(userId, element) {
-    if (element) usernameEditRefs.current.set(userId, element);
-    else usernameEditRefs.current.delete(userId);
-  }
-
-  async function action(callback) {
-    setMutationError("");
-    setRefreshError("");
-    setStatus("");
+    const key = `user:${userId ?? "list"}:action`;
     try {
       const result = await callback();
-      if (result?.message) setStatus(result.message);
-      await load();
+      const refreshed = await load();
+      if (result?.message)
+        showToast(
+          refreshed === "failed"
+            ? refreshWarningToast(result.message, { key })
+            : successToast(result.message, { key })
+        );
     } catch (requestError) {
       setMutationError(requestError.message);
-    }
-  }
-
-  async function emailAction(user) {
-    const key = `${user.id}:reset`;
-    if (busyEmailActions.has(key)) return;
-    setBusyEmailActions((current) => new Set(current).add(key));
-    setMutationError("");
-    setRefreshError("");
-    setStatus("");
-    try {
-      const result = await usersApi.sendResetEmail(user.id);
-      setStatus(result.message);
-      pendingFocusKey.current = key;
-      await load();
-    } catch (requestError) {
-      setMutationError(requestError.message);
-      pendingFocusKey.current = key;
+      showToast(
+        mutationErrorToast(label, requestError, { key, announce: false })
+      );
     } finally {
-      setBusyEmailActions((current) => {
-        const next = new Set(current);
-        next.delete(key);
-        return next;
-      });
-      setFocusRevision((revision) => revision + 1);
+      if (userId) returnFocusToMenuTrigger(userId);
     }
   }
 
-  function setEmailActionRef(key, element) {
-    if (element) emailActionRefs.current.set(key, element);
-    else emailActionRefs.current.delete(key);
+  async function sendResetEmail(userId) {
+    /* The popover is transient, but the request is not. Keep the guard in a
+       ref keyed by user so reopening the menu cannot enqueue the same action
+       again before React has rendered its disabled state. */
+    if (resetEmailBusyUserIdsRef.current.has(userId)) return;
+    resetEmailBusyUserIdsRef.current.add(userId);
+    setResetEmailBusyUserIds(new Set(resetEmailBusyUserIdsRef.current));
+    try {
+      await action(
+        () => usersApi.sendResetEmail(userId),
+        userId,
+        "send the reset email"
+      );
+    } finally {
+      resetEmailBusyUserIdsRef.current.delete(userId);
+      setResetEmailBusyUserIds(new Set(resetEmailBusyUserIdsRef.current));
+    }
   }
 
   const errors = [loadError, refreshError, mutationError].filter(Boolean);
+  const passwordUser = passwordEditor
+    ? (users.find((user) => user.id === passwordEditor.userId) ?? {
+        id: passwordEditor.userId,
+        name: "this user",
+      })
+    : null;
 
   return (
-    <div className="content-grid admin-users-page">
-      <section className="panel" aria-busy={creating}>
-        <h2>Create Staff</h2>
-        <form onSubmit={create} className="stack-form" noValidate>
-          <FormField label="Name">
-            <input
-              required
-              disabled={creating}
-              value={form.name}
-              onChange={(event) =>
-                setForm({ ...form, name: event.target.value })
-              }
-            />
-          </FormField>
-          <FormField label="Email">
-            <input
-              type="email"
-              required
-              disabled={creating}
-              value={form.email}
-              onChange={(event) =>
-                setForm({ ...form, email: event.target.value })
-              }
-            />
-          </FormField>
-          <FormField
-            label="Username"
-            error={createUsernameError}
-            errorId="create-username-error"
-          >
-            <input
-              ref={createUsernameRef}
-              required
-              autoComplete="off"
-              minLength={3}
-              maxLength={32}
-              aria-label="Username"
-              aria-invalid={createUsernameError ? "true" : undefined}
-              aria-describedby={
-                createUsernameError ? "create-username-error" : undefined
-              }
-              disabled={creating}
-              value={form.username}
-              onChange={(event) => {
-                setCreateUsernameError("");
-                setForm({ ...form, username: event.target.value });
-              }}
-            />
-          </FormField>
-          <FormField
-            label="Password"
-            error={createPasswordError}
-            errorId="create-password-error"
-          >
-            <input
-              type="password"
-              required
-              minLength={12}
-              autoComplete="new-password"
-              disabled={creating}
-              aria-invalid={createPasswordError ? "true" : undefined}
-              aria-describedby={
-                createPasswordError ? "create-password-error" : undefined
-              }
-              value={form.password}
-              onChange={(event) => {
-                setCreatePasswordError("");
-                setForm({ ...form, password: event.target.value });
-              }}
-            />
-          </FormField>
-          <FormField label="Confirm Password">
-            <input
-              type="password"
-              required
-              minLength={12}
-              autoComplete="new-password"
-              disabled={creating}
-              value={form.confirmPassword}
-              onChange={(event) => {
-                setCreatePasswordError("");
-                setForm({ ...form, confirmPassword: event.target.value });
-              }}
-            />
-          </FormField>
-          <button ref={createButtonRef} type="submit" disabled={creating}>
-            {creating ? "Creating Staff…" : "Create Staff"}
-          </button>
-        </form>
-      </section>
-      <section className="panel wide-panel" aria-busy={loading || refreshing}>
-        <div className="users-heading-row">
+    /* Users first, Create Staff behind a button and a centred modal --
+       there is no longer a permanently-open form above the list a merchant
+       has to scroll past just to find the people already on the account. */
+    <div className="admin-users-page">
+      <section className="panel" aria-busy={loading || refreshing}>
+        <div className="section-heading users-heading-row">
           <h2>Users</h2>
-          <button
-            type="button"
-            className="secondary"
-            disabled={loading || refreshing}
-            onClick={() => void load({ announce: true })}
-          >
-            {refreshing ? "Refreshing…" : "Refresh reset email status"}
-          </button>
+          <div className="action-list">
+            <button
+              type="button"
+              className="secondary"
+              disabled={loading || refreshing}
+              onClick={() => void load({ announce: true })}
+            >
+              {refreshing ? "Refreshing…" : "Refresh reset email status"}
+            </button>
+            <button
+              ref={createStaffTriggerRef}
+              type="button"
+              onClick={openCreateStaff}
+            >
+              Create Staff
+            </button>
+          </div>
         </div>
-        <p
-          className="status-region"
-          role="status"
-          aria-live="polite"
-          aria-atomic="true"
-        >
-          {status}
-        </p>
         {errors.length ? (
           <div className="form-error" role="alert">
             {errors.map((message) => (
@@ -507,12 +990,12 @@ export default function AdminUsersPage() {
         ) : null}
         {!loading && users.length > 0 ? (
           <div
-            className="table-wrap admin-users-table-wrap"
+            className="table-wrap admin-users-table-wrap admin-mobile-record-wrap"
             role="region"
             aria-label="Admin and Staff users"
             tabIndex="0"
           >
-            <table>
+            <table className="admin-users-table admin-mobile-record-table">
               <caption className="visually-hidden">
                 Admin and Staff accounts with latest reset-email delivery status
               </caption>
@@ -527,249 +1010,191 @@ export default function AdminUsersPage() {
                 </tr>
               </thead>
               <tbody>
-                {users.map((user) => {
-                  const emailKey = `${user.id}:reset`;
-                  const emailBusy = busyEmailActions.has(emailKey);
-                  const usernameBusy = renamingUserId === user.id;
-                  return (
-                    <tr key={user.id} aria-busy={usernameBusy || undefined}>
-                      <td className="admin-user-identity">
-                        <strong>{user.name}</strong>
-                        {usernameEditor?.userId === user.id ? (
-                          <form
-                            className="username-editor"
-                            aria-label={`Edit username for ${user.name}`}
-                            aria-busy={usernameBusy}
-                            noValidate
-                            onSubmit={(event) => void saveUsername(event, user)}
-                          >
-                            <label>
-                              <span className="username-editor-label">
-                                Username
-                              </span>
-                              <input
-                                ref={usernameInputRef}
-                                required
-                                minLength={3}
-                                maxLength={32}
-                                autoComplete="off"
-                                aria-invalid={
-                                  usernameEditor.error ? "true" : undefined
-                                }
-                                aria-describedby={
-                                  usernameEditor.error
-                                    ? `username-help-${user.id} username-error-${user.id}`
-                                    : `username-help-${user.id}`
-                                }
-                                aria-label={`Username for ${user.name}`}
-                                value={usernameEditor.value}
-                                disabled={usernameBusy}
-                                onChange={(event) =>
-                                  setUsernameEditor((editor) => ({
-                                    ...editor,
-                                    value: event.target.value,
-                                    error: "",
-                                  }))
-                                }
-                              />
-                            </label>
-                            <small
-                              id={`username-help-${user.id}`}
-                              className="username-policy-help"
-                            >
-                              {USERNAME_POLICY_HELP}
-                            </small>
-                            {usernameEditor.error ? (
-                              <small
-                                id={`username-error-${user.id}`}
-                                className="field-error"
-                                role="alert"
-                              >
-                                {usernameEditor.error}
-                              </small>
-                            ) : null}
-                            <span className="username-editor-actions">
-                              <button type="submit" disabled={usernameBusy}>
-                                {usernameBusy ? "Saving…" : "Save username"}
-                              </button>
-                              <button
-                                type="button"
-                                className="secondary"
-                                disabled={usernameBusy}
-                                onClick={() => cancelUsernameEdit(user.id)}
-                              >
-                                Cancel
-                              </button>
-                            </span>
-                          </form>
-                        ) : (
-                          <span className="username-display">
-                            <small>@{user.username}</small>
-                            <button
-                              ref={(element) =>
-                                setUsernameEditRef(user.id, element)
-                              }
-                              type="button"
-                              className="secondary"
-                              disabled={Boolean(usernameEditor)}
-                              aria-label={`Edit username for ${user.name}`}
-                              onClick={() => beginUsernameEdit(user)}
-                            >
-                              Edit username
-                            </button>
-                          </span>
-                        )}
-                        <small>{user.email}</small>
-                      </td>
-                      <td>
-                        <span className="role-badge">
-                          {user.role === "admin" ? "Admin" : "Staff"}
-                        </span>
-                      </td>
-                      <td>
+                {users.map((user) => (
+                  <tr key={user.id}>
+                    <td
+                      className="admin-user-identity admin-mobile-record-primary"
+                      data-label="User"
+                    >
+                      <strong>{user.name}</strong>
+                      <small>@{user.username}</small>
+                      <small>{user.email}</small>
+                    </td>
+                    <td className="admin-user-role-cell" data-label="Role">
+                      <span className="role-badge">
+                        {user.role === "admin" ? "Admin" : "Staff"}
+                      </span>
+                    </td>
+                    <td className="admin-user-status-cell" data-label="Status">
+                      {/* A badge, not bare text: account state is the
+                          column people scan this table for. */}
+                      <span
+                        className={`status-badge ${
+                          !user.passwordSetAt
+                            ? "badge-warning"
+                            : user.isActive
+                              ? "badge-success"
+                              : "badge-neutral"
+                        }`}
+                      >
                         {!user.passwordSetAt
                           ? "Password required"
                           : user.isActive
                             ? "Active"
                             : "Deactivated"}
-                      </td>
-                      <td>
-                        <EmailDeliveryStatus
-                          delivery={user.latestPasswordEmail}
-                        />
-                      </td>
-                      <td>{formatLebanonDate(user.createdAt)}</td>
-                      <td>
-                        <div className="action-list">
-                          {user.role === "staff" && !user.passwordSetAt ? (
-                            passwordEditor?.userId === user.id ? (
-                              <form
-                                className="username-editor"
-                                aria-label={`Set password for ${user.name}`}
-                                onSubmit={(event) =>
-                                  void savePendingPassword(event, user)
-                                }
-                              >
-                                <input
-                                  type="password"
-                                  required
-                                  minLength={12}
-                                  autoComplete="new-password"
-                                  aria-label={`Password for ${user.name}`}
-                                  value={passwordEditor.password}
-                                  disabled={settingPasswordUserId === user.id}
-                                  onChange={(event) =>
-                                    setPasswordEditor((editor) => ({
-                                      ...editor,
-                                      password: event.target.value,
-                                      error: "",
-                                    }))
-                                  }
-                                />
-                                <input
-                                  type="password"
-                                  required
-                                  minLength={12}
-                                  autoComplete="new-password"
-                                  aria-label={`Confirm password for ${user.name}`}
-                                  value={passwordEditor.confirmPassword}
-                                  disabled={settingPasswordUserId === user.id}
-                                  onChange={(event) =>
-                                    setPasswordEditor((editor) => ({
-                                      ...editor,
-                                      confirmPassword: event.target.value,
-                                      error: "",
-                                    }))
-                                  }
-                                />
-                                {passwordEditor.error ? (
-                                  <small className="field-error" role="alert">
-                                    {passwordEditor.error}
-                                  </small>
-                                ) : null}
-                                <button
-                                  type="submit"
-                                  disabled={settingPasswordUserId === user.id}
-                                >
-                                  {settingPasswordUserId === user.id
-                                    ? "Setting password…"
-                                    : "Save password"}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="secondary"
-                                  disabled={settingPasswordUserId === user.id}
-                                  onClick={() => setPasswordEditor(null)}
-                                >
-                                  Cancel
-                                </button>
-                              </form>
-                            ) : (
-                              <button
-                                type="button"
-                                disabled={usernameBusy}
-                                onClick={() =>
-                                  setPasswordEditor({
-                                    userId: user.id,
-                                    password: "",
-                                    confirmPassword: "",
-                                    error: "",
-                                  })
-                                }
-                              >
-                                Set password
-                              </button>
-                            )
-                          ) : null}
-                          {user.passwordSetAt && user.isActive ? (
-                            <button
-                              ref={(element) =>
-                                setEmailActionRef(emailKey, element)
-                              }
-                              type="button"
-                              disabled={emailBusy || usernameBusy}
-                              aria-label={`Send reset email to ${user.name}`}
-                              onClick={() => void emailAction(user)}
-                            >
-                              {emailBusy
-                                ? "Queueing reset…"
-                                : "Send reset email"}
-                            </button>
-                          ) : null}
-                          {user.role === "staff" &&
-                          user.passwordSetAt &&
-                          user.isActive ? (
-                            <button
-                              type="button"
-                              className="danger"
-                              disabled={usernameBusy}
-                              onClick={() =>
-                                action(() => usersApi.deactivateUser(user.id))
-                              }
-                            >
-                              Deactivate
-                            </button>
-                          ) : user.role === "staff" && user.passwordSetAt ? (
-                            <button
-                              type="button"
-                              disabled={usernameBusy}
-                              onClick={() =>
-                                action(() => usersApi.reactivateUser(user.id))
-                              }
-                            >
-                              Reactivate
-                            </button>
-                          ) : null}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
+                      </span>
+                    </td>
+                    <td
+                      className="admin-user-reset-cell admin-mobile-record-primary"
+                      data-label="Reset email"
+                    >
+                      <EmailDeliveryStatus
+                        delivery={user.latestPasswordEmail}
+                      />
+                    </td>
+                    <td
+                      className="admin-user-created-cell admin-mobile-record-primary"
+                      data-label="Created"
+                    >
+                      {formatLebanonDate(user.createdAt)}
+                    </td>
+                    <td
+                      className="admin-user-actions-cell"
+                      data-label="Actions"
+                    >
+                      <button
+                        ref={(element) => setActionMenuRef(user.id, element)}
+                        type="button"
+                        className="admin-menu-trigger"
+                        aria-label={`Actions for ${user.name}`}
+                        aria-haspopup="menu"
+                        aria-expanded={actionMenu?.userId === user.id}
+                        onClick={(event) => toggleActionMenu(event, user)}
+                      >
+                        <AdminIcon name="more" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
         ) : null}
       </section>
+      {actionMenu ? (
+        <div
+          ref={actionMenuRef}
+          className="user-actions-menu admin-menu"
+          role="menu"
+          aria-label={`Actions for ${actionMenu.user.name}`}
+          style={{ left: actionMenu.left, top: actionMenu.top }}
+        >
+          <button
+            role="menuitem"
+            onClick={() => chooseAction(() => beginEditUser(actionMenu.user))}
+          >
+            Edit
+          </button>
+          {actionMenu.user.role === "staff" &&
+          !actionMenu.user.passwordSetAt ? (
+            <button
+              role="menuitem"
+              onClick={() =>
+                chooseAction(() => beginSetPassword(actionMenu.user))
+              }
+            >
+              Set password
+            </button>
+          ) : null}
+          {actionMenu.user.passwordSetAt && actionMenu.user.isActive ? (
+            <button
+              role="menuitem"
+              disabled={resetEmailBusyUserIds.has(actionMenu.user.id)}
+              aria-busy={resetEmailBusyUserIds.has(actionMenu.user.id)}
+              onClick={() => {
+                const userId = actionMenu.user.id;
+                chooseAction(() => void sendResetEmail(userId));
+              }}
+            >
+              Send reset email
+            </button>
+          ) : null}
+          {actionMenu.user.role === "staff" &&
+          actionMenu.user.passwordSetAt &&
+          actionMenu.user.isActive ? (
+            <button
+              role="menuitem"
+              className="admin-menu-danger"
+              onClick={() => {
+                const userId = actionMenu.user.id;
+                chooseAction(() =>
+                  action(
+                    () => usersApi.deactivateUser(userId),
+                    userId,
+                    "deactivate the account"
+                  )
+                );
+              }}
+            >
+              Deactivate
+            </button>
+          ) : actionMenu.user.role === "staff" &&
+            actionMenu.user.passwordSetAt &&
+            !actionMenu.user.isActive ? (
+            <button
+              role="menuitem"
+              onClick={() => {
+                const userId = actionMenu.user.id;
+                chooseAction(() =>
+                  action(
+                    () => usersApi.reactivateUser(userId),
+                    userId,
+                    "reactivate the account"
+                  )
+                );
+              }}
+            >
+              Reactivate
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {editingUser ? (
+        <EditUserDialog
+          user={editingUser}
+          form={editForm}
+          errors={editErrors}
+          busy={savingEdit}
+          isSelf={authUser.id === editingUser.id}
+          onChange={updateEditForm}
+          onSubmit={saveEditedUser}
+          onClose={closeEditUser}
+        />
+      ) : null}
+      {passwordEditor ? (
+        <SetPasswordDialog
+          user={passwordUser}
+          form={passwordEditor}
+          busy={settingPasswordUserId === passwordEditor.userId}
+          onChange={(patch) =>
+            setPasswordEditor((editor) => ({ ...editor, ...patch, error: "" }))
+          }
+          onSubmit={(event) => void savePendingPassword(event, passwordUser)}
+          onClose={closeSetPassword}
+        />
+      ) : null}
+      {creatingStaffOpen ? (
+        <CreateStaffDialog
+          form={form}
+          creating={creating}
+          usernameError={createUsernameError}
+          passwordError={createPasswordError}
+          usernameInputRef={createUsernameRef}
+          onChange={updateCreateForm}
+          onSubmit={create}
+          onClose={closeCreateStaff}
+        />
+      ) : null}
     </div>
   );
 }

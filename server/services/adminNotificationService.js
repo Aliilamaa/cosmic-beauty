@@ -50,7 +50,10 @@ export function createAdminNotificationService({ pool }) {
    * transaction, so a rolled-back placement leaves no notifications. The
    * unique constraint makes a replayed or concurrent placement a no-op.
    */
-  async function notifyNewOrder(queryable, { orderId, trackingId }) {
+  async function notifyNewOrder(queryable, { orderId, trackingId, totalCents }) {
+    const body = `Order #${trackingId} placed for USD ${(
+      Number(totalCents) / 100
+    ).toFixed(2)}`;
     await queryable.query(
       `INSERT INTO admin_notifications
          (id, recipient_user_id, type, title, body,
@@ -60,7 +63,7 @@ export function createAdminNotificationService({ pool }) {
          FROM admin_users users
         WHERE users.is_active
        ON CONFLICT (recipient_user_id, type, source_reference_id) DO NOTHING`,
-      [NOTIFICATION_TYPES.NEW_ORDER, trackingId, orderId]
+      [NOTIFICATION_TYPES.NEW_ORDER, body, orderId]
     );
   }
 
@@ -88,13 +91,15 @@ export function createAdminNotificationService({ pool }) {
         `SELECT id, type, title, body, source_reference_id, created_at, read_at
            FROM admin_notifications
           WHERE recipient_user_id = $1 AND type = ANY($3)
+            AND dismissed_at IS NULL
           ORDER BY created_at DESC, id DESC
           LIMIT $2`,
         [recipientUserId, limit, ACTIVE_TYPES]
       ),
       pool.query(
         `SELECT count(*)::integer count FROM admin_notifications
-          WHERE recipient_user_id = $1 AND read_at IS NULL AND type = ANY($2)`,
+          WHERE recipient_user_id = $1 AND read_at IS NULL AND type = ANY($2)
+            AND dismissed_at IS NULL`,
         [recipientUserId, ACTIVE_TYPES]
       ),
     ]);
@@ -129,10 +134,45 @@ export function createAdminNotificationService({ pool }) {
     return { updated: result.rowCount };
   }
 
+  // The read/unread toggle's other direction. Unlike markRead (which is
+  // idempotent via COALESCE, matching "opening it marks it read" firing more
+  // than once), this always sets read_at -- an explicit "Mark as unread"
+  // click means exactly that, every time.
+  async function markUnread(recipientUserId, notificationId) {
+    if (!UUID_PATTERN.test(String(notificationId ?? ""))) throw notFound();
+    const result = await pool.query(
+      `UPDATE admin_notifications
+          SET read_at = NULL
+        WHERE id = $1 AND recipient_user_id = $2 AND type = ANY($3)
+        RETURNING id, type, title, body, source_reference_id, created_at, read_at`,
+      [notificationId, recipientUserId, ACTIVE_TYPES]
+    );
+    if (!result.rowCount) throw notFound();
+    return { notification: notificationView(result.rows[0]) };
+  }
+
+  // Dismissed notifications are disposable UI state, not deleted rows:
+  // simplest to reason about, and it costs nothing since nothing else reads
+  // this table's history.
+  async function dismiss(recipientUserId, notificationId) {
+    if (!UUID_PATTERN.test(String(notificationId ?? ""))) throw notFound();
+    const result = await pool.query(
+      `UPDATE admin_notifications
+          SET dismissed_at = COALESCE(dismissed_at, now())
+        WHERE id = $1 AND recipient_user_id = $2 AND type = ANY($3)
+        RETURNING id`,
+      [notificationId, recipientUserId, ACTIVE_TYPES]
+    );
+    if (!result.rowCount) throw notFound();
+    return { dismissed: true };
+  }
+
   return {
     notifyNewOrder,
     listNotifications,
     markRead,
     markAllRead,
+    markUnread,
+    dismiss,
   };
 }

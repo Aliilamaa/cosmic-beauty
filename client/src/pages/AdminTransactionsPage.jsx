@@ -221,14 +221,14 @@ export default function AdminTransactionsPage() {
         </div>
       ) : null}
       <div
-        className="table-wrap admin-transactions-table-wrap"
+        className="table-wrap admin-transactions-table-wrap admin-mobile-record-wrap"
         role="region"
-        aria-label="Transactions table, scroll horizontally for more columns"
+        aria-label="Transactions table"
         tabIndex={0}
         aria-busy={loading && !invalidDateRange}
       >
         {transactions.length ? (
-          <table className="admin-transactions-table">
+          <table className="admin-transactions-table admin-mobile-record-table">
             <caption className="sr-only">
               Immutable Transactions, newest first.
             </caption>
@@ -244,33 +244,78 @@ export default function AdminTransactionsPage() {
               </tr>
             </thead>
             <tbody>
-              {transactions.map((transaction) => (
-                <tr key={transaction.id}>
-                  <td>
-                    <time dateTime={transaction.occurredAt}>
-                      {new Date(transaction.occurredAt).toLocaleString()}
-                    </time>
-                  </td>
-                  <td>
-                    <Link to={`/admin/transactions/${transaction.id}`}>
-                      {transaction.trackingId}
-                    </Link>
-                  </td>
-                  <td>{typeLabel(transaction.type)}</td>
-                  <td>{paymentMethodLabel(transaction.paymentMethod)}</td>
-                  <td className="admin-transaction-money">
-                    {money(transaction.subtotalCents, transaction.currency)}
-                  </td>
-                  <td className="admin-transaction-money">
-                    {money(transaction.deliveryFeeCents, transaction.currency)}
-                  </td>
-                  <td className="admin-transaction-money admin-transaction-amount">
-                    <strong>
-                      {money(transaction.amountCents, transaction.currency)}
-                    </strong>
-                  </td>
-                </tr>
-              ))}
+              {transactions.map((transaction) => {
+                const isRefund = transaction.type === "refund";
+                return (
+                  <tr
+                    key={transaction.id}
+                    className={isRefund ? "is-refund" : undefined}
+                  >
+                    <td
+                      className="admin-mobile-record-primary"
+                      data-label="Timestamp"
+                    >
+                      <time dateTime={transaction.occurredAt}>
+                        {new Date(transaction.occurredAt).toLocaleString()}
+                      </time>
+                    </td>
+                    <td
+                      className="admin-mobile-record-primary"
+                      data-label="Order"
+                    >
+                      <Link
+                        className="admin-id-chip"
+                        to={`/admin/transactions/${transaction.id}`}
+                      >
+                        {transaction.trackingId}
+                      </Link>
+                    </td>
+                    <td data-label="Type">
+                      <span
+                        className={`admin-data-chip ${
+                          isRefund ? "is-danger" : "is-neutral"
+                        }`}
+                      >
+                        {typeLabel(transaction.type)}
+                      </span>
+                    </td>
+                    <td data-label="Payment method">
+                      {paymentMethodLabel(transaction.paymentMethod)}
+                    </td>
+                    <td
+                      className="admin-transaction-money"
+                      data-label="Subtotal"
+                    >
+                      <span className="admin-data-chip is-plum">
+                        {money(transaction.subtotalCents, transaction.currency)}
+                      </span>
+                    </td>
+                    <td
+                      className="admin-transaction-money"
+                      data-label="Delivery"
+                    >
+                      <span className="admin-data-chip is-warning">
+                        {money(
+                          transaction.deliveryFeeCents,
+                          transaction.currency
+                        )}
+                      </span>
+                    </td>
+                    <td
+                      className="admin-transaction-money admin-transaction-amount admin-mobile-record-primary"
+                      data-label="Amount received"
+                    >
+                      <strong
+                        className={`admin-data-chip ${
+                          isRefund ? "is-danger" : "is-success"
+                        }`}
+                      >
+                        {money(transaction.amountCents, transaction.currency)}
+                      </strong>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         ) : !loading && !error && !invalidDateRange ? (

@@ -7,6 +7,10 @@ import {
   publicStoreDetails,
 } from "../utils/storefrontProjections.js";
 import {
+  BRAND_LOGO_COLUMNS,
+  BRAND_LOGO_JOIN,
+} from "./catalogBrandProjection.js";
+import {
   PUBLIC_MAXIMUM_PRICE_SQL,
   PUBLIC_MINIMUM_PRICE_SQL,
   PUBLIC_PRICING_JOIN_SQL,
@@ -263,7 +267,11 @@ export function createStorefrontService({ pool, random = Math.random }) {
                    category.normalized_name
         `),
         pool.query(
-          "SELECT id,name FROM catalog_brands WHERE is_active ORDER BY normalized_name"
+          `SELECT brand.id,brand.name,${BRAND_LOGO_COLUMNS}
+           FROM catalog_brands brand
+           ${BRAND_LOGO_JOIN}
+           WHERE brand.is_active
+           ORDER BY brand.normalized_name`
         ),
         pool.query(
           "SELECT support_email,business_phone,instagram_url FROM store_details WHERE id=1"
@@ -330,9 +338,15 @@ export function createStorefrontService({ pool, random = Math.random }) {
 
     return {
       categories,
+      /* Logo-only tile data. `logo` follows the same three-field shape the
+         admin Brand response already uses (id + altText, never a storage
+         key), so the two surfaces stay recognisably the same feature. */
       brands: representedBrands.map((brand) => ({
         name: brand.name,
         slug: resolvedBrandSlugs.get(brand.id),
+        logo: brand.logo_id
+          ? { id: brand.logo_id, altText: brand.logo_alt_text }
+          : null,
       })),
       featuredProducts: cleanFeatured,
       discoveryProducts: cleanDiscovery,
@@ -401,10 +415,12 @@ export function createStorefrontService({ pool, random = Math.random }) {
         values.push(value);
         return `$${values.length}`;
       };
-      const conditions = [
-        "product.status='active'",
-        `(${PUBLIC_AVAILABLE_QUANTITY_SQL}) > 0`,
-      ];
+      /* Shop is the one listing that shows sold-out products -- Landing,
+         related products and recommendations all keep filtering to
+         available>0 in their own queries, unchanged. The `available` flag
+         still travels on every product (see productView) so the client can
+         mark these, disable purchase, and keep them searchable/browsable. */
+      const conditions = ["product.status='active'"];
       if (filters.q) {
         const search = parameter(filters.q);
         conditions.push(`(
@@ -579,10 +595,23 @@ export function createStorefrontService({ pool, random = Math.random }) {
            FROM catalog_products product
            LEFT JOIN catalog_brands brand ON brand.id=product.brand_id
            ${PUBLIC_PRICING_JOIN_SQL}
-          WHERE product.slug=$1 AND product.status='active'
-            AND (${PUBLIC_AVAILABLE_QUANTITY_SQL}) > 0`,
+          WHERE product.slug=$1 AND product.status='active'`,
         [slug.trim()]
       );
+      /* Public state is the only thing that decides whether this page
+         exists: product.status='active'. Stock decides what the page SAYS,
+         not whether it is found.
+
+         This query used to carry `AND (PUBLIC_AVAILABLE_QUANTITY_SQL) > 0`
+         as well, which collapsed "sold out" into "no such product": the row
+         came back empty, publicNotFound() raised a 404, and the storefront
+         rendered "Product unavailable" for a live, listed product a customer
+         had just clicked in Shop or Search. available_quantity is still
+         SELECTed above and still crosses the boundary as the boolean
+         `available`, so the page renders normally and shows SOLD OUT.
+
+         The `> 0` filters on the landing, related and recommendation queries
+         are deliberately left in place: those surfaces stay in-stock only. */
       if (!productResult.rowCount) publicNotFound();
       const row = productResult.rows[0];
       const [

@@ -331,6 +331,78 @@ export function createAdminUserService({
     });
   }
 
+  async function changeName({ userId, name, actorUserId }) {
+    const nextName = validateName(name);
+    return withTransaction(async (client) => {
+      const result = await client.query(
+        `UPDATE admin_users SET name = $1, updated_at = now()
+         WHERE id = $2
+         RETURNING id, name, username, email, role, is_active, password_set_at`,
+        [nextName, userId]
+      );
+      if (result.rowCount !== 1) {
+        throw new AppError(404, "User not found", "USER_NOT_FOUND");
+      }
+      await recordAudit(client, {
+        actorUserId,
+        action: "admin_user.name_changed",
+        targetType: "admin_user",
+        targetId: userId,
+        metadata: { name: nextName },
+      });
+      return result.rows[0];
+    });
+  }
+
+  // Display Name is a separate column from Username (and from the login
+  // credential), so changing one never touches the other -- the same
+  // separation changeUsername already relies on.
+  async function changeEmail({ userId, email, currentPassword, actorUserId }) {
+    const nextEmail = validateEmail(email);
+    const isSelf = actorUserId === userId;
+    return withTransaction(async (client) => {
+      if (isSelf) {
+        // Reuses authService.changePassword's own verification: an
+        // authenticated session already implies a working password_hash,
+        // so this only ever rejects a wrong current password.
+        const authResult = await client.query(
+          "SELECT password_hash FROM admin_users WHERE id = $1 AND is_active",
+          [userId]
+        );
+        if (
+          authResult.rowCount !== 1 ||
+          !(await bcrypt.compare(
+            currentPassword || "",
+            authResult.rows[0].password_hash
+          ))
+        ) {
+          throw new AppError(
+            401,
+            "Current password is incorrect",
+            "INVALID_CURRENT_PASSWORD"
+          );
+        }
+      }
+      const result = await client.query(
+        `UPDATE admin_users SET email = $1, updated_at = now()
+         WHERE id = $2
+         RETURNING id, name, username, email, role, is_active, password_set_at`,
+        [nextEmail, userId]
+      );
+      if (result.rowCount !== 1) {
+        throw new AppError(404, "User not found", "USER_NOT_FOUND");
+      }
+      await recordAudit(client, {
+        actorUserId,
+        action: "admin_user.email_changed",
+        targetType: "admin_user",
+        targetId: userId,
+        metadata: { email: nextEmail },
+      });
+      return result.rows[0];
+    });
+  }
+
   async function changeRole({ role }) {
     validateRole(role);
     throw new AppError(
@@ -611,6 +683,8 @@ export function createAdminUserService({
   }
 
   return {
+    changeEmail,
+    changeName,
     changeRole,
     changeUsername,
     createBootstrapUser,

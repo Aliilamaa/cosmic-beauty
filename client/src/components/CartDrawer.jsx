@@ -8,6 +8,7 @@ import {
 } from "react";
 import { Link } from "react-router-dom";
 import { useCart } from "../context/CartContext.jsx";
+import { useScrollLock } from "../hooks/useScrollLock.js";
 import * as storefrontApi from "../services/storefrontApi.js";
 import { centsToDollars } from "../utils/money.js";
 import {
@@ -62,11 +63,16 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
       });
   }, [onClose]);
 
+  /* The page scroll lock is held through the shared counter rather than by
+     saving and restoring document.body.style.overflow here: this drawer can
+     be open at the same time as the menu drawer or the Shop filter sheet,
+     and two components each restoring "whatever was there when I opened"
+     is how the page ended up permanently locked. */
+  useScrollLock(open);
+
   useLayoutEffect(() => {
     if (!open) return undefined;
-    const previousOverflow = document.body.style.overflow;
     const trigger = triggerRef.current;
-    document.body.style.overflow = "hidden";
     const focusFrame = window.requestAnimationFrame(() =>
       drawerRef.current?.querySelector("button")?.focus()
     );
@@ -79,7 +85,6 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
     };
     document.addEventListener("keydown", keydown);
     return () => {
-      document.body.style.overflow = previousOverflow;
       window.cancelAnimationFrame(focusFrame);
       document.removeEventListener("keydown", keydown);
       trigger?.focus();

@@ -1,5 +1,6 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import InventoryAdjustmentDialog from "../components/InventoryAdjustmentDialog.jsx";
 import AdminInventoryPage from "../pages/AdminInventoryPage.jsx";
@@ -59,9 +60,17 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
+function renderInventory() {
+  return render(
+    <MemoryRouter>
+      <AdminInventoryPage />
+    </MemoryRouter>
+  );
+}
+
 async function renderLoadedInventory(inventory = [item()]) {
   listInventory.mockResolvedValueOnce(pageResponse(inventory));
-  render(<AdminInventoryPage />);
+  renderInventory();
   if (inventory.length) {
     await screen.findByText(`SKU: ${inventory[0].sku}`);
   } else {
@@ -102,7 +111,7 @@ describe("Inventory list", () => {
   it("shows initial loading without an empty-state flash, then the unfiltered empty state", async () => {
     const request = deferred();
     listInventory.mockReset().mockReturnValueOnce(request.promise);
-    render(<AdminInventoryPage />);
+    renderInventory();
 
     expect(screen.getByText("Loading inventory…")).toBeInTheDocument();
     expect(
@@ -136,7 +145,7 @@ describe("Inventory list", () => {
       .mockReset()
       .mockRejectedValueOnce(new Error("Inventory unavailable"))
       .mockResolvedValueOnce(pageResponse([item()]));
-    render(<AdminInventoryPage />);
+    renderInventory();
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Inventory unavailable"
@@ -153,7 +162,7 @@ describe("Inventory list", () => {
       .mockReset()
       .mockReturnValueOnce(first.promise)
       .mockReturnValueOnce(second.promise);
-    render(<AdminInventoryPage />);
+    renderInventory();
     await waitFor(() => expect(listInventory).toHaveBeenCalledTimes(1));
     await user.type(screen.getByLabelText("Search"), "new");
     await waitFor(() => expect(listInventory).toHaveBeenCalledTimes(2));
@@ -175,7 +184,7 @@ describe("Inventory list", () => {
       .mockReset()
       .mockResolvedValueOnce(pageResponse([item()]))
       .mockRejectedValueOnce(new Error("Refresh unavailable"));
-    render(<AdminInventoryPage />);
+    renderInventory();
     expect(await screen.findByText("Synthetic Serum")).toBeInTheDocument();
     await user.selectOptions(screen.getByLabelText("Stock"), "low_stock");
 
@@ -196,7 +205,7 @@ describe("Inventory list", () => {
           totalPages: 2,
         })
       );
-    render(<AdminInventoryPage />);
+    renderInventory();
     expect(await screen.findByText("Page 1 of 2")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Previous" })).toBeDisabled();
     await user.click(screen.getByRole("button", { name: "Next" }));
@@ -224,7 +233,7 @@ describe("Inventory list", () => {
 });
 
 describe("Low-stock threshold editing", () => {
-  it("keeps stored null Default (5) distinct from stored Custom (5)", async () => {
+  it("keeps a stored null threshold distinct from a stored numeric threshold", async () => {
     await renderLoadedInventory([
       item(),
       item({
@@ -233,9 +242,8 @@ describe("Low-stock threshold editing", () => {
         lowStockThreshold: 5,
       }),
     ]);
-    expect(screen.getByText("Default (5)")).toBeInTheDocument();
-    expect(screen.getByText("Custom (5)")).toBeInTheDocument();
-    expect(screen.getAllByText("Effective: 5")).toHaveLength(2);
+    expect(screen.getByText("Not set")).toBeInTheDocument();
+    expect(screen.getByText("5")).toBeInTheDocument();
   });
 
   it("submits variant and product versions and reconciles the threshold locally", async () => {
@@ -275,7 +283,7 @@ describe("Low-stock threshold editing", () => {
       version: 11,
       productVersion: 13,
     });
-    expect(await screen.findByText("Custom (5)")).toBeInTheDocument();
+    expect(await screen.findByText("5")).toBeInTheDocument();
     expect(
       screen.getByText("Low-stock threshold for SYN-SERUM-01 was updated.")
     ).toBeInTheDocument();
@@ -623,13 +631,13 @@ describe("Inventory history", () => {
     await waitFor(() => expect(historyRetry).toHaveFocus());
     await user.click(historyRetry);
     expect(await screen.findByText("Synthetic receipt")).toBeInTheDocument();
+    const historyDialog = screen.getByRole("dialog", {
+      name: `Inventory history: ${syntheticLabel}`,
+    });
     await waitFor(() =>
-      expect(
-        screen.getByRole("heading", {
-          name: `Inventory history: ${syntheticLabel}`,
-        })
-      ).toHaveFocus()
+      expect(historyDialog).toContainElement(document.activeElement)
     );
+    expect(document.activeElement).toHaveClass("visually-hidden");
     expect(screen.getByText("Synthetic Staff")).toBeInTheDocument();
     expect(screen.queryByText(historyRow().requestId)).not.toBeInTheDocument();
   });
@@ -670,7 +678,7 @@ describe("Inventory experience and accessibility", () => {
   it("exposes one polite page status and a scoped semantic inventory table", async () => {
     const request = deferred();
     listInventory.mockReset().mockReturnValueOnce(request.promise);
-    render(<AdminInventoryPage />);
+    renderInventory();
 
     const status = screen.getByRole("status", { name: "Inventory updates" }),
       results = screen.getByRole("region", { name: "Inventory results" });
@@ -825,13 +833,13 @@ describe("Inventory experience and accessibility", () => {
     await waitFor(() => expect(adjust).toHaveFocus());
 
     const historyAction = await chooseInventoryAction(user, "History");
-    const historyHeading = screen.getByRole("heading", {
-      name: `Inventory history: ${syntheticLabel}`,
-    });
-    await waitFor(() => expect(historyHeading).toHaveFocus());
     const historyDialog = screen.getByRole("dialog", {
       name: `Inventory history: ${syntheticLabel}`,
     });
+    await waitFor(() =>
+      expect(historyDialog).toContainElement(document.activeElement)
+    );
+    expect(document.activeElement).toHaveClass("visually-hidden");
     expect(historyDialog).toHaveAttribute("aria-modal", "true");
     expect(historyDialog).toHaveAccessibleDescription(/Lebanon time/);
     await user.click(screen.getByRole("button", { name: "Close" }));

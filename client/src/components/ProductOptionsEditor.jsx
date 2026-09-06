@@ -1,5 +1,25 @@
 import CurrencyInput from "./CurrencyInput.jsx";
-import SortableHandle from "./SortableHandle.jsx";
+
+function TrashIcon() {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      width="16"
+      height="16"
+      aria-hidden="true"
+      focusable="false"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M2.7 4.2h10.6" />
+      <path d="M6.3 4.2V2.8h3.4v1.4" />
+      <path d="M4.3 4.2l.6 8.2c0 .5.4.9.9.9h4.4c.5 0 .9-.4.9-.9l.6-8.2" />
+    </svg>
+  );
+}
 
 function createOptionType() {
   return {
@@ -19,13 +39,6 @@ function createOptionValue() {
     isActive: true,
     priceAdjustmentCents: 0,
   };
-}
-
-function moveItem(items, index, target) {
-  const next = [...items],
-    [item] = next.splice(index, 1);
-  next.splice(target, 0, item);
-  return next.map((item, displayOrder) => ({ ...item, displayOrder }));
 }
 
 export default function ProductOptionsEditor({
@@ -58,294 +71,375 @@ export default function ProductOptionsEditor({
     });
   }
 
+  function removeUnsavedType(typeIndex) {
+    setOptionTypes(optionTypes.filter((_type, index) => index !== typeIndex));
+  }
+
+  function removeUnsavedValue(typeIndex, valueIndex) {
+    updateType(typeIndex, {
+      values: optionTypes[typeIndex].values.filter(
+        (_value, index) => index !== valueIndex
+      ),
+    });
+  }
+
   return (
-    <section>
-      <div className="section-heading">
-        <h3>
-          Options <small>({activeTypeCount}/5 active)</small>
-        </h3>
-        <button
-          type="button"
-          className="secondary compact-add-button"
-          aria-label="Add option"
-          disabled={readOnly || activeTypeCount >= 5}
-          onClick={() =>
-            setOptionTypes([
-              ...optionTypes,
-              { ...createOptionType(), displayOrder: optionTypes.length },
-            ])
-          }
-        >
-          <span aria-hidden="true">+</span>
-        </button>
+    <section className="modal-editor options-modal-editor">
+      <div className="modal-section-head modal-section-toolbar">
+        <span className="modal-count-chip">{activeTypeCount}/5 active</span>
+        <div className="modal-section-head-actions">
+          <button
+            type="button"
+            className="modal-add-button"
+            aria-label="Add option"
+            disabled={readOnly || activeTypeCount >= 5}
+            onClick={() =>
+              setOptionTypes([
+                ...optionTypes,
+                { ...createOptionType(), displayOrder: optionTypes.length },
+              ])
+            }
+          >
+            <span aria-hidden="true" className="modal-add-glyph">
+              +
+            </span>
+            <span aria-hidden="true">Add option</span>
+          </button>
+        </div>
       </div>
       {activeTypeCount === 0 ? (
-        <p>No active customer-visible options.</p>
+        <div className="modal-empty-state">
+          <span className="modal-empty-icon" aria-hidden="true">
+            ⚙
+          </span>
+          <p>No active customer-visible options.</p>
+          <p className="modal-empty-hint">
+            Add an option such as Size or Shade, then give it values to build
+            variants from.
+          </p>
+        </div>
       ) : null}
-      {optionTypes.map((type, typeIndex) => {
-        const activeValueCount = type.values.filter(
-            (value) => value.isActive !== false
-          ).length,
-          typeLabel = type.name || `Option ${typeIndex + 1}`,
-          typeInputId = `option-type-${type.id}`,
-          typeHelpId = `option-type-help-${type.id}`,
-          valuesHeadingId = `option-values-heading-${type.id}`,
-          valuesHelpId = `option-values-help-${type.id}`;
-        const typeIssue = issues.find(
-          (issue) =>
-            issue.entity === "option" &&
-            issue.entityId === type.id &&
-            issue.field === "name"
-        );
-        return (
-          <fieldset
-            className={`option-card${typeIssue ? " invalid-card" : ""}`}
-            key={type.id}
-            data-sort-list="options"
-            data-sort-id={type.id}
-            data-index={typeIndex}
-          >
-            <legend>
-              {typeLabel} {type.isActive !== false ? "" : "(Archived)"}
-            </legend>
-            <div className="option-type-field">
-              <label htmlFor={typeInputId}>Option type</label>
-              <small id={typeHelpId} className="block-muted">
-                Examples: Size, Shade, Weight, Flavor.
-              </small>
-              <input
-                id={typeInputId}
-                aria-describedby={`${typeHelpId}${typeIssue ? ` option-${type.id}-error` : ""}`}
-                maxLength="160"
-                value={type.name}
-                placeholder="Weight…"
-                disabled={readOnly}
-                aria-invalid={Boolean(typeIssue)}
-                data-error-key={`option:${type.id}:name`}
-                onChange={(event) =>
-                  updateType(typeIndex, { name: event.target.value })
-                }
-              />
-              {typeIssue ? (
-                <small id={`option-${type.id}-error`} className="field-error">
-                  {typeIssue.message}
-                </small>
-              ) : null}
-            </div>
-            <div className="action-list">
-              <SortableHandle
-                itemId={type.id}
-                index={typeIndex}
-                itemCount={optionTypes.length}
-                label={typeLabel}
-                listId="options"
-                disabled={readOnly}
-                onMove={(from, to) =>
-                  setOptionTypes(moveItem(optionTypes, from, to))
-                }
-              />
-              {canDelete &&
-              ((!type.createdAt && !readOnly) || Boolean(type.archivedAt)) ? (
-                <button
-                  type="button"
-                  className="danger"
-                  onClick={() => onRequestDeleteType(type, typeIndex)}
-                >
-                  {type.createdAt ? "Delete option" : "Remove option"}
-                </button>
-              ) : null}
-              <button
-                className="secondary"
-                disabled={
-                  readOnly || (type.isActive === false && activeTypeCount >= 5)
-                }
-                onClick={() =>
-                  updateType(
-                    typeIndex,
-                    type.isActive === false
-                      ? { isActive: true }
-                      : {
-                          isActive: false,
-                          values: type.values.map((value) => ({
-                            ...value,
-                            isActive: false,
-                          })),
-                        }
-                  )
-                }
-              >
-                {type.isActive !== false
-                  ? "Archive option"
-                  : "Reactivate option"}
-              </button>
-            </div>
-            <section
-              className="option-values-group"
-              aria-labelledby={valuesHeadingId}
-              aria-describedby={valuesHelpId}
+      <div className="modal-card-list">
+        {optionTypes.map((type, typeIndex) => {
+          const activeValueCount = type.values.filter(
+              (value) => value.isActive !== false
+            ).length,
+            typeLabel = type.name || `Option ${typeIndex + 1}`,
+            typeArchived = type.isActive === false,
+            typeInputId = `option-type-${type.id}`;
+          const typeIssue = issues.find(
+            (issue) =>
+              issue.entity === "option" &&
+              issue.entityId === type.id &&
+              issue.field === "name"
+          );
+          return (
+            <fieldset
+              className={`option-card${typeIssue ? " invalid-card" : ""}${
+                typeArchived ? " is-archived" : ""
+              }`}
+              key={type.id}
             >
-              <div className="section-heading nested-heading">
-                <div>
-                  <h4 id={valuesHeadingId}>
-                    Values for {typeLabel}{" "}
-                    <small>({activeValueCount}/100 active)</small>
-                  </h4>
-                  <p id={valuesHelpId} className="option-values-help">
-                    Examples: Small / Medium / Large, 300g / 500g, Red / Pink
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  className="secondary compact-add-button"
-                  aria-label="Add option value"
-                  disabled={
-                    readOnly ||
-                    type.isActive === false ||
-                    activeValueCount >= 100
-                  }
-                  onClick={() =>
-                    updateType(typeIndex, {
-                      values: [
-                        ...type.values,
-                        {
-                          ...createOptionValue(),
-                          displayOrder: type.values.length,
-                        },
-                      ],
-                    })
-                  }
-                >
-                  <span aria-hidden="true">+</span>
-                </button>
-              </div>
-              {type.values.map((value, valueIndex) => {
-                const valueLabel = value.value || `value ${valueIndex + 1}`,
-                  adjustmentHelpId = `adjustment-help-${value.id}`,
-                  valueIssue = issues.find(
-                    (issue) =>
-                      issue.entity === "optionValue" &&
-                      issue.entityId === value.id &&
-                      issue.field === "value"
-                  );
-                return (
-                  <div
-                    className="repeat-row option-value-row"
-                    key={value.id}
-                    data-sort-list={`option-values-${type.id}`}
-                    data-sort-id={value.id}
-                    data-index={valueIndex}
-                  >
-                    <label className="option-value-field">
-                      {(type.name || "").trim()
-                        ? `${type.name.trim()} value`
-                        : "Option value"}
-                      <input
-                        aria-label={`${typeLabel} value ${valueIndex + 1}`}
-                        aria-describedby={`${valuesHelpId}${valueIssue ? ` option-value-${value.id}-error` : ""}`}
-                        maxLength="160"
-                        value={value.value}
-                        disabled={readOnly || type.isActive === false}
-                        aria-invalid={Boolean(valueIssue)}
-                        data-error-key={`optionValue:${value.id}:value`}
-                        onChange={(event) =>
-                          updateValue(typeIndex, valueIndex, {
-                            value: event.target.value,
-                          })
-                        }
-                      />
-                      {valueIssue ? (
-                        <small
-                          id={`option-value-${value.id}-error`}
-                          className="field-error"
-                        >
-                          {valueIssue.message}
-                        </small>
-                      ) : null}
-                    </label>
-                    <label className="option-adjustment-field">
-                      Price adjustment (optional)
-                      <CurrencyInput
-                        key={`${value.id}-adjustment-${value.version ?? "new"}`}
-                        label={`Price adjustment for ${valueLabel}`}
-                        describedBy={adjustmentHelpId}
-                        optional
-                        allowZero
-                        value={value.priceAdjustmentCents ?? 0}
-                        disabled={readOnly || type.isActive === false}
-                        onChange={(priceAdjustmentCents) =>
-                          updateValue(typeIndex, valueIndex, {
-                            priceAdjustmentCents:
-                              priceAdjustmentCents === null
-                                ? 0
-                                : priceAdjustmentCents,
-                          })
-                        }
-                      />
-                      <small id={adjustmentHelpId} className="block-muted">
-                        Added to the product base price. Blank or zero adds
-                        nothing; negative amounts are not allowed.
-                      </small>
-                    </label>
-                    <span>
-                      {value.isActive !== false ? "Active" : "Archived"}
-                    </span>
-                    <div className="action-list">
-                      <SortableHandle
-                        itemId={value.id}
-                        index={valueIndex}
-                        itemCount={type.values.length}
-                        label={`${valueLabel} within ${typeLabel}`}
-                        listId={`option-values-${type.id}`}
-                        disabled={readOnly || type.isActive === false}
-                        onMove={(from, to) =>
-                          updateType(typeIndex, {
-                            values: moveItem(type.values, from, to),
-                          })
-                        }
-                      />
-                      {canDelete &&
-                      ((!value.createdAt && !readOnly) ||
-                        Boolean(value.archivedAt)) ? (
-                        <button
-                          type="button"
-                          className="danger"
-                          onClick={() =>
-                            onRequestDeleteValue(
-                              type,
-                              value,
-                              typeIndex,
-                              valueIndex
-                            )
-                          }
-                        >
-                          {value.createdAt ? "Delete value" : "Remove value"}
-                        </button>
-                      ) : null}
-                      <button
-                        className="secondary"
-                        disabled={
-                          readOnly ||
-                          type.isActive === false ||
-                          (value.isActive === false && activeValueCount >= 100)
-                        }
-                        onClick={() =>
-                          updateValue(typeIndex, valueIndex, {
-                            isActive: value.isActive === false,
-                          })
-                        }
+              <legend className="visually-hidden">
+                {typeLabel} {typeArchived ? "(Archived)" : ""}
+              </legend>
+              <div className="option-card-head">
+                <div className="option-card-identity">
+                  <div className="option-card-identity-text">
+                    <p className="option-card-name" aria-hidden="true">
+                      {typeLabel}
+                    </p>
+                    <div className="option-card-meta">
+                      <span
+                        className={`modal-state-chip ${
+                          typeArchived ? "is-archived" : "is-active"
+                        }`}
                       >
-                        {value.isActive !== false
-                          ? "Archive value"
-                          : "Reactivate value"}
-                      </button>
+                        {typeArchived ? "Archived" : "Active"}
+                      </span>
+                      <span className="modal-count-chip">
+                        {activeValueCount} active value
+                        {activeValueCount === 1 ? "" : "s"}
+                      </span>
                     </div>
                   </div>
-                );
-              })}
-            </section>
-          </fieldset>
-        );
-      })}
+                </div>
+                <div className="modal-row-actions">
+                  <button
+                    type="button"
+                    className="modal-row-action is-lifecycle"
+                    aria-label={
+                      typeArchived ? "Reactivate option" : "Archive option"
+                    }
+                    title={
+                      typeArchived ? "Reactivate option" : "Archive option"
+                    }
+                    disabled={
+                      readOnly || (typeArchived && activeTypeCount >= 5)
+                    }
+                    onClick={() =>
+                      updateType(
+                        typeIndex,
+                        typeArchived
+                          ? { isActive: true }
+                          : {
+                              isActive: false,
+                              values: type.values.map((value) => ({
+                                ...value,
+                                isActive: false,
+                              })),
+                            }
+                      )
+                    }
+                  >
+                    {typeArchived ? "Reactivate" : "Archive"}
+                  </button>
+                  {!type.createdAt && !readOnly ? (
+                    <button
+                      type="button"
+                      className="modal-row-action modal-trash-action is-danger-soft"
+                      aria-label="Remove option"
+                      title="Remove option"
+                      onClick={() => removeUnsavedType(typeIndex)}
+                    >
+                      <TrashIcon />
+                    </button>
+                  ) : canDelete && type.archivedAt ? (
+                    <button
+                      type="button"
+                      className="modal-row-action is-danger-soft"
+                      aria-label="Delete option"
+                      onClick={() => onRequestDeleteType(type, typeIndex)}
+                    >
+                      Delete
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+              <div className="option-type-field">
+                <label htmlFor={typeInputId} className="field-label">
+                  Option type
+                </label>
+                <input
+                  id={typeInputId}
+                  aria-describedby={
+                    typeIssue ? `option-${type.id}-error` : undefined
+                  }
+                  maxLength="160"
+                  value={type.name}
+                  placeholder="e.g. Size"
+                  disabled={readOnly}
+                  aria-invalid={Boolean(typeIssue)}
+                  data-error-key={`option:${type.id}:name`}
+                  onChange={(event) =>
+                    updateType(typeIndex, { name: event.target.value })
+                  }
+                />
+                {typeIssue ? (
+                  <small id={`option-${type.id}-error`} className="field-error">
+                    {typeIssue.message}
+                  </small>
+                ) : null}
+              </div>
+              <section
+                className="option-values-group"
+                aria-label={`Values for ${typeLabel}`}
+              >
+                <div className="option-values-head">
+                  <div className="option-values-head-text">
+                    <h4>Values</h4>
+                    <span className="option-values-count">
+                      {activeValueCount}/100 active
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="modal-add-button modal-add-button-quiet"
+                    aria-label="Add option value"
+                    disabled={
+                      readOnly || typeArchived || activeValueCount >= 100
+                    }
+                    onClick={() =>
+                      updateType(typeIndex, {
+                        values: [
+                          ...type.values,
+                          {
+                            ...createOptionValue(),
+                            displayOrder: type.values.length,
+                          },
+                        ],
+                      })
+                    }
+                  >
+                    <span aria-hidden="true" className="modal-add-glyph">
+                      +
+                    </span>
+                    <span aria-hidden="true">Add value</span>
+                  </button>
+                </div>
+                {type.values.length ? (
+                  <p className="option-values-note">
+                    Price adjustments are added to the product base price.
+                  </p>
+                ) : (
+                  <p className="option-values-note">
+                    No values yet. Add the first choice customers can pick.
+                  </p>
+                )}
+                {type.values.map((value, valueIndex) => {
+                  const valueLabel = value.value || `value ${valueIndex + 1}`,
+                    valueArchived = value.isActive === false,
+                    adjustmentHelpId = `adjustment-help-${value.id}`,
+                    valueIssue = issues.find(
+                      (issue) =>
+                        issue.entity === "optionValue" &&
+                        issue.entityId === value.id &&
+                        issue.field === "value"
+                    );
+                  return (
+                    <div
+                      className={`option-value-row${
+                        valueArchived ? " is-archived" : ""
+                      }`}
+                      key={value.id}
+                    >
+                      <label className="option-value-field">
+                        <span className="field-label">Option value</span>
+                        <input
+                          aria-label={`${typeLabel} value ${valueIndex + 1}`}
+                          aria-describedby={
+                            valueIssue
+                              ? `option-value-${value.id}-error`
+                              : undefined
+                          }
+                          maxLength="160"
+                          value={value.value}
+                          disabled={readOnly || valueArchived}
+                          aria-invalid={Boolean(valueIssue)}
+                          data-error-key={`optionValue:${value.id}:value`}
+                          onChange={(event) =>
+                            updateValue(typeIndex, valueIndex, {
+                              value: event.target.value,
+                            })
+                          }
+                        />
+                        {valueIssue ? (
+                          <small
+                            id={`option-value-${value.id}-error`}
+                            className="field-error"
+                          >
+                            {valueIssue.message}
+                          </small>
+                        ) : null}
+                      </label>
+                      <label className="option-adjustment-field">
+                        <span className="field-label">
+                          Price adjustment (optional)
+                        </span>
+                        <span className="option-price-control">
+                          <CurrencyInput
+                            key={`${value.id}-adjustment-${value.version ?? "new"}`}
+                            label={`Price adjustment for ${valueLabel}`}
+                            describedBy={adjustmentHelpId}
+                            optional
+                            allowZero
+                            value={value.priceAdjustmentCents ?? 0}
+                            disabled={readOnly || valueArchived}
+                            onChange={(priceAdjustmentCents) =>
+                              updateValue(typeIndex, valueIndex, {
+                                priceAdjustmentCents:
+                                  priceAdjustmentCents === null
+                                    ? 0
+                                    : priceAdjustmentCents,
+                              })
+                            }
+                          />
+                          <span
+                            className="option-price-currency"
+                            aria-hidden="true"
+                          >
+                            USD
+                          </span>
+                        </span>
+                        {/* The same guidance as before, still the control's
+                            accessible description. It is shown once above the
+                            list rather than repeated under every row. */}
+                        <small
+                          id={adjustmentHelpId}
+                          className="visually-hidden"
+                        >
+                          Added to the product base price. Blank or zero adds
+                          nothing; negative amounts are not allowed.
+                        </small>
+                      </label>
+                      <span
+                        className={`status-chip ${
+                          valueArchived ? "status-archived" : "status-active"
+                        }`}
+                      >
+                        {valueArchived ? "Archived" : "Active"}
+                      </span>
+                      <div className="modal-row-actions option-value-actions">
+                        <button
+                          type="button"
+                          className="modal-row-action is-lifecycle"
+                          aria-label={
+                            valueArchived ? "Reactivate value" : "Archive value"
+                          }
+                          title={
+                            valueArchived ? "Reactivate value" : "Archive value"
+                          }
+                          disabled={
+                            readOnly ||
+                            typeArchived ||
+                            (valueArchived && activeValueCount >= 100)
+                          }
+                          onClick={() =>
+                            updateValue(typeIndex, valueIndex, {
+                              isActive: valueArchived,
+                            })
+                          }
+                        >
+                          {valueArchived ? "Reactivate" : "Archive"}
+                        </button>
+                        {!value.createdAt && !readOnly ? (
+                          <button
+                            type="button"
+                            className="modal-row-action modal-trash-action is-danger-soft"
+                            aria-label="Remove value"
+                            title="Remove value"
+                            onClick={() =>
+                              removeUnsavedValue(typeIndex, valueIndex)
+                            }
+                          >
+                            <TrashIcon />
+                          </button>
+                        ) : canDelete && value.archivedAt ? (
+                          <button
+                            type="button"
+                            className="modal-row-action is-danger-soft"
+                            aria-label="Delete value"
+                            onClick={() =>
+                              onRequestDeleteValue(
+                                type,
+                                value,
+                                typeIndex,
+                                valueIndex
+                              )
+                            }
+                          >
+                            Delete
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
+              </section>
+            </fieldset>
+          );
+        })}
+      </div>
     </section>
   );
 }

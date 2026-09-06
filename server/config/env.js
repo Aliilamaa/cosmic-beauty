@@ -159,6 +159,19 @@ export function loadDatabaseConfig(environment = process.env) {
   });
 }
 
+export function loadCatalogImportConfig(environment = process.env) {
+  const databaseConfig = loadDatabaseConfig(environment);
+  return Object.freeze({
+    ...databaseConfig,
+    catalog: Object.freeze({
+      imageStorageDirectory: readRequiredValue(
+        environment,
+        "CATALOG_IMAGE_STORAGE_DIR"
+      ),
+    }),
+  });
+}
+
 export function loadConfig(environment = process.env) {
   const databaseConfig = loadDatabaseConfig(environment);
   const nodeEnvironment = databaseConfig.nodeEnvironment;

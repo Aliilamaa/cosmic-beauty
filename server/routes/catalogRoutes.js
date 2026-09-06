@@ -5,6 +5,7 @@ import { createCatalogProductController } from "../controllers/catalogProductCon
 import { authorizeRoles } from "../middleware/authorizeRoles.js";
 import { requireJson } from "../middleware/validateRequest.js";
 import { productImageUpload } from "../middleware/productImageUpload.js";
+import { brandLogoUpload } from "../middleware/brandLogoUpload.js";
 import { ADMIN_ROLES } from "../utils/adminPermissions.js";
 
 const STANDARD_JSON_LIMIT = "100kb";
@@ -13,6 +14,7 @@ const LARGE_CATALOG_JSON_LIMIT = "1mb";
 export function createCatalogRoutes({
   categoryService,
   brandService,
+  brandImageService = null,
   productService,
   imageService,
   recommendationService,
@@ -22,7 +24,10 @@ export function createCatalogRoutes({
 }) {
   const router = Router(),
     categories = createCatalogCategoryController({ service: categoryService }),
-    brands = createCatalogBrandController({ service: brandService }),
+    brands = createCatalogBrandController({
+      service: brandService,
+      brandImageService,
+    }),
     products = createCatalogProductController({
       productService,
       imageService,
@@ -65,6 +70,25 @@ export function createCatalogRoutes({
   router.post("/brands/:id/archive", ...jsonMutation, brands.archive);
   router.delete("/brands/:id", ...adminDeleteMutation, brands.delete);
   router.post("/brands/:id/reactivate", ...jsonMutation, brands.reactivate);
+  if (brandImageService) {
+    /* Four segments, so it cannot collide with /brands/:id/logo (three) or
+       /brands/:id (two). Read-only, so the router-level admin+staff
+       authentication is the whole guard it needs. */
+    router.get("/brands/images/:imageId/:rendition", brands.readLogo);
+    /* Multipart, so requireJson and the json body parser are deliberately
+       absent -- the same shape the product and content image uploads use.
+       Origin and CSRF protection still apply, and the router-level
+       admin+staff authorisation above covers both, matching the rest of
+       Brand editing. */
+    router.post(
+      "/brands/:id/logo",
+      requireTrustedOrigin,
+      csrfProtection,
+      brandLogoUpload,
+      brands.uploadLogo
+    );
+    router.delete("/brands/:id/logo", ...jsonMutation, brands.removeLogo);
+  }
   router.get("/products", products.list);
   router.post("/products", ...largeJsonMutation, products.create);
   router.get("/products/:id/activation-issues", products.activationIssues);

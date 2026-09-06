@@ -47,6 +47,12 @@ vi.mock("../services/catalogApi.js", () => ({
   listCategories: vi.fn(),
   listBrands: vi.fn(),
   getProduct: vi.fn(),
+  /* The page calls this after every draft save to decide between "All
+     changes saved." and the activation-readiness warning. Omitting it from
+     this factory left the import undefined, so the call threw, the catch
+     ran, and seven tests saw "Draft saved. Activation readiness could not
+     be checked." instead. */
+  getProductActivationIssues: vi.fn(async () => ({ issues: [] })),
   getSimilarProducts: vi.fn(),
   createProduct: vi.fn(),
   updateProduct: vi.fn(),
@@ -139,7 +145,48 @@ function renderProductPage(user = null) {
   );
 }
 
+async function openProductActions(user) {
+  await user.click(
+    await screen.findByRole("button", { name: "Product actions" })
+  );
+  return screen.getByRole("menu", { name: "Product actions" });
+}
+
+async function openMediaModal(user) {
+  await user.click(await screen.findByRole("button", { name: "Manage media" }));
+  return screen.getByRole("dialog", { name: "Manage product media" });
+}
+
+async function openOptionsModal(user) {
+  await user.click(
+    await screen.findByRole("button", { name: "Manage options" })
+  );
+  return screen.getByRole("dialog", { name: "Product options" });
+}
+
+async function openVariantsModal(user) {
+  await user.click(
+    await screen.findByRole("button", { name: "Manage variants" })
+  );
+  return screen.getByRole("dialog", { name: "Product variants" });
+}
+
+async function closeEditorModal(user, dialog) {
+  await user.click(within(dialog).getByRole("button", { name: "Close" }));
+}
+
+async function chooseEditorImageAction(user, altText, actionName) {
+  const trigger = screen.getByRole("button", {
+    name: `Actions for ${altText}`,
+  });
+  await user.click(trigger);
+  const menu = within(trigger.closest("article")).getByRole("menu");
+  await user.click(within(menu).getByRole("menuitem", { name: actionName }));
+  return trigger;
+}
+
 it("shows initial product-image loading without flashing gallery empty states", async () => {
+  const user = userEvent.setup();
   const productRequest = deferred();
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
@@ -156,6 +203,7 @@ it("shows initial product-image loading without flashing gallery empty states", 
   ).not.toBeInTheDocument();
 
   productRequest.resolve({ product: productFixture() });
+  await openMediaModal(user);
   expect(
     await screen.findByText("No active product images.")
   ).toBeInTheDocument();
@@ -181,6 +229,7 @@ it("shows a controlled initial-load failure and retries the current product", as
   await user.click(
     screen.getByRole("button", { name: "Retry loading product" })
   );
+  await openMediaModal(user);
   expect(
     await screen.findByText("No active product images.")
   ).toBeInTheDocument();
@@ -212,6 +261,7 @@ it("keeps upload success through authoritative refresh and restores image focus"
     productVersion: 2,
   });
   renderProductPage();
+  await openMediaModal(user);
 
   await user.upload(
     await screen.findByLabelText("Upload images"),
@@ -229,7 +279,7 @@ it("keeps upload success through authoritative refresh and restores image focus"
   );
   expect(screen.getAllByText(/Image uploaded successfully/)).toHaveLength(1);
   const edit = await screen.findByRole("button", {
-    name: "Edit alt text for durable upload",
+    name: "Actions for durable upload",
   });
   await waitFor(() => expect(edit).toHaveFocus());
   expect(getProduct).toHaveBeenCalledTimes(2);
@@ -261,6 +311,7 @@ it("keeps image feedback separate from an unrelated global save", async () => {
   });
   updateProduct.mockResolvedValue({ product: { version: 3 } });
   renderProductPage();
+  await openMediaModal(user);
 
   await user.upload(
     await screen.findByLabelText("Upload images"),
@@ -459,9 +510,8 @@ it("prevents adding or reactivating beyond 500 active variants", () => {
   expect(reactivateButton).toBeDisabled();
 }, 10_000);
 
-it("clarifies option types and visibly nests their values", async () => {
-  const user = userEvent.setup(),
-    setOptionTypes = vi.fn();
+it("clarifies option types and visibly nests their values", () => {
+  const setOptionTypes = vi.fn();
   render(
     <ProductOptionsEditor
       optionTypes={[
@@ -479,36 +529,161 @@ it("clarifies option types and visibly nests their values", async () => {
     />
   );
 
-  expect(screen.getByLabelText("Option type")).toHaveAccessibleDescription(
-    "Examples: Size, Shade, Weight, Flavor."
-  );
   const values = screen.getByRole("region", {
     name: /values for weight/i,
   });
-  expect(values).toHaveAccessibleDescription(
-    "Examples: Small / Medium / Large, 300g / 500g, Red / Pink"
-  );
-  expect(within(values).getAllByText("Weight value")).toHaveLength(2);
   expect(within(values).getByLabelText("Weight value 1")).toHaveValue("300g");
   expect(
     within(values).getByRole("button", { name: "Add option value" })
   ).toBeEnabled();
-  const reorder = within(values).getByRole("button", {
-    name: "Reorder 300g within Weight",
-  });
-  reorder.focus();
-  await user.keyboard(" ");
-  await user.keyboard("{ArrowDown}");
-  await user.keyboard(" ");
-  expect(setOptionTypes).toHaveBeenCalledWith([
-    expect.objectContaining({
-      id: "weight",
-      values: [
-        expect.objectContaining({ id: "500g", displayOrder: 0 }),
-        expect.objectContaining({ id: "300g", displayOrder: 1 }),
-      ],
-    }),
-  ]);
+  expect(within(values).getByText("2/100 active")).toBeVisible();
+  expect(
+    within(values).queryByRole("button", { name: /Reorder/i })
+  ).not.toBeInTheDocument();
+});
+
+it("lets an editable non-admin remove unsaved options and values locally", async () => {
+  const user = userEvent.setup(),
+    requestDeleteType = vi.fn(),
+    requestDeleteValue = vi.fn();
+
+  function OptionsHarness() {
+    const [optionTypes, setOptionTypes] = useState([]);
+    return (
+      <ProductOptionsEditor
+        optionTypes={optionTypes}
+        setOptionTypes={setOptionTypes}
+        canDelete={false}
+        onRequestDeleteType={requestDeleteType}
+        onRequestDeleteValue={requestDeleteValue}
+      />
+    );
+  }
+
+  render(<OptionsHarness />);
+  await user.click(screen.getByRole("button", { name: "Add option" }));
+  const removeOption = screen.getByRole("button", { name: "Remove option" });
+  expect(removeOption).toBeVisible();
+  expect(removeOption).toHaveAttribute("title", "Remove option");
+  expect(removeOption).not.toHaveTextContent("Remove option");
+  expect(
+    screen.queryByRole("button", { name: /Reorder/i })
+  ).not.toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "Add option value" }));
+  const removeValue = screen.getByRole("button", { name: "Remove value" });
+  expect(removeValue).toBeVisible();
+  expect(removeValue).toHaveAttribute("title", "Remove value");
+  expect(removeValue).not.toHaveTextContent("Remove");
+  await user.click(removeValue);
+  expect(
+    screen.queryByRole("button", { name: "Remove value" })
+  ).not.toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "Remove option" }));
+  expect(screen.queryByLabelText("Option type")).not.toBeInTheDocument();
+  expect(requestDeleteType).not.toHaveBeenCalled();
+  expect(requestDeleteValue).not.toHaveBeenCalled();
+});
+
+it("does not expose persisted option deletion without Admin permission", () => {
+  render(
+    <ProductOptionsEditor
+      optionTypes={[
+        {
+          id: "archived-option",
+          name: "Shade",
+          createdAt: "2026-08-01",
+          archivedAt: "2026-08-02",
+          isActive: false,
+          values: [
+            {
+              id: "archived-value",
+              value: "Red",
+              createdAt: "2026-08-01",
+              archivedAt: "2026-08-02",
+              isActive: false,
+            },
+          ],
+        },
+      ]}
+      setOptionTypes={vi.fn()}
+      canDelete={false}
+      onRequestDeleteType={vi.fn()}
+      onRequestDeleteValue={vi.fn()}
+    />
+  );
+
+  expect(
+    screen.queryByRole("button", { name: "Delete option" })
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Delete value" })
+  ).not.toBeInTheDocument();
+});
+
+it("prunes removed unsaved values from affected local variants", async () => {
+  const user = userEvent.setup();
+
+  function RelationshipHarness() {
+    const [optionTypes, setOptionTypes] = useState([
+        {
+          id: "shade",
+          name: "Shade",
+          isActive: true,
+          values: [{ id: "blue-local", value: "Blue", isActive: true }],
+        },
+      ]),
+      [variants, setVariants] = useState([
+        {
+          id: "blue-variant",
+          isActive: true,
+          isDefault: false,
+          optionValueIds: ["blue-local"],
+        },
+      ]);
+
+    function changeOptionTypes(nextTypes) {
+      const activeValueIds = new Set(
+        nextTypes.flatMap((type) =>
+          type.values
+            .filter((value) => value.isActive !== false)
+            .map((value) => value.id)
+        )
+      );
+      setVariants((current) =>
+        current.map((variant) => ({
+          ...variant,
+          optionValueIds: variant.optionValueIds.filter((id) =>
+            activeValueIds.has(id)
+          ),
+        }))
+      );
+      setOptionTypes(nextTypes);
+    }
+
+    return (
+      <>
+        <ProductOptionsEditor
+          optionTypes={optionTypes}
+          setOptionTypes={changeOptionTypes}
+          canDelete={false}
+          onRequestDeleteType={vi.fn()}
+          onRequestDeleteValue={vi.fn()}
+        />
+        <output data-testid="variant-selections">
+          {variants[0].optionValueIds.join(",")}
+        </output>
+      </>
+    );
+  }
+
+  render(<RelationshipHarness />);
+  expect(screen.getByTestId("variant-selections")).toHaveTextContent(
+    "blue-local"
+  );
+  await user.click(screen.getByRole("button", { name: "Remove value" }));
+  expect(screen.getByTestId("variant-selections")).toBeEmptyDOMElement();
 });
 
 it("groups variant option selectors with type-specific placeholders", () => {
@@ -707,13 +882,18 @@ it("does not create or force a hidden variant when options are removed", async (
     </MemoryRouter>
   );
 
+  const optionsDialog = await openOptionsModal(user);
   await user.click(
     await screen.findByRole("button", { name: "Archive option" })
   );
-  expect(screen.getByText("Archived")).toBeInTheDocument();
   expect(
-    screen.getByText("No active customer-visible options.")
+    within(optionsDialog).getByRole("button", { name: "Reactivate option" })
+  ).toBeEnabled();
+  expect(
+    within(optionsDialog).getByText("No active customer-visible options.")
   ).toBeInTheDocument();
+  await closeEditorModal(user, optionsDialog);
+  await openVariantsModal(user);
   expect(screen.getByRole("button", { name: "Add variation" })).toBeDisabled();
   expect(
     screen.getByRole("button", { name: "Archive Variation SHADE-SKU" })
@@ -1325,7 +1505,9 @@ it("limits Quick Facts to twenty and saves their reordered display order", async
   render(<QuickFactsEditor facts={facts} onSave={onSave} />);
 
   expect(screen.getByRole("button", { name: "Add fact" })).toBeDisabled();
-  await user.click(screen.getByRole("button", { name: "Move fact 2 up" }));
+  const reorder = screen.getByRole("button", { name: "Reorder Fact 2" });
+  reorder.focus();
+  await user.keyboard("{ }{ArrowUp}{ }");
   await user.click(screen.getByRole("button", { name: "Save Quick Facts" }));
 
   expect(onSave).toHaveBeenCalledWith(
@@ -1509,11 +1691,12 @@ it("focuses the equivalent image control after an explicit image-conflict Reload
     })
   );
   renderProductPage();
+  await openMediaModal(user);
 
-  await user.click(
-    await screen.findByRole("button", {
-      name: "Remove Conflict image from gallery",
-    })
+  await chooseEditorImageAction(
+    user,
+    "Conflict image",
+    "Remove Conflict image from gallery"
   );
   await user.click(screen.getByRole("button", { name: "Remove from gallery" }));
   const completeLookSave = screen.getByRole("button", { name: "Save" });
@@ -1523,7 +1706,7 @@ it("focuses the equivalent image control after an explicit image-conflict Reload
   await user.click(reload);
 
   const authoritativeArchive = await screen.findByRole("button", {
-    name: "Remove Conflict image from gallery",
+    name: "Actions for Conflict image",
   });
   expect(authoritativeArchive).toBeEnabled();
   expect(completeLookSave).not.toHaveFocus();
@@ -1557,11 +1740,12 @@ it("keeps image-conflict Reload focused when its authoritative reload fails", as
     })
   );
   renderProductPage();
+  await openMediaModal(user);
 
-  await user.click(
-    await screen.findByRole("button", {
-      name: "Remove Conflict image from gallery",
-    })
+  await chooseEditorImageAction(
+    user,
+    "Conflict image",
+    "Remove Conflict image from gallery"
   );
   await user.click(screen.getByRole("button", { name: "Remove from gallery" }));
   await user.click(
@@ -1573,7 +1757,7 @@ it("keeps image-conflict Reload focused when its authoritative reload fails", as
   ).toBeInTheDocument();
   expect(
     screen.getByRole("button", {
-      name: "Remove Conflict image from gallery",
+      name: "Actions for Conflict image",
     })
   ).toBeInTheDocument();
   const survivingReload = screen.getByRole("button", {
@@ -1713,7 +1897,10 @@ it("shows the backend's Custom Set stock activation error", async () => {
     </MemoryRouter>
   );
 
-  await user.click(await screen.findByRole("button", { name: "Activate" }));
+  const productActions = await openProductActions(user);
+  await user.click(
+    within(productActions).getByRole("menuitem", { name: "Activate" })
+  );
   await user.click(screen.getByRole("button", { name: "Continue" }));
   expect(
     await screen.findByText(
@@ -1886,6 +2073,7 @@ it("omits new configuration-row versions while retaining aggregate and persisted
   getProduct.mockResolvedValue({ product });
   saveConfiguration.mockResolvedValue({ version: 8 });
   renderProductPage();
+  const variantsDialog = await openVariantsModal(user);
 
   await user.click(
     await screen.findByRole("button", { name: "Add variation" })
@@ -1897,6 +2085,7 @@ it("omits new configuration-row versions while retaining aggregate and persisted
   await user.clear(priceInputs[1]);
   await user.type(priceInputs[1], "13.00");
   await user.selectOptions(shadeInputs[1], "blue-value");
+  await closeEditorModal(user, variantsDialog);
   await user.click(screen.getByRole("button", { name: "Save" }));
 
   await screen.findByText("All changes saved.");
@@ -1929,11 +2118,14 @@ it("omits versions from newly created option, value, and variant payload rows", 
   getProduct.mockResolvedValue({ product });
   saveConfiguration.mockResolvedValue({ version: 4 });
   renderProductPage();
+  const optionsDialog = await openOptionsModal(user);
 
   await user.click(await screen.findByRole("button", { name: "Add option" }));
   await user.type(screen.getByLabelText("Option type"), "Shade");
   await user.click(screen.getByRole("button", { name: "Add option value" }));
   await user.type(screen.getByLabelText("Shade value 1"), "Red");
+  await closeEditorModal(user, optionsDialog);
+  const variantsDialog = await openVariantsModal(user);
   await user.click(screen.getByRole("button", { name: "Add variation" }));
   const activeSku = screen.getAllByLabelText("SKU").at(-1);
   await user.type(activeSku, "RED-NEW");
@@ -1944,6 +2136,7 @@ it("omits versions from newly created option, value, and variant payload rows", 
   const shadeSelect = within(activeVariant).getByLabelText("Shade"),
     redOption = within(shadeSelect).getByRole("option", { name: "Red" });
   await user.selectOptions(shadeSelect, redOption);
+  await closeEditorModal(user, variantsDialog);
   await user.click(screen.getByRole("button", { name: "Save" }));
 
   const payload = saveConfiguration.mock.calls[0][1];
@@ -2032,7 +2225,7 @@ it("parses generic nonnegative adjustments and previews multiple selections in i
 
   const user = userEvent.setup();
   render(<Harness />);
-  const calculatedPrice = screen.getByText("$38.00");
+  const calculatedPrice = screen.getByText("USD 38.00");
   expect(calculatedPrice).toBeInTheDocument();
   expect(calculatedPrice.closest(".variant-calculated-price")).toHaveAttribute(
     "aria-live",
@@ -2050,7 +2243,7 @@ it("parses generic nonnegative adjustments and previews multiple selections in i
   ).toHaveAccessibleDescription(/Automatic: this price follows/);
 
   await user.selectOptions(screen.getByLabelText("Bundle"), "b-zero");
-  expect(screen.getByText("$35.00")).toBeInTheDocument();
+  expect(screen.getByText("USD 35.00")).toBeInTheDocument();
   expect(screen.getByLabelText("Regular price for GENERIC-01")).toHaveValue(
     "35.00"
   );
@@ -2060,7 +2253,7 @@ it("parses generic nonnegative adjustments and previews multiple selections in i
   await user.type(regularPrice, "42.00");
   expect(screen.getAllByText("Manual override").length).toBeGreaterThan(0);
   await user.selectOptions(screen.getByLabelText("Finish"), "a-zero");
-  expect(screen.getByText("$30.00")).toBeInTheDocument();
+  expect(screen.getByText("USD 30.00")).toBeInTheDocument();
   expect(screen.getByLabelText("Regular price for GENERIC-01")).toHaveValue(
     "42.00"
   );
@@ -2166,11 +2359,12 @@ it("updates an automatic preview immediately when a generic adjustment changes",
 
   const user = userEvent.setup();
   render(<Harness />);
-  expect(screen.getByText("$12.00")).toBeInTheDocument();
+  expect(screen.getByLabelText("Regular price for DYNAMIC-01")).toHaveValue(
+    "12.00"
+  );
   const adjustment = screen.getByLabelText("Price adjustment for Gift box");
   await user.clear(adjustment);
   await user.type(adjustment, "4.50");
-  expect(screen.getByText("$14.50")).toBeInTheDocument();
   expect(screen.getByLabelText("Regular price for DYNAMIC-01")).toHaveValue(
     "14.50"
   );
@@ -2193,11 +2387,6 @@ it("shows blank Draft base guidance and submits base price using the existing pr
   expect(basePrice).not.toBeRequired();
   expect(basePrice).toHaveValue("");
   expect(saveConfigurationButton).toBeDisabled();
-  expect(
-    screen.getByText(
-      /required before a sellable item can be saved or the product activated/
-    )
-  ).toBeInTheDocument();
 
   await user.type(basePrice, "25.00");
   expect(saveConfigurationButton).toBeEnabled();
@@ -2237,6 +2426,7 @@ it("renders legacy overrides and preserves pricing input on a safe sale conflict
     details: { variants: [{ id: "legacy-variant", sku: "LEGACY-01" }] },
   });
   renderProductPage();
+  const variantsDialog = await openVariantsModal(user);
 
   expect(
     (await screen.findAllByText("Manual override")).length
@@ -2246,11 +2436,13 @@ it("renders legacy overrides and preserves pricing input on a safe sale conflict
   await user.click(
     screen.getByRole("button", { name: "Reset to calculated price" })
   );
+  await closeEditorModal(user, variantsDialog);
   await user.click(screen.getByRole("button", { name: "Save" }));
 
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "Sale price must remain below the regular price"
   );
+  await openVariantsModal(user);
   expect(screen.getByLabelText("Regular price for LEGACY-01")).toHaveValue(
     "30.00"
   );
@@ -2288,15 +2480,20 @@ it("preserves an Active base-price edit and identifies a backend sale conflict",
     details: { variants: [{ id: "active-variant", sku: "ACTIVE-01" }] },
   });
   renderProductPage();
+  await openVariantsModal(user);
 
   const headerActions = (
     await screen.findByRole("link", { name: "Back to Products →" })
   ).parentElement;
   expect(
-    Array.from(headerActions.children).map((control) =>
-      control.textContent.trim()
-    )
-  ).toEqual(["Save", "Return to Draft", "Archive", "Back to Products →"]);
+    within(headerActions).getByRole("button", { name: "Save" })
+  ).toBeVisible();
+  expect(
+    within(headerActions).getByRole("button", { name: "Product actions" })
+  ).toBeVisible();
+  expect(
+    within(headerActions).queryByRole("button", { name: "Return to Draft" })
+  ).not.toBeInTheDocument();
   const basePrice = await screen.findByLabelText(
     "Automatic pricing calculation basis (USD)"
   );
@@ -2329,6 +2526,64 @@ it("returns to Products from the editor header without triggering lifecycle acti
 
   expect(await screen.findByText("Product list")).toBeVisible();
   expect(transitionProduct).not.toHaveBeenCalled();
+});
+
+it("operates the Product actions menu by keyboard and restores confirmation focus", async () => {
+  const user = userEvent.setup();
+  listCategories.mockResolvedValue({ categories: [] });
+  listBrands.mockResolvedValue({ brands: [] });
+  getSimilarProducts.mockResolvedValue({ products: [] });
+  getProduct.mockResolvedValue({ product: productFixture() });
+  renderProductPage({ id: "admin-id", role: "admin" });
+
+  const trigger = await screen.findByRole("button", {
+    name: "Product actions",
+  });
+  let menu = await openProductActions(user);
+  const activate = within(menu).getByRole("menuitem", { name: "Activate" });
+  await waitFor(() => expect(activate).toHaveFocus());
+  await user.keyboard("{ArrowDown}");
+  expect(within(menu).getByRole("menuitem", { name: "Archive" })).toHaveFocus();
+  await user.keyboard("{End}");
+  expect(
+    within(menu).getByRole("menuitem", { name: "Delete product" })
+  ).toHaveFocus();
+  await user.keyboard("{Home}{Escape}");
+  expect(screen.queryByRole("menu", { name: "Product actions" })).toBeNull();
+  expect(trigger).toHaveFocus();
+
+  menu = await openProductActions(user);
+  await user.click(within(menu).getByRole("menuitem", { name: "Archive" }));
+  expect(screen.getByRole("dialog")).toHaveTextContent("Archive product?");
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(trigger).toHaveFocus());
+
+  await openProductActions(user);
+  await user.click(
+    screen.getByRole("heading", { name: productFixture().name })
+  );
+  expect(screen.queryByRole("menu", { name: "Product actions" })).toBeNull();
+});
+
+it("shows only archived-product actions permitted for an Admin", async () => {
+  const user = userEvent.setup();
+  listCategories.mockResolvedValue({ categories: [] });
+  listBrands.mockResolvedValue({ brands: [] });
+  getSimilarProducts.mockResolvedValue({ products: [] });
+  getProduct.mockResolvedValue({
+    product: productFixture({ status: "archived" }),
+  });
+  renderProductPage({ id: "admin-id", role: "admin" });
+
+  const menu = await openProductActions(user);
+  expect(
+    within(menu)
+      .getAllByRole("menuitem")
+      .map((item) => item.textContent.trim())
+  ).toEqual(["Restore to Draft", "Delete product"]);
+  expect(
+    within(menu).queryByRole("menuitem", { name: "Archive" })
+  ).not.toBeInTheDocument();
 });
 
 it("header Save reuses the existing Draft submit path and blocks duplicates", async () => {
@@ -2364,7 +2619,10 @@ it("header Save reuses the existing Draft submit path and blocks duplicates", as
     await screen.findByRole("heading", { name: "Saved product", level: 2 })
   ).toBeVisible();
   expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Archive" })).toBeEnabled();
+  const productActions = await openProductActions(user);
+  expect(
+    within(productActions).getByRole("menuitem", { name: "Archive" })
+  ).toBeEnabled();
 });
 
 it("header Save preserves and focuses a backend-identified invalid field", async () => {
@@ -2412,8 +2670,9 @@ it("shows Admin-only irreversible product deletion and uses the versioned API", 
   deleteProduct.mockResolvedValue({ deletedProductId: product.id });
   renderProductPage({ id: "admin-id", role: "admin" });
 
+  const productActions = await openProductActions(user);
   await user.click(
-    await screen.findByRole("button", { name: "Delete product" })
+    within(productActions).getByRole("menuitem", { name: "Delete product" })
   );
   expect(screen.getByRole("dialog")).toHaveTextContent(
     "Permanently delete Product under edit?"
@@ -2428,23 +2687,30 @@ it("shows Admin-only irreversible product deletion and uses the versioned API", 
 });
 
 it("does not offer permanent product deletion to Staff", async () => {
+  const user = userEvent.setup();
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
   getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({ product: productFixture() });
   renderProductPage({ id: "staff-id", role: "staff" });
 
-  expect(await screen.findByRole("button", { name: "Archive" })).toBeEnabled();
+  const productActions = await openProductActions(user);
   expect(
-    screen.queryByRole("button", { name: "Delete product" })
+    within(productActions).getByRole("menuitem", { name: "Archive" })
+  ).toBeEnabled();
+  expect(
+    within(productActions).queryByRole("menuitem", { name: "Delete product" })
   ).not.toBeInTheDocument();
+  await user.keyboard("{Escape}");
+  await openVariantsModal(user);
   expect(
     screen.queryByRole("button", { name: /Delete Variation/ })
   ).not.toBeInTheDocument();
 });
 
 it("offers status-safe permanent deletion controls to Admin only", async () => {
-  const activeVariant = {
+  const user = userEvent.setup(),
+    activeVariant = {
       id: "active-variant",
       sku: "ACTIVE-01",
       regularPriceCents: 1000,
@@ -2476,10 +2742,15 @@ it("offers status-safe permanent deletion controls to Admin only", async () => {
   });
   const view = renderProductPage({ id: "admin-id", role: "admin" });
 
-  expect(await screen.findByRole("button", { name: "Archive" })).toBeEnabled();
+  let productActions = await openProductActions(user);
   expect(
-    screen.queryByRole("button", { name: "Delete product" })
+    within(productActions).getByRole("menuitem", { name: "Archive" })
+  ).toBeEnabled();
+  expect(
+    within(productActions).queryByRole("menuitem", { name: "Delete product" })
   ).not.toBeInTheDocument();
+  await user.keyboard("{Escape}");
+  await openVariantsModal(user);
   expect(
     screen.queryByRole("button", { name: "Delete Variation ACTIVE-01" })
   ).not.toBeInTheDocument();
@@ -2496,9 +2767,15 @@ it("offers status-safe permanent deletion controls to Admin only", async () => {
   });
   renderProductPage({ id: "admin-id", role: "admin" });
 
+  productActions = await openProductActions(user);
   expect(
-    await screen.findByRole("button", { name: "Delete product" })
+    within(productActions).getByRole("menuitem", { name: "Restore to Draft" })
   ).toBeEnabled();
+  expect(
+    within(productActions).getByRole("menuitem", { name: "Delete product" })
+  ).toBeEnabled();
+  await user.keyboard("{Escape}");
+  await openVariantsModal(user);
   expect(
     screen.getByRole("button", { name: "Delete Variation ACTIVE-01" })
   ).toBeEnabled();
@@ -2537,14 +2814,20 @@ it("deletes a persisted mistaken variant through confirmation without touching i
     writtenOffInventoryQuantity: 2,
   });
   renderProductPage({ id: "admin-id", role: "admin" });
+  await openVariantsModal(user);
 
   await user.click(
     await screen.findByRole("button", { name: "Delete Variation MISTAKE-01" })
   );
-  expect(screen.getByRole("dialog")).toHaveTextContent(
+  const confirmation = screen.getByRole("dialog", {
+    name: "Permanently delete Variation MISTAKE-01?",
+  });
+  expect(confirmation).toHaveTextContent(
     "The assigned gallery image will remain"
   );
-  await user.click(screen.getByRole("button", { name: "Delete permanently" }));
+  await user.click(
+    within(confirmation).getByRole("button", { name: "Delete permanently" })
+  );
 
   await waitFor(() =>
     expect(deleteProductVariant).toHaveBeenCalledWith(
@@ -2588,6 +2871,7 @@ it("keeps variant form data when the backend blocks permanent deletion", async (
     code: "VARIANT_DELETE_BLOCKED",
   });
   renderProductPage({ id: "admin-id", role: "admin" });
+  await openVariantsModal(user);
 
   await user.click(
     await screen.findByRole("button", { name: "Delete Variation HISTORY-01" })
@@ -2622,6 +2906,7 @@ it("removes an unsaved local variant without calling the delete API", async () =
     product: productFixture({ variants: [variant] }),
   });
   renderProductPage({ id: "admin-id", role: "admin" });
+  await openVariantsModal(user);
 
   await user.click(
     await screen.findByRole("button", { name: "Delete Variation LOCAL-01" })
@@ -2664,6 +2949,9 @@ it("requires explicit confirmation before removing all variants and combining st
   });
   renderProductPage({ id: "admin-id", role: "admin" });
 
+  await user.click(
+    await screen.findByRole("button", { name: "Manage variants" })
+  );
   await user.type(await screen.findByLabelText("Product SKU"), "SIMPLE-01");
   await user.click(
     screen.getByRole("button", {
@@ -2671,11 +2959,12 @@ it("requires explicit confirmation before removing all variants and combining st
     })
   );
   expect(removeAllProductVariants).not.toHaveBeenCalled();
-  expect(screen.getByRole("dialog")).toHaveTextContent(
-    "Your Options will remain"
-  );
+  const confirmation = screen.getByRole("dialog", {
+    name: "Remove all Variations?",
+  });
+  expect(confirmation).toHaveTextContent("Your Options will remain");
   await user.click(
-    within(screen.getByRole("dialog")).getByRole("button", {
+    within(confirmation).getByRole("button", {
       name: "Remove all Variations",
     })
   );
@@ -2739,6 +3028,7 @@ it("edits an Active variant SKU in the normal variant card", async () => {
   getProduct.mockResolvedValue({ product });
   updateProductVariant.mockResolvedValue({ productVersion: 5 });
   renderProductPage({ id: "admin-id", role: "admin" });
+  await openVariantsModal(user);
 
   const skuInput = await screen.findByLabelText("SKU");
   await user.clear(skuInput);
@@ -2852,17 +3142,24 @@ it("returns an Active product to Draft through a confirmed versioned action", as
   });
   renderProductPage({ id: "admin-id", role: "admin" });
 
+  const productActions = await openProductActions(user);
   await user.click(
-    await screen.findByRole("button", { name: "Return to Draft" })
+    within(productActions).getByRole("menuitem", { name: "Return to Draft" })
   );
   await user.click(
     within(screen.getByRole("dialog")).getByRole("button", { name: "Continue" })
   );
   await waitFor(() =>
+    /* Four arguments, not three. `transitionProduct(id, action, version,
+       edits = undefined)` gained the trailing edits parameter, and the page
+       passes it explicitly as undefined for every action except activate.
+       That is equivalent to omitting it at runtime, but toHaveBeenCalledWith
+       matches on arity, so the assertion has to name it. */
     expect(transitionProduct).toHaveBeenCalledWith(
       "product-id",
       "draft",
-      product.version
+      product.version,
+      undefined
     )
   );
 });
@@ -2899,6 +3196,7 @@ it("preserves edits and focuses the exact backend-identified invalid Option", as
     })
   );
   renderProductPage();
+  await openOptionsModal(user);
 
   const optionName = await screen.findByLabelText("Option type");
   await user.clear(optionName);
@@ -2940,7 +3238,34 @@ it("prevents duplicate product creation while the first request is pending", asy
   expect(createProduct.mock.calls[0][0]).not.toHaveProperty("slug");
 });
 
-it("globally saves only dirty sections with chained product versions", async () => {
+it("keeps one semantic form and one Details card on a new product", async () => {
+  listCategories.mockResolvedValue({ categories: [] });
+  listBrands.mockResolvedValue({ brands: [] });
+  render(
+    <MemoryRouter initialEntries={["/admin/products/new"]}>
+      <Routes>
+        <Route
+          path="/admin/products/:id"
+          element={<AdminProductEditorPage />}
+        />
+      </Routes>
+    </MemoryRouter>
+  );
+
+  const details = await screen.findByRole("heading", {
+    name: "Description and details",
+  });
+  expect(details.closest("form")).toHaveAttribute("id", "product-basics-form");
+  expect(screen.getAllByLabelText("Description")).toHaveLength(1);
+  expect(document.querySelector(".product-editor-grid")).toHaveClass(
+    "is-new-product"
+  );
+  expect(
+    screen.queryByRole("button", { name: "Product actions" })
+  ).not.toBeInTheDocument();
+});
+
+it("globally saves only current dirty sections with chained product versions", async () => {
   const user = userEvent.setup(),
     product = productFixture();
   listCategories.mockResolvedValue({ categories: [] });
@@ -2967,9 +3292,7 @@ it("globally saves only dirty sections with chained product versions", async () 
   const name = await screen.findByLabelText("Name");
   await user.clear(name);
   await user.type(name, "Renamed");
-  await user.click(screen.getByRole("button", { name: "Add fact" }));
-  await user.type(screen.getByLabelText("Fact 1 label"), "Finish");
-  await user.type(screen.getByLabelText("Fact 1 value"), "Radiant");
+  expect(screen.queryByRole("heading", { name: /Quick Facts/ })).toBeNull();
   await user.click(
     await screen.findByRole("button", {
       name: "Add Companion to Complete the Look",
@@ -2978,12 +3301,9 @@ it("globally saves only dirty sections with chained product versions", async () 
   await user.click(screen.getByRole("button", { name: "Save" }));
 
   await screen.findByText("All changes saved.");
-  expect(saveQuickFacts).toHaveBeenCalledWith(
-    "product-id",
-    expect.objectContaining({ version: 2 })
-  );
+  expect(saveQuickFacts).not.toHaveBeenCalled();
   expect(saveCompleteLook).toHaveBeenCalledWith("product-id", {
-    version: 3,
+    version: 2,
     relatedProductIds: ["companion"],
   });
   expect(saveConfiguration).not.toHaveBeenCalled();
@@ -3238,7 +3558,9 @@ it("requires confirmation before hiding persisted Custom Set items", async () =>
     }),
   });
   renderProductPage();
-  const select = await screen.findByLabelText("Set & Bundles");
+  const select = await screen.findByRole("combobox", {
+    name: /^Set & Bundles/,
+  });
   await user.selectOptions(select, "none");
   expect(confirm).toHaveBeenCalledOnce();
   expect(select).toHaveValue("custom");

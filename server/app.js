@@ -27,6 +27,7 @@ import { createTransactionService } from "./services/transactionService.js";
 import { createRevenueService } from "./services/revenueService.js";
 import { createContentService } from "./services/contentService.js";
 import { createContentImageService } from "./services/contentImageService.js";
+import { createBrandImageService } from "./services/brandImageService.js";
 import { createContentRoutes } from "./routes/contentRoutes.js";
 import { createPublicContentRoutes } from "./routes/publicContentRoutes.js";
 import { createAdminUserService } from "./services/adminUserService.js";
@@ -123,7 +124,18 @@ export function createApp({
   }
 
   const categoryService = createCatalogCategoryService({ pool });
-  const brandService = createCatalogBrandService({ pool });
+  /* Brand logos share the content image adapter and directory -- one root,
+     uuid keys, no extra environment variable. The Brand service takes the
+     image service so that deleting a Brand can detach its logo inside the
+     same transaction; the ON DELETE RESTRICT foreign key would otherwise
+     refuse the delete. No logo routes are mounted yet. */
+  const brandImageService = contentImageStorage
+    ? createBrandImageService({ pool, imageStorage: contentImageStorage })
+    : null;
+  const brandService = createCatalogBrandService({
+    pool,
+    brandImages: brandImageService,
+  });
   const productService = createCatalogProductService({ pool });
   const imageService = createCatalogImageService({ pool, imageStorage });
   const inventoryService = createInventoryService({ pool });
@@ -158,6 +170,7 @@ export function createApp({
     createStorefrontRoutes({
       storefrontService,
       cartService,
+      brandImageService,
       imageService,
       trackOrderService,
       contentService,
@@ -175,6 +188,7 @@ export function createApp({
     createCatalogRoutes({
       categoryService,
       brandService,
+      brandImageService,
       productService,
       imageService,
       recommendationService,

@@ -42,5 +42,11 @@ export const trackOrder = (body) =>
 export const storefrontImageUrl = (imageId, rendition, version) =>
   `${import.meta.env.VITE_API_URL}/api/storefront/images/${imageId}/${rendition}${Number.isInteger(version) ? `?v=${version}` : ""}`;
 
+/* Named for the image rather than the brand so it cannot be confused with
+   brandLogoUrl in utils/brandLogos.js, which resolves the bundled pack by
+   slug. This one addresses a persisted upload by its id. */
+export const brandLogoImageUrl = (imageId, rendition = "thumbnail") =>
+  `${import.meta.env.VITE_API_URL}/api/storefront/brands/images/${imageId}/${rendition}`;
+
 export const contentImageUrl = (imageId, rendition, version) =>
   `${import.meta.env.VITE_API_URL}/api/storefront/content/images/${imageId}/${rendition}${Number.isInteger(version) ? `?v=${version}` : ""}`;

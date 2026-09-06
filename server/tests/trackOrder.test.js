@@ -269,6 +269,7 @@ test("each lifecycle state maps to customer-safe wording", async () => {
     out_for_delivery: "Out for delivery",
     delivered: "Delivered",
     denied: "Cancelled",
+    cancelled: "Cancelled",
   };
   for (const [status, label] of Object.entries(expected)) {
     const { service: tracker } = service(stubPool({ status }));
@@ -306,6 +307,25 @@ test("a cancelled Order never implies future delivery", async () => {
   assert.ok(!order.timeline.some(({ state }) => state === "upcoming"));
   // Denial/restock mechanics stay internal.
   assert.doesNotMatch(JSON.stringify(order), /restock|inventory|denial/i);
+});
+
+test("a genuinely cancelled Order (new status) is terminal, same as legacy denied", async () => {
+  const { service: tracker } = service(stubPool({ status: "cancelled" }));
+  const { order } = await tracker.trackOrder(
+    { trackingId: TRACKING_ID, phone: "70123456" },
+    "127.0.0.1"
+  );
+  const steps = order.timeline.map(({ step, state }) => [step, state]);
+  assert.deepEqual(steps, [
+    ["placed", "complete"],
+    ["confirmed", "complete"],
+    ["out_for_delivery", "complete"],
+    ["cancelled", "complete"],
+  ]);
+  assert.equal(order.statusLabel, "Cancelled");
+  assert.ok(!order.timeline.some(({ step }) => step === "delivered"));
+  assert.ok(!order.timeline.some(({ state }) => state === "upcoming"));
+  assert.doesNotMatch(JSON.stringify(order), /restock|inventory|cancellation_return/i);
 });
 
 test("lookups are throttled before the Order is read", async () => {

@@ -41,6 +41,20 @@ export function createAdminUserRoutes({
     controller.changeUsername
   );
   router.patch(
+    "/:id/name",
+    requireTrustedOrigin,
+    requireJson,
+    csrfProtection,
+    controller.changeName
+  );
+  router.patch(
+    "/:id/email",
+    requireTrustedOrigin,
+    requireJson,
+    csrfProtection,
+    controller.changeEmail
+  );
+  router.patch(
     "/:id/role",
     requireTrustedOrigin,
     requireJson,

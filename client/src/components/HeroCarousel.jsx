@@ -1,209 +1,96 @@
-import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   contentImageUrl,
   storefrontImageUrl,
 } from "../services/storefrontApi.js";
 
-const AUTO_ADVANCE_MS = 7000;
-const SWIPE_THRESHOLD_PX = 45;
+/* The copy shown when no homepage record configures the hero. */
+const HERO_FALLBACK = {
+  kicker: "AUTHENTIC BEAUTY, CURATED IN LEBANON",
+  heading: "COSMIC BEAUTY",
+  supportingText: "Makeup • Skincare • Haircare • Supplements • Body Care",
+  ctaPath: "/shop",
+  ctaLabel: "SHOP NOW",
+};
 
+/**
+ * The homepage hero: one full-width editorial image with the copy set over
+ * its left side.
+ *
+ * It was a carousel. It is not one any more -- no auto-advance, no arrows,
+ * no indicators, no pause, no swipe -- because a single deliberate image is
+ * the composition this storefront wants, and every one of those controls
+ * existed only to serve rotation. `slides` is still accepted so the caller
+ * does not change: the first entry is the artwork when no homepage record
+ * supplies one.
+ *
+ * Two sources, one presentation. A configured `homepage.heroImage` is
+ * editorial artwork chosen for this slot; the fallback is the first hero
+ * product. Both fill the band with `object-fit: cover`, so the hero is
+ * always a complete image rather than a picture floating in a panel.
+ */
 export default function HeroCarousel({ slides = [], homepage = null }) {
-  const [activeIndex, setActiveIndex] = useState(0);
-  const [paused, setPaused] = useState(false);
-  const [reducedMotion, setReducedMotion] = useState(false);
-  const pointerStart = useRef(null);
-  const slideCount = slides.length;
-  const visibleIndex = Math.min(activeIndex, Math.max(slideCount - 1, 0));
+  const managed = homepage?.heroImage ?? null;
+  const slide = slides[0] ?? null;
 
-  const move = useCallback(
-    (direction) => {
-      if (slideCount < 2) return;
-      setActiveIndex((index) => (index + direction + slideCount) % slideCount);
-    },
-    [slideCount]
-  );
+  /* Alt text differs by source, because the two sources mean different
+     things. A managed hero image is editorial artwork an admin chose and
+     described for this slot, so their description is the one that belongs
+     to it. The fallback is a catalogue photograph borrowed as a backdrop --
+     the heading beside it already names the shop, and announcing a product
+     the customer cannot act on from here would be noise. */
+  const artwork = managed
+    ? {
+        src: contentImageUrl(managed.id, "main", homepage.version),
+        alt: managed.altText ?? "",
+      }
+    : slide
+      ? {
+          src: storefrontImageUrl(
+            slide.primaryImage.id,
+            "main",
+            slide.primaryImage.version
+          ),
+          alt: "",
+        }
+      : null;
 
-  useEffect(() => {
-    const media = window.matchMedia?.("(prefers-reduced-motion: reduce)");
-    if (!media) return undefined;
-    const update = () => setReducedMotion(media.matches);
-    update();
-    media.addEventListener?.("change", update);
-    return () => media.removeEventListener?.("change", update);
-  }, []);
-
-  useEffect(() => {
-    if (homepage?.heroImage || paused || reducedMotion || slideCount < 2)
-      return undefined;
-    const interval = window.setInterval(() => move(1), AUTO_ADVANCE_MS);
-    return () => window.clearInterval(interval);
-  }, [homepage?.heroImage, move, paused, reducedMotion, slideCount]);
-
-  function handlePointerDown(event) {
-    pointerStart.current = { id: event.pointerId, x: event.clientX };
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-    setPaused(true);
-  }
-
-  function handlePointerUp(event) {
-    const start = pointerStart.current;
-    pointerStart.current = null;
-    setPaused(false);
-    if (!start || start.id !== event.pointerId) return;
-    const distance = event.clientX - start.x;
-    if (Math.abs(distance) >= SWIPE_THRESHOLD_PX) move(distance < 0 ? 1 : -1);
-  }
-
-  if (homepage?.heroImage) {
-    return (
-      <section className="storefront-hero-carousel storefront-managed-hero">
-        <div className="storefront-hero-viewport">
-          <img
-            src={contentImageUrl(
-              homepage.heroImage.id,
-              "main",
-              homepage.version
-            )}
-            alt={homepage.heroImage.altText}
-            width="1800"
-            height="760"
-            fetchPriority="high"
-          />
-        </div>
-        <div className="storefront-hero-content">
-          {homepage.kicker ? (
-            <p className="storefront-kicker">{homepage.kicker}</p>
-          ) : null}
-          <h1>{homepage.heading}</h1>
-          {homepage.supportingText ? (
-            <p className="plain-text-content">{homepage.supportingText}</p>
-          ) : null}
-          <Link className="storefront-primary-action" to={homepage.ctaPath}>
-            {homepage.ctaLabel}
-          </Link>
-        </div>
-      </section>
-    );
-  }
+  const copy = {
+    kicker: homepage?.kicker || HERO_FALLBACK.kicker,
+    heading: homepage?.heading || HERO_FALLBACK.heading,
+    supportingText: homepage?.supportingText || HERO_FALLBACK.supportingText,
+    ctaPath: homepage?.ctaPath || HERO_FALLBACK.ctaPath,
+    ctaLabel: homepage?.ctaLabel || HERO_FALLBACK.ctaLabel,
+  };
 
   return (
+    /* No aria-label, deliberately. Naming a <section> promotes it to a
+       region landmark, and a hero does not need one: it already contains
+       the page's h1, which is what a screen-reader user navigates to. The
+       label only added a second, vaguer way to find the same thing. */
     <section
-      className="storefront-hero-carousel"
-      aria-roledescription="carousel"
-      aria-label="Cosmic Beauty highlights"
-      tabIndex="0"
-      onKeyDown={(event) => {
-        if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-          event.preventDefault();
-          move(event.key === "ArrowRight" ? 1 : -1);
-        }
-      }}
-      onMouseEnter={() => setPaused(true)}
-      onMouseLeave={() => setPaused(false)}
-      onFocusCapture={() => setPaused(true)}
-      onBlurCapture={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget))
-          setPaused(false);
-      }}
+      className={`storefront-hero${managed ? " storefront-managed-hero" : ""}`}
     >
-      <div
-        className="storefront-hero-viewport"
-        onPointerDown={handlePointerDown}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={() => {
-          pointerStart.current = null;
-          setPaused(false);
-        }}
-      >
-        {slideCount ? (
-          <div
-            className="storefront-hero-track"
-            style={{ transform: `translateX(-${visibleIndex * 100}%)` }}
-          >
-            {slides.map((slide, index) => (
-              <div
-                key={`${slide.slug}-${slide.primaryImage.id}`}
-                className="storefront-hero-slide"
-                aria-hidden={index !== visibleIndex}
-              >
-                <img
-                  src={storefrontImageUrl(
-                    slide.primaryImage.id,
-                    "main",
-                    slide.primaryImage.version
-                  )}
-                  alt={slide.primaryImage.altText || slide.name}
-                  width="1800"
-                  height="760"
-                  loading={index === 0 ? "eager" : "lazy"}
-                  fetchPriority={index === 0 ? "high" : "auto"}
-                  draggable="false"
-                />
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="storefront-hero-placeholder" aria-hidden="true" />
-        )}
-      </div>
-
+      {artwork ? (
+        <img
+          className="storefront-hero-image"
+          src={artwork.src}
+          alt={artwork.alt}
+          width="2400"
+          height="1000"
+          fetchPriority="high"
+        />
+      ) : (
+        <div className="storefront-hero-placeholder" aria-hidden="true" />
+      )}
       <div className="storefront-hero-content">
-        {(homepage?.kicker ?? "AUTHENTIC BEAUTY, CURATED IN LEBANON") ? (
-          <p className="storefront-kicker">
-            {homepage?.kicker ?? "AUTHENTIC BEAUTY, CURATED IN LEBANON"}
-          </p>
-        ) : null}
-        <h1>{homepage?.heading ?? "COSMIC BEAUTY"}</h1>
-        {(homepage?.supportingText ??
-        "Makeup • Skincare • Haircare • Supplements • Body Care") ? (
-          <p className="plain-text-content">
-            {homepage?.supportingText ??
-              "Makeup • Skincare • Haircare • Supplements • Body Care"}
-          </p>
-        ) : null}
-        <Link
-          className="storefront-primary-action"
-          to={homepage?.ctaPath ?? "/shop"}
-        >
-          {homepage?.ctaLabel ?? "SHOP NOW"}
+        <p className="storefront-kicker">{copy.kicker}</p>
+        <h1>{copy.heading}</h1>
+        <p className="plain-text-content">{copy.supportingText}</p>
+        <Link className="storefront-primary-action" to={copy.ctaPath}>
+          {copy.ctaLabel}
         </Link>
       </div>
-
-      {slideCount > 1 ? (
-        <>
-          <div className="storefront-hero-controls">
-            <button
-              type="button"
-              aria-label="Previous hero slide"
-              onClick={() => move(-1)}
-            >
-              ←
-            </button>
-            <button
-              type="button"
-              aria-label="Next hero slide"
-              onClick={() => move(1)}
-            >
-              →
-            </button>
-          </div>
-          <div
-            className="storefront-hero-indicators"
-            aria-label="Choose hero slide"
-          >
-            {slides.map((slide, index) => (
-              <button
-                key={slide.slug}
-                type="button"
-                aria-label={`Show hero slide ${index + 1}`}
-                aria-current={index === visibleIndex ? "true" : undefined}
-                onClick={() => setActiveIndex(index)}
-              />
-            ))}
-          </div>
-        </>
-      ) : null}
     </section>
   );
 }

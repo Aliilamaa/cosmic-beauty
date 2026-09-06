@@ -12,3 +12,13 @@ export const markNotificationRead = (id) =>
 
 export const markAllNotificationsRead = () =>
   apiRequest("/api/admin/notifications/read-all", { method: "POST" });
+
+export const markNotificationUnread = (id) =>
+  apiRequest(`/api/admin/notifications/${encodeURIComponent(id)}/unread`, {
+    method: "PATCH",
+  });
+
+export const dismissNotification = (id) =>
+  apiRequest(`/api/admin/notifications/${encodeURIComponent(id)}/dismiss`, {
+    method: "POST",
+  });

@@ -1,14 +1,19 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import CategoryTreeEditor from "../components/CategoryTreeEditor.jsx";
 import {
   createCategory,
   deleteCategory,
   listCategories,
-  reorderCategories,
   setCategoryActive,
   updateCategory,
 } from "../services/catalogApi.js";
 import { isVersionConflict } from "../services/api.js";
+import { ToastContext } from "../hooks/useToast.js";
+import {
+  mutationErrorToast,
+  refreshWarningToast,
+  successToast,
+} from "../utils/mutationFeedback.js";
 
 function upsertCategory(categories, category) {
   const exists = categories.some((item) => item.id === category.id);
@@ -18,6 +23,14 @@ function upsertCategory(categories, category) {
 }
 
 export default function AdminCategoriesPage() {
+  /* Read through the context rather than useToast(), matching Brands: the
+     hook throws without a provider, and the status region below is what
+     actually announces every outcome, so a missing provider should degrade
+     rather than take the page down. announce:false for the same reason --
+     the toast repeats a sentence the live region has already spoken. */
+  const toast = useContext(ToastContext);
+  const showToast = (options) =>
+    toast?.showToast?.({ announce: false, ...options });
   const [categories, setCategories] = useState([]),
     [loading, setLoading] = useState(true),
     [hasLoaded, setHasLoaded] = useState(false),
@@ -93,12 +106,26 @@ export default function AdminCategoriesPage() {
       setHasLoaded(true);
       setError("");
       setErrorKind(null);
+      return true;
     } catch (refreshError) {
       setError(
         `The change was saved, but the latest categories could not be refreshed. ${refreshError.message}`
       );
       setErrorKind("refresh");
+      return false;
     }
+  }
+
+  /* One terminal toast per mutation, raised only once the refresh this flow
+     already performs has settled -- so a success is never claimed for a view
+     that failed to reload. */
+  async function finishWithFeedback(outcome, key) {
+    const refreshed = await refreshAfterMutation();
+    showToast(
+      refreshed
+        ? successToast(outcome, { key })
+        : refreshWarningToast(outcome, { key })
+    );
   }
 
   async function reloadLatest() {
@@ -119,12 +146,20 @@ export default function AdminCategoriesPage() {
         ? await updateCategory(id, body)
         : await createCategory(body);
       setCategories((current) => upsertCategory(current, category));
-      setMessage(id ? "Category updated." : "Category created.");
-      await refreshAfterMutation();
+      const outcome = id ? "Category updated." : "Category created.";
+      setMessage(outcome);
+      await finishWithFeedback(outcome, `category:${category.id}:save`);
       return { ok: true, item: category };
     } catch (mutationError) {
       setError(mutationError.message);
       setErrorKind(isVersionConflict(mutationError) ? "conflict" : "mutation");
+      showToast(
+        mutationErrorToast(
+          id ? "update the category" : "create the category",
+          mutationError,
+          { key: `category:${id ?? "new"}:save` }
+        )
+      );
       return { ok: false };
     } finally {
       finishMutation();
@@ -140,61 +175,20 @@ export default function AdminCategoriesPage() {
         item.version
       );
       setCategories((current) => upsertCategory(current, category));
-      setMessage(
-        `${category.name} ${category.isActive ? "reactivated" : "archived"}.`
-      );
-      await refreshAfterMutation();
+      const outcome = `${category.name} ${category.isActive ? "reactivated" : "archived"}.`;
+      setMessage(outcome);
+      await finishWithFeedback(outcome, `category:${category.id}:active`);
       return { ok: true, item: category };
     } catch (mutationError) {
       setError(mutationError.message);
       setErrorKind(isVersionConflict(mutationError) ? "conflict" : "mutation");
-      return { ok: false };
-    } finally {
-      finishMutation();
-    }
-  }
-
-  async function move(item, direction) {
-    if (busyRef.current) return { ok: false };
-    const siblings = categories
-        .filter((category) => category.parentId === item.parentId)
-        .sort(
-          (left, right) =>
-            left.displayOrder - right.displayOrder ||
-            left.name.localeCompare(right.name)
-        ),
-      index = siblings.findIndex((category) => category.id === item.id),
-      adjacent = siblings[index + direction];
-    if (!adjacent || !beginMutation()) return { ok: false };
-    const reordered = [...siblings];
-    [reordered[index], reordered[index + direction]] = [
-      reordered[index + direction],
-      reordered[index],
-    ];
-    try {
-      await reorderCategories(
-        item.parentId || null,
-        reordered.map((category) => ({
-          id: category.id,
-          version: category.version,
-        }))
-      );
-      const displayOrders = new Map(
-        reordered.map((category, order) => [category.id, order])
-      );
-      setCategories((current) =>
-        current.map((category) =>
-          displayOrders.has(category.id)
-            ? { ...category, displayOrder: displayOrders.get(category.id) }
-            : category
+      showToast(
+        mutationErrorToast(
+          `${item.isActive ? "archive" : "reactivate"} ${item.name}`,
+          mutationError,
+          { key: `category:${item.id}:active` }
         )
       );
-      setMessage("Category order updated.");
-      await refreshAfterMutation();
-      return { ok: true, item, direction };
-    } catch (mutationError) {
-      setError(mutationError.message);
-      setErrorKind(isVersionConflict(mutationError) ? "conflict" : "mutation");
       return { ok: false };
     } finally {
       finishMutation();
@@ -206,11 +200,20 @@ export default function AdminCategoriesPage() {
     try {
       await deleteCategory(item.id, item.version);
       setCategories((current) => current.filter(({ id }) => id !== item.id));
-      setMessage(`${item.name} permanently deleted.`);
+      const outcome = `${item.name} permanently deleted.`;
+      setMessage(outcome);
+      /* No refresh in this path to make the success conditional on: the row
+         is dropped locally and nothing is reloaded. */
+      showToast(successToast(outcome, { key: `category:${item.id}:delete` }));
       return { ok: true };
     } catch (mutationError) {
       setError(mutationError.message);
       setErrorKind(isVersionConflict(mutationError) ? "conflict" : "mutation");
+      showToast(
+        mutationErrorToast(`delete ${item.name}`, mutationError, {
+          key: `category:${item.id}:delete`,
+        })
+      );
       return { ok: false };
     } finally {
       finishMutation();
@@ -258,7 +261,6 @@ export default function AdminCategoriesPage() {
           busy={busy}
           onSave={save}
           onToggle={toggle}
-          onMove={move}
           onDelete={remove}
         />
       ) : null}

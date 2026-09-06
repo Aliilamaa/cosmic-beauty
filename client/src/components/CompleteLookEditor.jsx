@@ -303,6 +303,7 @@ const CompleteLookEditor = forwardRef(function CompleteLookEditor(
                 itemCount={selected.length}
                 label={item.name}
                 listId="complete-look"
+                surface
                 onMove={moveTo}
               />
             ) : null}

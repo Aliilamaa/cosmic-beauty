@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import AdminModal from "./AdminModal.jsx";
 import { createRequestId } from "../utils/catalogForm.js";
 
 const reasons = [
@@ -31,7 +32,6 @@ export default function InventoryAdjustmentDialog({
     [focusRevision, setFocusRevision] = useState(0),
     submitting = useRef(false),
     pendingFocus = useRef(null),
-    dialog = useRef(null),
     quantityInput = useRef(null),
     reasonInput = useRef(null),
     noteInput = useRef(null),
@@ -45,10 +45,9 @@ export default function InventoryAdjustmentDialog({
     setFocusRevision((current) => current + 1);
   }
 
-  useEffect(() => {
-    quantityInput.current?.focus();
-  }, []);
-
+  // AdminModal focuses initialFocusRef (quantityInput) on mount, so this
+  // dialog only needs to manage focus moves after that -- between its own
+  // fields on validation errors and retries.
   useEffect(() => {
     if (busy || !pendingFocus.current) return;
     const target =
@@ -63,28 +62,6 @@ export default function InventoryAdjustmentDialog({
     target.focus();
     if (document.activeElement === target) pendingFocus.current = null;
   }, [busy, error, focusRevision, frozenPayload]);
-
-  function handleKeyDown(event) {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      if (!busy) onCancel();
-      return;
-    }
-    if (event.key === "Tab") {
-      const controls = [
-        ...dialog.current.querySelectorAll("input,select,textarea,button"),
-      ].filter((control) => !control.disabled);
-      const first = controls[0],
-        last = controls.at(-1);
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last?.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first?.focus();
-      }
-    }
-  }
 
   function validatePayload() {
     const parsedChange = Number(quantityChange);
@@ -145,42 +122,28 @@ export default function InventoryAdjustmentDialog({
   }
 
   return (
-    <div
-      className="dialog-backdrop inventory-dialog-backdrop"
-      role="presentation"
+    <AdminModal
+      title={`Adjust inventory: ${accessibleItemLabel}`}
+      className="inventory-dialog"
+      busy={busy}
+      initialFocusRef={quantityInput}
+      describedBy="inventory-adjustment-summary inventory-adjustment-help"
+      onClose={onCancel}
     >
-      <form
-        ref={dialog}
-        className="dialog inventory-dialog"
-        noValidate
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="inventory-adjustment-title"
-        aria-describedby="inventory-adjustment-summary inventory-adjustment-help"
-        aria-busy={busy}
-        onSubmit={submit}
-        onKeyDown={handleKeyDown}
-      >
-        <h2 id="inventory-adjustment-title">
-          Adjust inventory: {accessibleItemLabel}
-        </h2>
-        <p id="inventory-adjustment-summary">
-          On hand: {item.onHandQuantity}; reserved: {item.reservedQuantity}.
-          Reserved quantity is read-only.
+      <p id="inventory-adjustment-summary">
+        On hand: {item.onHandQuantity}; reserved: {item.reservedQuantity}.
+        Reserved quantity is read-only.
+      </p>
+      <p id="inventory-adjustment-help">
+        Use a positive amount for received stock and a negative amount for
+        damaged or lost stock. Examples: +5 received, -2 damaged.
+      </p>
+      {error ? (
+        <p id="inventory-adjustment-error" className="form-error" role="alert">
+          {error}
         </p>
-        <p id="inventory-adjustment-help">
-          Use a positive amount for received stock and a negative amount for
-          damaged or lost stock. Examples: +5 received, -2 damaged.
-        </p>
-        {error ? (
-          <p
-            id="inventory-adjustment-error"
-            className="form-error"
-            role="alert"
-          >
-            {error}
-          </p>
-        ) : null}
+      ) : null}
+      <form noValidate onSubmit={submit}>
         <label>
           Signed quantity change
           <input
@@ -248,6 +211,6 @@ export default function InventoryAdjustmentDialog({
           </button>
         </div>
       </form>
-    </div>
+    </AdminModal>
   );
 }

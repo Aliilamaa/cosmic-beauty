@@ -11,6 +11,30 @@ import {
 
 const PAGE_SIZE = 25;
 
+/* Session-only: restores pagination, non-search filters and scroll position
+   when returning from the Product Editor via Back to Products, without
+   persisting anything beyond the tab's lifetime. Search is deliberately
+   excluded from restoration -- it always comes back empty. */
+const LIST_STATE_KEY = "admin-products-list-state";
+
+function readStoredListState() {
+  try {
+    const raw = sessionStorage.getItem(LIST_STATE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredListState(state) {
+  try {
+    sessionStorage.setItem(LIST_STATE_KEY, JSON.stringify(state));
+  } catch {
+    // Storage can be unavailable (private browsing, quota); losing the
+    // convenience of restored position is fine, the list still works.
+  }
+}
+
 function priceSummary(product) {
   const minimumValue = product.minimumPriceCents ?? product.minPriceCents,
     maximumValue = product.maximumPriceCents ?? product.maxPriceCents,
@@ -27,22 +51,47 @@ export default function AdminProductsPage() {
   const location = useLocation(),
     navigate = useNavigate(),
     [notice] = useState(() => location.state?.message || ""),
+    restoredState = useState(() => readStoredListState())[0],
     [products, setProducts] = useState([]),
     [categories, setCategories] = useState([]),
     [brands, setBrands] = useState([]),
-    [filters, setFilters] = useState({
-      search: "",
+    [filters, setFilters] = useState(() => ({
       status: "",
       categoryId: "",
       brandId: "",
       featured: "",
       stockState: "",
-    }),
-    [page, setPage] = useState(1),
+      ...restoredState?.filters,
+      search: "",
+    })),
+    [page, setPage] = useState(() => restoredState?.page || 1),
     [pagination, setPagination] = useState({ page: 1, totalPages: 1 }),
     [loading, setLoading] = useState(true),
     [error, setError] = useState(""),
-    requestSequence = useRef(0);
+    requestSequence = useRef(0),
+    restoredScrollRef = useRef(restoredState?.scrollY ?? null),
+    scrollPositionRef = useRef(0);
+
+  useEffect(() => {
+    function trackScroll() {
+      scrollPositionRef.current = window.scrollY;
+    }
+    window.addEventListener("scroll", trackScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", trackScroll);
+      writeStoredListState({
+        filters: { ...filters, search: undefined },
+        page,
+        scrollY: scrollPositionRef.current,
+      });
+    };
+  }, [filters, page]);
+
+  useEffect(() => {
+    if (loading || restoredScrollRef.current === null) return;
+    window.scrollTo({ top: restoredScrollRef.current });
+    restoredScrollRef.current = null;
+  }, [loading]);
 
   useEffect(() => {
     if (!location.state?.message) return;

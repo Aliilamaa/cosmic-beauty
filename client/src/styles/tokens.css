@@ -136,7 +136,11 @@
   /* -------------------------------------------------------------- layout
      Three widths replacing 18 ad-hoc containers. */
   --width-wide: 1440px;
-  --width-content: 1180px;
+  /* The reading width for section content. Backgrounds and the hero still
+     bleed to the viewport; what sits on them stops here, so a category row
+     does not stretch to arm's length on an ultra-wide monitor. 1280 is the
+     established desktop container step and sits mid-band for this design. */
+  --width-content: 1280px;
   --width-reading: 760px;
   --gutter: clamp(1rem, 3.5vw, 3rem);
 
@@ -157,6 +161,13 @@
      queries are deliberately left in place: each is converted by the phase
      that redesigns its page, where the change can be checked against a real
      layout instead of all at once with nothing to verify against. */
+
+  /* -------------------------------------------------------- admin chrome
+     The Admin top bar's height, shared because two layers need it: the bar
+     itself, and the phone toast stack that has to sit clear of it. Declared
+     at :root, not on .admin-shell, because the toast viewport is a sibling
+     of the shell and inherits nothing from it. */
+  --admin-topbar-height: 68px;
 
   /* ------------------------------------------------------------- z-index
      Seven layers replacing values scattered from 1 to 1200. Defined here

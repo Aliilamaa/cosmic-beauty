@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { ToastContext } from "../hooks/useToast.js";
+import {
+  mutationErrorToast,
+  refreshWarningToast,
+  successToast,
+  validationToast,
+} from "../utils/mutationFeedback.js";
 import { isVersionConflict } from "../services/api.js";
 import * as contentApi from "../services/adminContentApi.js";
 
@@ -134,6 +141,16 @@ function ImageEditor({
   onSaved,
   onConflict,
 }) {
+  /* The image operations persist on their own, so this child raises their
+     feedback -- with the sole exception of a version conflict, which is
+     handed up through onConflict and toasted once by the page. */
+  const toast = useContext(ToastContext);
+  const showToast = (options) =>
+    toast?.showToast?.({
+      key: `content:${target}:image`,
+      announce: false,
+      ...options,
+    });
   const [file, setFile] = useState(null);
   const [preview, setPreview] = useState("");
   const [decorative, setDecorative] = useState(current?.altText === "");
@@ -163,6 +180,10 @@ function ImageEditor({
       setPreview("");
       event.target.value = "";
       setError("Choose a JPEG, PNG, or WebP image no larger than 3 MiB.");
+      showToast({
+        tone: "warning",
+        message: `Couldn't use that file for the ${label.toLowerCase()}. Choose a JPEG, PNG, or WebP under 3 MiB.`,
+      });
       requestAnimationFrame(() => alertRef.current?.focus());
       return;
     }
@@ -173,11 +194,13 @@ function ImageEditor({
   async function upload() {
     if (!file) {
       setError("Choose an image first.");
+      showToast(validationToast(`save the ${label.toLowerCase()}`));
       requestAnimationFrame(() => alertRef.current?.focus());
       return;
     }
     if (!decorative && !altText.trim()) {
       setError("Describe meaningful images, or mark the image decorative.");
+      showToast(validationToast(`save the ${label.toLowerCase()}`));
       requestAnimationFrame(() => alertRef.current?.focus());
       return;
     }
@@ -195,13 +218,19 @@ function ImageEditor({
         altText: decorative ? "" : altText,
         expectedVersion: version,
       });
-      onSaved(result);
+      onSaved(result, current ? "replaced" : "uploaded");
       setFile(null);
       setPreview("");
     } catch (requestError) {
       if (isVersionConflict(requestError)) onConflict();
       else {
         setError(requestError.message);
+        showToast(
+          mutationErrorToast(
+            `${current ? "replace" : "upload"} the ${label.toLowerCase()}`,
+            requestError
+          )
+        );
         requestAnimationFrame(() => alertRef.current?.focus());
       }
     } finally {
@@ -214,12 +243,15 @@ function ImageEditor({
     setPending(true);
     setError("");
     try {
-      onSaved(await contentApi.removeContentImage(target, version));
+      onSaved(await contentApi.removeContentImage(target, version), "removed");
       requestAnimationFrame(() => fileRef.current?.focus());
     } catch (requestError) {
       if (isVersionConflict(requestError)) onConflict();
       else {
         setError(requestError.message);
+        showToast(
+          mutationErrorToast(`remove the ${label.toLowerCase()}`, requestError)
+        );
         requestAnimationFrame(() => alertRef.current?.focus());
       }
     } finally {
@@ -353,6 +385,12 @@ export default function AdminWebsiteContentPage() {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [conflict, setConflict] = useState(null);
+  /* The success line and the error line are both live regions here, so every
+     toast on this page is announce:false: the same sentence, made visible
+     rather than said twice. */
+  const toast = useContext(ToastContext);
+  const showToast = (options) =>
+    toast?.showToast?.({ announce: false, ...options });
   const errorRef = useRef(null);
   const conflictRef = useRef(null);
   const tabsRef = useRef([]);
@@ -446,9 +484,20 @@ export default function AdminWebsiteContentPage() {
     };
   }, []);
 
-  function showError(requestError) {
+  /* The two failure funnels for the page. `action` reads after "Couldn't".
+     Neither changes the existing focus move or the inline copy: the toast is
+     purely the glanceable summary of what they already say. */
+  function showError(requestError, action, key) {
     setError(requestError.message);
+    showToast(mutationErrorToast(action, requestError, { key }));
     requestAnimationFrame(() => errorRef.current?.focus());
+  }
+
+  /* Success funnel: one terminal toast per saved section, matching the
+     status line exactly. */
+  function report(text, key) {
+    setMessage(text);
+    showToast(successToast(text, { key }));
   }
 
   async function saveSection(section, event) {
@@ -475,12 +524,18 @@ export default function AdminWebsiteContentPage() {
         setAbout(editableAbout(result.about));
         setAboutBaseline(editableAbout(result.about));
       }
-      setMessage(
-        `${section === "homepage" ? "Homepage" : "About"} content saved.`
+      report(
+        `${section === "homepage" ? "Homepage" : "About"} content saved.`,
+        `content:${section}:save`
       );
     } catch (requestError) {
       if (isVersionConflict(requestError)) openConflict(section);
-      else showError(requestError);
+      else
+        showError(
+          requestError,
+          `save the ${section === "homepage" ? "Homepage" : "About"} content`,
+          `content:${section}:save`
+        );
     } finally {
       setPending("");
     }
@@ -498,29 +553,57 @@ export default function AdminWebsiteContentPage() {
         ...selected.draft,
         expectedVersion: selected.current?.version ?? 0,
       });
-      const refreshed = await contentApi.getPolicy(policySlug);
+      const key = `content:${policySlug}:publish`;
+      const published = `${result.policy.title} version ${result.policy.version} published.`;
+      /* The version-list reload is already part of this flow, but it happens
+         after the policy is published and cannot be undone. It used to sit
+         inside the same try, so a failed reload surfaced as a flat error on
+         a policy that had in fact gone live. It is now separated, and its
+         failure downgrades the outcome to a warning instead of denying it. */
+      let refreshed = null;
+      try {
+        refreshed = await contentApi.getPolicy(policySlug);
+      } catch {
+        refreshed = null;
+      }
       setPolicies((value) => ({
         ...value,
         [policySlug]: {
           ...value[policySlug],
           current: result.policy,
-          versions: refreshed.versions,
+          ...(refreshed ? { versions: refreshed.versions } : {}),
           baseline: value[policySlug].draft,
         },
       }));
-      setMessage(
-        `${result.policy.title} version ${result.policy.version} published.`
-      );
+      if (refreshed) report(published, key);
+      else {
+        setMessage(published);
+        showToast(refreshWarningToast(published, { key }));
+      }
     } catch (requestError) {
       if (isVersionConflict(requestError)) openConflict("policy");
-      else showError(requestError);
+      else
+        showError(
+          requestError,
+          `publish the ${selected.current?.title ?? "policy"}`,
+          `content:${policySlug}:publish`
+        );
     } finally {
       setPending("");
     }
   }
 
+  /* Every conflict on this page arrives here -- from a section save, a
+     publish, or an image operation handed up by ImageEditor -- so this is
+     the one place it is toasted. */
   function openConflict(section) {
     setConflict({ section, latest: null });
+    showToast({
+      tone: "warning",
+      message:
+        "Newer saved content is available. Your draft is untouched — refresh the snapshot and compare before saving again.",
+      key: `content:${section}:conflict`,
+    });
     requestAnimationFrame(() => conflictRef.current?.focus());
   }
 
@@ -534,7 +617,11 @@ export default function AdminWebsiteContentPage() {
             : (await contentApi.getPolicy(policySlug)).current;
       setConflict((value) => ({ ...value, latest }));
     } catch (requestError) {
-      showError(requestError);
+      showError(
+        requestError,
+        "refresh the saved snapshot",
+        "content:conflict:refresh"
+      );
     }
   }
 
@@ -599,11 +686,11 @@ export default function AdminWebsiteContentPage() {
         [policySlug]: { ...all[policySlug], historical: result.policy },
       }));
     } catch (requestError) {
-      showError(requestError);
+      showError(requestError, "load that version", "content:history:load");
     }
   }
 
-  function imageSaved(section, result) {
+  function imageSaved(section, result, outcome = "saved") {
     if (section === "homepage")
       setHomepageMeta((value) => ({
         ...value,
@@ -612,7 +699,7 @@ export default function AdminWebsiteContentPage() {
       }));
     else
       setAboutMeta((value) => ({ ...value, ...result, image: result.image }));
-    setMessage("Content image saved.");
+    report(`Content image ${outcome}.`, `content:${section}:image`);
   }
 
   const selectedPolicy = policies[policySlug];
@@ -786,7 +873,7 @@ export default function AdminWebsiteContentPage() {
           current={homepageMeta.heroImage}
           version={homepageMeta.version}
           disabled={Boolean(conflict)}
-          onSaved={(result) => imageSaved("homepage", result)}
+          onSaved={(result, outcome) => imageSaved("homepage", result, outcome)}
           onConflict={() => openConflict("homepage")}
         />
       </section>
@@ -835,7 +922,7 @@ export default function AdminWebsiteContentPage() {
           current={aboutMeta.image}
           version={aboutMeta.version}
           disabled={Boolean(conflict)}
-          onSaved={(result) => imageSaved("about", result)}
+          onSaved={(result, outcome) => imageSaved("about", result, outcome)}
           onConflict={() => openConflict("about")}
         />
       </section>

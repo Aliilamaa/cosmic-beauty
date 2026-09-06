@@ -1,4 +1,5 @@
 import { useState } from "react";
+import SortableHandle from "./SortableHandle.jsx";
 
 const withClientId = (fact) => ({
   ...fact,
@@ -23,11 +24,17 @@ export default function QuickFactsEditor({
     );
   }
 
-  function move(index, direction) {
+  /* Splice, not swap.
+     The old version exchanged the two positions, which is the same thing
+     as a move only when they are adjacent -- fine for the arrow buttons it
+     served, wrong for a drag that crosses several rows. */
+  function moveTo(from, to) {
+    if (from === to || to < 0) return;
     setItems((current) => {
+      if (to >= current.length) return current;
       const next = [...current],
-        target = index + direction;
-      [next[index], next[target]] = [next[target], next[index]];
+        [moved] = next.splice(from, 1);
+      next.splice(to, 0, moved);
       return next;
     });
   }
@@ -54,7 +61,13 @@ export default function QuickFactsEditor({
         </button>
       </div>
       {items.map((item, index) => (
-        <div className="repeat-row" key={item.clientId}>
+        <div
+          className="repeat-row"
+          key={item.clientId}
+          data-sort-list="quick-facts"
+          data-sort-id={item.clientId}
+          data-index={index}
+        >
           <input
             aria-label={`Fact ${index + 1} label`}
             placeholder="Label"
@@ -70,24 +83,20 @@ export default function QuickFactsEditor({
             onChange={(event) => change(index, "value", event.target.value)}
           />
           <div className="action-list">
-            <button
-              type="button"
-              className="secondary move-button"
-              aria-label={`Move fact ${index + 1} up`}
-              disabled={index === 0}
-              onClick={() => move(index, -1)}
-            >
-              <span aria-hidden="true">&#8593;</span>
-            </button>
-            <button
-              type="button"
-              className="secondary move-button"
-              aria-label={`Move fact ${index + 1} down`}
-              disabled={index === items.length - 1}
-              onClick={() => move(index, 1)}
-            >
-              <span aria-hidden="true">&#8595;</span>
-            </button>
+            {/* The up/down arrows are replaced by the same reorder mechanic
+                the rest of the editor uses: the row is the grab target, and
+                the control behind it keeps the keyboard path (Space to
+                lift, arrows to move, Escape to cancel) and the live
+                announcements. No glyph, no arrow pair. */}
+            <SortableHandle
+              itemId={item.clientId}
+              index={index}
+              itemCount={items.length}
+              label={item.label || `Fact ${index + 1}`}
+              listId="quick-facts"
+              surface
+              onMove={moveTo}
+            />
             <button
               type="button"
               className="danger"

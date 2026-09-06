@@ -43,5 +43,33 @@ export function createAdminNotificationController({
         next(error);
       }
     },
+    async markUnread(request, response, next) {
+      try {
+        response
+          .set("Cache-Control", "no-store")
+          .json(
+            await adminNotificationService.markUnread(
+              recipient(request),
+              request.params.id
+            )
+          );
+      } catch (error) {
+        next(error);
+      }
+    },
+    async dismiss(request, response, next) {
+      try {
+        response
+          .set("Cache-Control", "no-store")
+          .json(
+            await adminNotificationService.dismiss(
+              recipient(request),
+              request.params.id
+            )
+          );
+      } catch (error) {
+        next(error);
+      }
+    },
   };
 }

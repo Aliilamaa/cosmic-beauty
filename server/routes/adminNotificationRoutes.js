@@ -34,5 +34,17 @@ export function createAdminNotificationRoutes({
     csrfProtection,
     controller.markAllRead
   );
+  router.patch(
+    "/:id/unread",
+    requireTrustedOrigin,
+    csrfProtection,
+    controller.markUnread
+  );
+  router.post(
+    "/:id/dismiss",
+    requireTrustedOrigin,
+    csrfProtection,
+    controller.dismiss
+  );
   return router;
 }

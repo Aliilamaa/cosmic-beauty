@@ -34,6 +34,25 @@ export const deleteBrand = (id, version) =>
     method: "DELETE",
     body: { version },
   });
+/* Brand logo. Multipart, so expectedVersion travels as a string -- there is
+   no JSON coercion on this path and the server narrows a digits-only string
+   back to a number. Both endpoints return the full hydrated brand, and both
+   bump its version. */
+export function uploadBrandLogo(id, { file, altText = "", expectedVersion }) {
+  const body = new FormData();
+  body.append("image", file);
+  body.append("altText", altText);
+  body.append("expectedVersion", String(expectedVersion));
+  return apiRequest(`/api/admin/catalog/brands/${id}/logo`, {
+    method: "POST",
+    body,
+  });
+}
+export const removeBrandLogo = (id, expectedVersion) =>
+  apiRequest(`/api/admin/catalog/brands/${id}/logo`, {
+    method: "DELETE",
+    body: { expectedVersion },
+  });
 export const listProducts = (filters = {}) => {
   const query = new URLSearchParams(
     Object.entries(filters).filter(
@@ -165,5 +184,11 @@ export const restoreProductImage = (id, imageId, expectedVersion) =>
     method: "POST",
     body: { expectedVersion },
   });
+/* Admin preview for a persisted Brand logo.
+   Distinct from brandLogoImageUrl in storefrontApi.js, which is the public
+   route and deliberately serves ACTIVE brands only: an archived Brand keeps
+   its uploaded logo, and the Admin has to keep showing it. */
+export const adminBrandLogoImageUrl = (imageId, rendition = "thumbnail") =>
+  `${import.meta.env.VITE_API_URL}/api/admin/catalog/brands/images/${imageId}/${rendition}`;
 export const productImageUrl = (imageId, rendition = "thumbnail", version) =>
   `${import.meta.env.VITE_API_URL}/api/admin/catalog/images/${imageId}/${rendition}${Number.isInteger(version) ? `?v=${version}` : ""}`;

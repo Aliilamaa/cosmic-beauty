@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import BrandLogoGrid from "../components/BrandLogoGrid.jsx";
+import { hasStorefrontLogo } from "../utils/storefrontBrandLogo.js";
 import DiscoveryCarousel from "../components/DiscoveryCarousel.jsx";
 import HeroCarousel from "../components/HeroCarousel.jsx";
 import PageTitle from "../components/PageTitle.jsx";
 import StorefrontProductCard from "../components/StorefrontProductCard.jsx";
 import * as storefrontApi from "../services/storefrontApi.js";
+
 
 const EMPTY_LANDING = Object.freeze({
   categories: [],
@@ -59,6 +61,13 @@ export default function StorefrontLandingPage() {
   const categories = landing.categories
     .filter((category) => !category.parentSlug)
     .sort((left, right) => left.displayOrder - right.displayOrder);
+
+  // Asked here as well as inside BrandLogoGrid so the section can choose
+  // between the row and its empty state. The grid returns null when nothing
+  // matches, which would otherwise leave a heading standing over nothing --
+  // and this uses the grid's own upload-then-pack resolution, so a brand
+  // whose only logo is an upload still counts.
+  const matchedBrands = landing.brands.filter(hasStorefrontLogo);
 
   return (
     <>
@@ -167,20 +176,17 @@ export default function StorefrontLandingPage() {
               aria-labelledby="brands-heading"
             >
               <div className="storefront-section-heading">
-                <h2 id="brands-heading">Brands</h2>
+                <h2 id="brands-heading">BRANDS</h2>
               </div>
-              {/* Logos where the prepared pack has a matching asset; the
-                  existing name links carry every brand that does not, so no
-                  brand disappears because artwork is missing. */}
-              <BrandLogoGrid brands={landing.brands} />
-              {landing.brands.length ? (
-                <div className="storefront-brand-grid">
-                  {landing.brands.map((brand) => (
-                    <Link key={brand.slug} to={`/shop?brand=${brand.slug}`}>
-                      {brand.name}
-                    </Link>
-                  ))}
-                </div>
+              {/* Logos only. The name-tile grid that used to sit under this
+                  carried every brand without artwork, which meant the row a
+                  customer actually reads was a wall of set-in-Georgia text
+                  rather than the logos it was introducing. Brands without a
+                  matching asset are still reachable -- the category and
+                  search filters return them, and /shop?brand= still works --
+                  they are simply not advertised by a placeholder. */}
+              {matchedBrands.length ? (
+                <BrandLogoGrid brands={landing.brands} />
               ) : (
                 <p className="storefront-empty">
                   Our brand collection is coming soon.

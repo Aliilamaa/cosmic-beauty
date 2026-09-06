@@ -13,7 +13,6 @@ import {
   deleteCategory,
   listBrands,
   listCategories,
-  reorderCategories,
   setBrandActive,
   updateBrand,
   updateCategory,
@@ -23,7 +22,6 @@ vi.mock("../services/catalogApi.js", () => ({
   listCategories: vi.fn(),
   createCategory: vi.fn(),
   updateCategory: vi.fn(),
-  reorderCategories: vi.fn(),
   setCategoryActive: vi.fn(),
   listBrands: vi.fn(),
   createBrand: vi.fn(),
@@ -105,50 +103,10 @@ function BrandFocusHarness() {
   return <BrandEditor brands={brands} onSave={save} onToggle={toggle} />;
 }
 
-function CategoryReorderHarness() {
-  const [categories, setCategories] = useState([
-    ...orderedCategories,
-    {
-      id: "gamma",
-      name: "Gamma",
-      parentId: null,
-      displayOrder: 2,
-      version: 1,
-      isActive: true,
-    },
-  ]);
-  async function move(item, direction) {
-    const sorted = [...categories].sort(
-        (left, right) => left.displayOrder - right.displayOrder
-      ),
-      index = sorted.findIndex((candidate) => candidate.id === item.id);
-    [sorted[index], sorted[index + direction]] = [
-      sorted[index + direction],
-      sorted[index],
-    ];
-    setCategories(
-      sorted.map((candidate, displayOrder) => ({
-        ...candidate,
-        displayOrder,
-      }))
-    );
-    return { ok: true, item, direction };
-  }
-  return (
-    <CategoryTreeEditor
-      categories={categories}
-      onSave={vi.fn()}
-      onToggle={vi.fn()}
-      onMove={move}
-    />
-  );
-}
-
 beforeEach(() => {
   vi.clearAllMocks();
   listCategories.mockResolvedValue({ categories: orderedCategories });
   listBrands.mockResolvedValue({ brands: existingBrands });
-  reorderCategories.mockResolvedValue({});
 });
 
 it("permanently deletes an Archived Brand only after named confirmation", async () => {
@@ -277,10 +235,10 @@ it("announces a successful category mutation after authoritative refresh", async
   updateCategory.mockResolvedValue({ category: updated });
   render(<AdminCategoriesPage />);
   await user.click(await screen.findByRole("button", { name: "Edit Alpha" }));
-  const name = screen.getByLabelText("Name");
+  const name = screen.getByLabelText("Category name");
   await user.clear(name);
   await user.type(name, "Alpha Updated");
-  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.click(screen.getByRole("button", { name: "Save category" }));
   expect(updateCategory).toHaveBeenCalledWith("alpha", {
     name: "Alpha Updated",
     parentId: null,
@@ -312,7 +270,7 @@ it("creates a category with Enter without sending a version", async () => {
   createCategory.mockResolvedValue({ category: created });
   render(<AdminCategoriesPage />);
   await user.click(await screen.findByRole("button", { name: "Add category" }));
-  await user.type(screen.getByLabelText("Name"), "Gamma{Enter}");
+  await user.type(screen.getByLabelText("Category name"), "Gamma{Enter}");
   await waitFor(() =>
     expect(createCategory).toHaveBeenCalledWith({
       name: "Gamma",
@@ -383,14 +341,14 @@ it("preserves category form values and data after validation failure", async () 
   );
   render(<AdminCategoriesPage />);
   await user.click(await screen.findByRole("button", { name: "Edit Alpha" }));
-  const name = screen.getByLabelText("Name");
+  const name = screen.getByLabelText("Category name");
   await user.clear(name);
   await user.type(name, "Duplicate name");
-  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.click(screen.getByRole("button", { name: "Save category" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "Category name is already in use."
   );
-  expect(screen.getByLabelText("Name")).toHaveValue("Duplicate name");
+  expect(screen.getByLabelText("Category name")).toHaveValue("Duplicate name");
   expect(screen.getByText("Alpha")).toBeInTheDocument();
   expect(
     screen.queryByRole("button", { name: "Reload latest categories" })
@@ -411,19 +369,19 @@ it("preserves current data and the form through version-conflict Reload", async 
   );
   render(<AdminCategoriesPage />);
   await user.click(await screen.findByRole("button", { name: "Edit Alpha" }));
-  const name = screen.getByLabelText("Name");
+  const name = screen.getByLabelText("Category name");
   await user.clear(name);
   await user.type(name, "Local Alpha");
-  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.click(screen.getByRole("button", { name: "Save category" }));
   const reload = await screen.findByRole("button", {
     name: "Reload latest categories",
   });
-  expect(screen.getByLabelText("Name")).toHaveValue("Local Alpha");
+  expect(screen.getByLabelText("Category name")).toHaveValue("Local Alpha");
   expect(screen.getByText("Alpha")).toBeInTheDocument();
   await user.click(reload);
   expect(await screen.findByText("Server Alpha")).toBeInTheDocument();
-  expect(screen.getByLabelText("Name")).toHaveValue("Local Alpha");
-  expect(screen.getByLabelText("Name")).toHaveFocus();
+  expect(screen.getByLabelText("Category name")).toHaveValue("Local Alpha");
+  expect(screen.getByLabelText("Category name")).toHaveFocus();
   expect(
     screen.queryByRole("button", { name: "Reload latest categories" })
   ).not.toBeInTheDocument();
@@ -518,13 +476,6 @@ it("restores focus to the updated lifecycle control", async () => {
   ).toHaveFocus();
 });
 
-it("preserves logical category focus after reorder", async () => {
-  const user = userEvent.setup();
-  render(<CategoryReorderHarness />);
-  await user.click(screen.getByRole("button", { name: "Move Gamma up" }));
-  expect(screen.getByRole("button", { name: "Move Gamma up" })).toHaveFocus();
-});
-
 it("keeps a failed save open with focus inside the editor", async () => {
   const user = userEvent.setup();
   render(
@@ -545,10 +496,12 @@ it("keeps a failed save open with focus inside the editor", async () => {
   expect(save).toHaveFocus();
 });
 
-it("provides scoped Brand table semantics", () => {
+it("provides scoped Brand table semantics", async () => {
+  const user = userEvent.setup();
   render(
     <BrandEditor brands={existingBrands} onSave={vi.fn()} onToggle={vi.fn()} />
   );
+  await user.click(screen.getByRole("button", { name: "List view" }));
   expect(
     screen.getByRole("table", {
       name: "Brand names, product counts, statuses, and actions",
@@ -581,7 +534,6 @@ it("edits categories without hiding Admin product counts", async () => {
       ]}
       onSave={save}
       onToggle={vi.fn()}
-      onMove={vi.fn()}
     />
   );
   expect(
@@ -594,29 +546,16 @@ it("edits categories without hiding Admin product counts", async () => {
   expect(category).toHaveClass("tree-row");
   expect(category.querySelector(".category-row-content")).not.toBeNull();
   expect(actions).toHaveClass("category-row-actions");
-  expect(
-    within(actions).getByRole("button", { name: "Move Makeup up" })
-  ).toBeDisabled();
-  expect(
-    within(actions).getByRole("button", { name: "Move Makeup down" })
-  ).toBeDisabled();
+  /* Reordering by drag is gone entirely: no grab surface, no grip, no
+     move controls. Display order in the edit form is the only way to
+     reorder the tree now. */
+  expect(screen.queryByRole("button", { name: /Reorder Makeup/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Move Makeup/ })).toBeNull();
+  expect(category.querySelector(".drag-handle-surface")).toBeNull();
+  expect(category.querySelector(".category-grip")).toBeNull();
   await user.click(screen.getByRole("button", { name: "Edit Makeup" }));
-  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.click(screen.getByRole("button", { name: "Save category" }));
   expect(save).toHaveBeenCalled();
-});
-
-it("reorders a complete sibling set with one atomic request", async () => {
-  const user = userEvent.setup();
-  render(<AdminCategoriesPage />);
-  await user.click(await screen.findByRole("button", { name: "Move Beta up" }));
-  await waitFor(() =>
-    expect(reorderCategories).toHaveBeenCalledWith(null, [
-      { id: "beta", version: 4 },
-      { id: "alpha", version: 2 },
-    ])
-  );
-  expect(updateCategory).not.toHaveBeenCalled();
-  expect(screen.getByText("Category order updated.")).toBeInTheDocument();
 });
 
 it("preserves an archived brand and reports dependency failures", async () => {

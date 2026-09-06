@@ -6,30 +6,14 @@ import {
   validateVersion,
 } from "../utils/catalogValidation.js";
 import { recordAudit } from "./auditService.js";
+import {
+  BRAND_LOGO_COLUMNS,
+  BRAND_LOGO_JOIN,
+  hydrateBrand,
+  publicBrand,
+} from "./catalogBrandProjection.js";
 import { publicBrandSlugs } from "../utils/storefrontProjections.js";
 
-function publicBrand(row) {
-  return {
-    id: row.id,
-    name: row.name,
-    isActive: row.is_active,
-    version: row.version,
-    draftProductCount:
-      row.draft_product_count === undefined
-        ? undefined
-        : Number(row.draft_product_count ?? 0),
-    activeProductCount:
-      row.active_product_count === undefined
-        ? undefined
-        : Number(row.active_product_count ?? 0),
-    archivedProductCount:
-      row.archived_product_count === undefined
-        ? undefined
-        : Number(row.archived_product_count ?? 0),
-    archivedAt: row.archived_at,
-    updatedAt: row.updated_at,
-  };
-}
 
 function translate(error) {
   if (error instanceof AppError) throw error;
@@ -62,21 +46,27 @@ function versionConflict() {
   );
 }
 
-export function createCatalogBrandService({ pool }) {
+/* `brandImages` is optional so the service still constructs without an image
+   storage adapter -- the same degradation the content services already
+   allow. Without it a Brand carrying a logo cannot be deleted, because the
+   ON DELETE RESTRICT foreign key will refuse; that is the correct failure,
+   and it cannot happen in a deployment that has image storage configured. */
+export function createCatalogBrandService({ pool, brandImages = null }) {
   async function listBrands(filters = {}) {
     const search =
       typeof filters === "string"
         ? filters.trim()
         : String(filters.search ?? "").trim();
     const result = await pool.query(
-      `SELECT brand.*,
+      `SELECT brand.*, ${BRAND_LOGO_COLUMNS},
          count(product.id) FILTER (WHERE product.status='draft')::integer draft_product_count,
          count(product.id) FILTER (WHERE product.status='active')::integer active_product_count,
          count(product.id) FILTER (WHERE product.status='archived')::integer archived_product_count
        FROM catalog_brands brand
+       ${BRAND_LOGO_JOIN}
        LEFT JOIN catalog_products product ON product.brand_id=brand.id
        WHERE ($1='' OR brand.name ILIKE '%' || $1 || '%')
-       GROUP BY brand.id
+       GROUP BY brand.id, logo.id, logo.alt_text
        ORDER BY brand.normalized_name`,
       [search]
     );
@@ -101,7 +91,7 @@ export function createCatalogBrandService({ pool }) {
         `INSERT INTO catalog_brands
           (id,name,created_by_user_id,updated_by_user_id)
          VALUES ($1,$2,$3,$3)
-         RETURNING *`,
+         RETURNING id`,
         [id, value.name, actorUserId]
       );
       await recordAudit(client, {
@@ -110,8 +100,12 @@ export function createCatalogBrandService({ pool }) {
         targetType: "catalog_brand",
         targetId: id,
       });
+      /* Re-read through the shared logo-aware query rather than mapping the
+         INSERT's own row: RETURNING cannot join, so it could never carry the
+         logo. Same client, so this sees the uncommitted insert. */
+      const brand = await hydrateBrand(client, result.rows[0].id);
       await client.query("COMMIT");
-      return publicBrand(result.rows[0]);
+      return brand;
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
       translate(error);
@@ -131,7 +125,7 @@ export function createCatalogBrandService({ pool }) {
         `UPDATE catalog_brands
             SET name=$2,version=version+1,updated_at=now(),updated_by_user_id=$3
           WHERE id=$1 AND version=$4
-          RETURNING *`,
+          RETURNING id`,
         [id, value.name, actorUserId, value.version]
       );
       if (!result.rowCount) {
@@ -149,8 +143,9 @@ export function createCatalogBrandService({ pool }) {
         targetType: "catalog_brand",
         targetId: id,
       });
+      const brand = await hydrateBrand(client, id);
       await client.query("COMMIT");
-      return publicBrand(result.rows[0]);
+      return brand;
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
       translate(error);
@@ -191,7 +186,7 @@ export function createCatalogBrandService({ pool }) {
                 archived_by_user_id=CASE WHEN $2 THEN NULL::uuid ELSE $3::uuid END,
                 version=version+1,updated_at=now(),updated_by_user_id=$3
           WHERE id=$1 AND version=$4
-          RETURNING *`,
+          RETURNING id`,
         [id, active, actorUserId, version]
       );
       if (!result.rowCount) throw versionConflict();
@@ -201,8 +196,11 @@ export function createCatalogBrandService({ pool }) {
         targetType: "catalog_brand",
         targetId: id,
       });
+      /* Archive and reactivate never touch logo_image_id: the logo is
+         retained across the whole lifecycle and comes back intact. */
+      const brand = await hydrateBrand(client, id);
       await client.query("COMMIT");
-      return publicBrand(result.rows[0]);
+      return brand;
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
       translate(error);
@@ -241,6 +239,15 @@ export function createCatalogBrandService({ pool }) {
           "This Brand can’t be deleted because products are assigned to it. Reassign or unassign those products first.",
           "BRAND_DELETE_HAS_PRODUCTS"
         );
+      /* catalog_brands.logo_image_id is ON DELETE RESTRICT, so the logo has
+         to be detached before the row goes -- otherwise this DELETE fails
+         with a foreign-key violation that reads as an unrelated bug. Done on
+         this client, inside this transaction: detaching separately would
+         destroy the logo even if the delete below then failed. The files are
+         unlinked only after COMMIT. */
+      const obsoleteLogoKeys = brandImages
+        ? await brandImages.releaseForBrandDelete(client, id)
+        : [];
       const removed = await client.query(
         "DELETE FROM catalog_brands WHERE id=$1 AND version=$2",
         [id, version]
@@ -254,6 +261,7 @@ export function createCatalogBrandService({ pool }) {
         metadata: { name: brand.name },
       });
       await client.query("COMMIT");
+      if (obsoleteLogoKeys.length) await brandImages.cleanupNow(obsoleteLogoKeys);
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
       translate(error);

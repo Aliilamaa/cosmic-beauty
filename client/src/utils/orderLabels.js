@@ -4,6 +4,7 @@ const ORDER_STATUS_LABELS = Object.freeze({
   out_for_delivery: "Out for delivery",
   delivered: "Delivered",
   denied: "Denied",
+  cancelled: "Cancelled",
   refunded: "Refunded",
 });
 

@@ -1,10 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useLocation, useSearchParams } from "react-router-dom";
 import AdminIcon from "../components/AdminIcon.jsx";
+import AdminModal from "../components/AdminModal.jsx";
+import BackToOverviewLink from "../components/BackToOverviewLink.jsx";
 import CatalogFilters from "../components/CatalogFilters.jsx";
 import InventoryAdjustmentDialog from "../components/InventoryAdjustmentDialog.jsx";
 import InventoryHistoryDialog from "../components/InventoryHistoryDialog.jsx";
 import ProductThumbnail from "../components/ProductThumbnail.jsx";
+import { ToastContext } from "../hooks/useToast.js";
+import {
+  mutationErrorToast,
+  refreshWarningToast,
+  successToast,
+  validationToast,
+} from "../utils/mutationFeedback.js";
 import {
   adjustInventory,
   getInventoryHistory,
@@ -24,7 +33,11 @@ function stockStateLabel(stockState) {
 
 function stockStateFor(availableQuantity, effectiveLowStockThreshold) {
   if (availableQuantity === 0) return "sold_out";
-  if (availableQuantity <= effectiveLowStockThreshold) return "low_stock";
+  if (
+    effectiveLowStockThreshold !== null &&
+    availableQuantity <= effectiveLowStockThreshold
+  )
+    return "low_stock";
   return "in_stock";
 }
 
@@ -44,6 +57,18 @@ function setMappedRef(map, key, node) {
 }
 
 export default function AdminInventoryPage() {
+  /* Read through the context rather than useToast(): the hook throws when no
+     ToastProvider is mounted, which made this page impossible to render on
+     its own. The announcement region below is what actually announces every
+     outcome, so a missing provider degrades instead of crashing -- and for
+     the same reason every toast here is announce:false, a visual copy of a
+     sentence the live region has already spoken. */
+  const toast = useContext(ToastContext);
+  const showToast = useCallback(
+    (options) => toast?.showToast?.({ announce: false, ...options }),
+    [toast]
+  );
+  const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const urlStockState = searchParams.get("stockState");
   const [items, setItems] = useState([]),
@@ -93,7 +118,10 @@ export default function AdminInventoryPage() {
         next.delete("stockState");
         return next;
       },
-      { replace: true }
+      // This is itself a navigation (a replace), which by default drops
+      // location.state -- carrying it forward keeps fromOverview alive so
+      // BackToOverviewLink still renders after the URL is cleaned up.
+      { replace: true, state: location.state }
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -285,20 +313,43 @@ export default function AdminInventoryPage() {
           inventoryVersion: item.inventoryVersion + 1,
         };
       });
-      setAnnouncement(`Inventory for ${currentItem.sku} was updated.`);
+      const outcome = `Inventory for ${currentItem.sku} was updated.`;
+      setAnnouncement(outcome);
       setAdjusting(null);
       const refreshResult = await refreshInventory();
+      /* The write landed; the toast now reports whether the list the user is
+         looking at actually caught up. "stale" is not a failure -- it means a
+         newer load superseded this one, which will report for itself. */
+      const key = `inventory:${currentItem.variantId}:adjust`;
+      showToast(
+        refreshResult === "failed"
+          ? refreshWarningToast(outcome, { key })
+          : successToast(outcome, { key })
+      );
       if (operationToken === focusToken.current && refreshResult !== "stale")
         requestFocus({ kind: "adjust", variantId: currentItem.variantId });
     } catch (requestError) {
+      const key = `inventory:${currentItem.variantId}:adjust`;
       if (isAmbiguousRequestError(requestError)) {
         const ambiguousError = new Error(
           "The adjustment result could not be confirmed. Retry from this dialog to reuse the same protected request.",
           { cause: requestError }
         );
         ambiguousError.ambiguous = true;
+        /* Ambiguous, not failed: the adjustment may well have committed, so
+           this must not say it did not. The dialog keeps the retry path. */
+        showToast({
+          tone: "warning",
+          message: `Couldn't confirm the stock adjustment for ${currentItem.sku}. Retry from the dialog before adjusting again.`,
+          key,
+        });
         throw ambiguousError;
       }
+      showToast(
+        mutationErrorToast(`adjust stock for ${currentItem.sku}`, requestError, {
+          key,
+        })
+      );
       throw requestError;
     }
   }
@@ -354,6 +405,11 @@ export default function AdminInventoryPage() {
         setThresholdError(
           "Custom threshold must be a non-negative whole number."
         );
+        showToast(
+          validationToast(`update the low-stock threshold for ${item.sku}`, {
+            key: `inventory:${item.variantId}:threshold`,
+          })
+        );
         requestFocus({ kind: "threshold-custom" });
         return;
       }
@@ -380,19 +436,48 @@ export default function AdminInventoryPage() {
         variantVersion: response.version,
         productVersion: response.productVersion,
       }));
-      if (response.changed) {
-        setAnnouncement(`Low-stock threshold for ${item.sku} was updated.`);
-      }
+      const outcome = `Low-stock threshold for ${item.sku} was updated.`;
+      if (response.changed) setAnnouncement(outcome);
       setThresholdEditor(null);
       const refreshResult = await refreshInventory();
+      const key = `inventory:${item.variantId}:threshold`;
+      if (!response.changed) {
+        /* Submitting the value that was already stored is not a failure and
+           not a change. Saying so is more useful than silence, which would
+           read as the save having been dropped. */
+        showToast({
+          tone: "info",
+          message: `Low-stock threshold for ${item.sku} was already set to that value.`,
+          key,
+        });
+      } else {
+        showToast(
+          refreshResult === "failed"
+            ? refreshWarningToast(outcome, { key })
+            : successToast(outcome, { key })
+        );
+      }
       if (operationToken === focusToken.current && refreshResult !== "stale")
         requestFocus({ kind: "threshold-edit", variantId: item.variantId });
     } catch (requestError) {
       setThresholdError(requestError.message);
+      const key = `inventory:${item.variantId}:threshold`;
       if (isAmbiguousRequestError(requestError)) {
         setThresholdAmbiguous(true);
+        showToast({
+          tone: "warning",
+          message: `Couldn't confirm the low-stock threshold for ${item.sku}. Refresh to check the saved value.`,
+          key,
+        });
         requestFocus({ kind: "threshold-recovery" });
       } else {
+        showToast(
+          mutationErrorToast(
+            `update the low-stock threshold for ${item.sku}`,
+            requestError,
+            { key }
+          )
+        );
         requestFocus({ kind: "threshold-save" });
       }
     } finally {
@@ -507,12 +592,13 @@ export default function AdminInventoryPage() {
 
   return (
     <section className="panel inventory-page" aria-labelledby="inventory-title">
+      <BackToOverviewLink />
       <h2 ref={headingRef} id="inventory-title" tabIndex="-1">
         Inventory
       </h2>
       <p>
-        Available quantity is on hand minus reserved. The default low-stock
-        threshold is 5.
+        Available quantity is on hand minus reserved. A product only counts
+        as Low Stock once it has an explicitly saved threshold.
       </p>
       <CatalogFilters
         search={search}
@@ -601,9 +687,6 @@ export default function AdminInventoryPage() {
               </thead>
               <tbody>
                 {items.map((item) => {
-                  const editingThreshold =
-                      thresholdEditor?.variantId === item.variantId,
-                    accessibleLabel = inventoryItemLabel(item);
                   return (
                     <tr
                       key={item.variantId}
@@ -628,123 +711,11 @@ export default function AdminInventoryPage() {
                       <td>{item.reservedQuantity}</td>
                       <td>{item.availableQuantity}</td>
                       <td>
-                        {editingThreshold ? (
-                          <form
-                            className="inventory-threshold-editor"
-                            noValidate
-                            aria-busy={thresholdBusy}
-                            aria-describedby={
-                              thresholdError
-                                ? "inventory-threshold-help inventory-threshold-error"
-                                : "inventory-threshold-help"
-                            }
-                            onSubmit={(event) => saveThreshold(event, item)}
-                          >
-                            <p id="inventory-threshold-help">
-                              Default uses 5. Custom must be a non-negative
-                              whole number.
-                            </p>
-                            <label>
-                              Threshold mode for {item.sku}
-                              <select
-                                ref={thresholdModeRef}
-                                value={thresholdEditor.mode}
-                                disabled={thresholdBusy}
-                                onChange={(event) =>
-                                  setThresholdEditor((current) => ({
-                                    ...current,
-                                    mode: event.target.value,
-                                    value:
-                                      event.target.value === "default"
-                                        ? ""
-                                        : current.value,
-                                  }))
-                                }
-                              >
-                                <option value="default">Default (5)</option>
-                                <option value="custom">Custom</option>
-                              </select>
-                            </label>
-                            {thresholdEditor.mode === "custom" ? (
-                              <label>
-                                Custom threshold for {item.sku}
-                                <input
-                                  ref={thresholdCustomRef}
-                                  type="number"
-                                  min="0"
-                                  max={MAXIMUM_THRESHOLD}
-                                  step="1"
-                                  required
-                                  aria-invalid={Boolean(thresholdError)}
-                                  aria-describedby={
-                                    thresholdError
-                                      ? "inventory-threshold-help inventory-threshold-error"
-                                      : "inventory-threshold-help"
-                                  }
-                                  disabled={thresholdBusy}
-                                  value={thresholdEditor.value}
-                                  onChange={(event) =>
-                                    setThresholdEditor((current) => ({
-                                      ...current,
-                                      value: event.target.value,
-                                    }))
-                                  }
-                                />
-                              </label>
-                            ) : null}
-                            {thresholdError ? (
-                              <p
-                                id="inventory-threshold-error"
-                                className="form-error"
-                                role="alert"
-                              >
-                                {thresholdError}
-                              </p>
-                            ) : null}
-                            <div className="action-list">
-                              <button
-                                ref={thresholdSaveRef}
-                                type="submit"
-                                aria-label={`Save low-stock threshold for ${accessibleLabel}`}
-                                disabled={thresholdBusy}
-                              >
-                                {thresholdBusy ? "Saving..." : "Save threshold"}
-                              </button>
-                              <button
-                                type="button"
-                                className="secondary"
-                                aria-label={`Cancel low-stock threshold editing for ${accessibleLabel}`}
-                                disabled={thresholdBusy}
-                                onClick={() => cancelThresholdEdit(item)}
-                              >
-                                Cancel
-                              </button>
-                              {thresholdAmbiguous ? (
-                                <button
-                                  ref={thresholdRecoveryRef}
-                                  type="button"
-                                  className="secondary"
-                                  aria-label={`Refresh inventory after an uncertain threshold update for ${accessibleLabel}`}
-                                  disabled={loading || thresholdBusy}
-                                  onClick={() => void recoverThreshold(item)}
-                                >
-                                  Refresh Inventory
-                                </button>
-                              ) : null}
-                            </div>
-                          </form>
-                        ) : (
-                          <>
-                            <span>
-                              {item.lowStockThreshold === null
-                                ? "Default (5)"
-                                : `Custom (${item.lowStockThreshold})`}
-                            </span>
-                            <small className="block-muted">
-                              Effective: {item.effectiveLowStockThreshold}
-                            </small>
-                          </>
-                        )}
+                        <span>
+                          {item.lowStockThreshold === null
+                            ? "Not set"
+                            : item.lowStockThreshold}
+                        </span>
                       </td>
                       <td>
                         <span className={`inventory-state ${item.stockState}`}>
@@ -875,6 +846,126 @@ export default function AdminInventoryPage() {
           onClose={closeHistory}
         />
       ) : null}
+      {thresholdEditor
+        ? (() => {
+            const thresholdItem = items.find(
+              (item) => item.variantId === thresholdEditor.variantId
+            );
+            if (!thresholdItem) return null;
+            const accessibleLabel = inventoryItemLabel(thresholdItem);
+            return (
+              <AdminModal
+                title={`Low-stock threshold: ${accessibleLabel}`}
+                busy={thresholdBusy}
+                initialFocusRef={thresholdModeRef}
+                describedBy={
+                  thresholdError
+                    ? "inventory-threshold-help inventory-threshold-error"
+                    : "inventory-threshold-help"
+                }
+                onClose={() => cancelThresholdEdit(thresholdItem)}
+              >
+                <form
+                  noValidate
+                  onSubmit={(event) => saveThreshold(event, thresholdItem)}
+                >
+                  <p id="inventory-threshold-help">
+                    Not set means this item is never flagged Low Stock.
+                    Custom must be a non-negative whole number.
+                  </p>
+                  <label>
+                    Threshold mode for {thresholdItem.sku}
+                    <select
+                      ref={thresholdModeRef}
+                      value={thresholdEditor.mode}
+                      disabled={thresholdBusy}
+                      onChange={(event) =>
+                        setThresholdEditor((current) => ({
+                          ...current,
+                          mode: event.target.value,
+                          value:
+                            event.target.value === "default"
+                              ? ""
+                              : current.value,
+                        }))
+                      }
+                    >
+                      <option value="default">Not set</option>
+                      <option value="custom">Custom</option>
+                    </select>
+                  </label>
+                  {thresholdEditor.mode === "custom" ? (
+                    <label>
+                      Custom threshold for {thresholdItem.sku}
+                      <input
+                        ref={thresholdCustomRef}
+                        type="number"
+                        min="0"
+                        max={MAXIMUM_THRESHOLD}
+                        step="1"
+                        required
+                        aria-invalid={Boolean(thresholdError)}
+                        aria-describedby={
+                          thresholdError
+                            ? "inventory-threshold-help inventory-threshold-error"
+                            : "inventory-threshold-help"
+                        }
+                        disabled={thresholdBusy}
+                        value={thresholdEditor.value}
+                        onChange={(event) =>
+                          setThresholdEditor((current) => ({
+                            ...current,
+                            value: event.target.value,
+                          }))
+                        }
+                      />
+                    </label>
+                  ) : null}
+                  {thresholdError ? (
+                    <p
+                      id="inventory-threshold-error"
+                      className="form-error"
+                      role="alert"
+                    >
+                      {thresholdError}
+                    </p>
+                  ) : null}
+                  <div className="button-row">
+                    <button
+                      ref={thresholdSaveRef}
+                      type="submit"
+                      aria-label={`Save low-stock threshold for ${accessibleLabel}`}
+                      disabled={thresholdBusy}
+                    >
+                      {thresholdBusy ? "Saving..." : "Save threshold"}
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary"
+                      aria-label={`Cancel low-stock threshold editing for ${accessibleLabel}`}
+                      disabled={thresholdBusy}
+                      onClick={() => cancelThresholdEdit(thresholdItem)}
+                    >
+                      Cancel
+                    </button>
+                    {thresholdAmbiguous ? (
+                      <button
+                        ref={thresholdRecoveryRef}
+                        type="button"
+                        className="secondary"
+                        aria-label={`Refresh inventory after an uncertain threshold update for ${accessibleLabel}`}
+                        disabled={loading || thresholdBusy}
+                        onClick={() => void recoverThreshold(thresholdItem)}
+                      >
+                        Refresh Inventory
+                      </button>
+                    ) : null}
+                  </div>
+                </form>
+              </AdminModal>
+            );
+          })()
+        : null}
     </section>
   );
 }

@@ -59,6 +59,31 @@ export function createAdminUserController({ adminUserService, authConfig }) {
         next(error);
       }
     },
+    async changeName(request, response, next) {
+      try {
+        const user = await adminUserService.changeName({
+          userId: request.params.id,
+          name: request.body.name,
+          actorUserId: request.adminUser.id,
+        });
+        response.status(200).json({ user: publicUser(user) });
+      } catch (error) {
+        next(error);
+      }
+    },
+    async changeEmail(request, response, next) {
+      try {
+        const user = await adminUserService.changeEmail({
+          userId: request.params.id,
+          email: request.body.email,
+          currentPassword: request.body.currentPassword,
+          actorUserId: request.adminUser.id,
+        });
+        response.status(200).json({ user: publicUser(user) });
+      } catch (error) {
+        next(error);
+      }
+    },
     async create(request, response, next) {
       try {
         const result = await adminUserService.createUser({

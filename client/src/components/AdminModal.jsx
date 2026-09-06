@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useId, useRef } from "react";
 import { useDialogBehaviour } from "../hooks/useDialogBehaviour.js";
 
 /**
@@ -6,8 +6,14 @@ import { useDialogBehaviour } from "../hooks/useDialogBehaviour.js";
  * focus trap and focus restore, all via useDialogBehaviour. Every Admin
  * modal (Inventory, Users, Product Media/Options/Variants) mounts its own
  * content inside this rather than reimplementing the interaction.
+ *
+ * Passing `title` renders the shared header -- title text plus a close X --
+ * so every Admin modal shares one compact, minimal visual language instead
+ * of each screen hand-rolling its own heading and close control. `labelledBy`
+ * remains for the rare modal whose header genuinely doesn't fit this shape.
  */
 export default function AdminModal({
+  title,
   labelledBy,
   describedBy,
   size = "default",
@@ -19,6 +25,8 @@ export default function AdminModal({
 }) {
   const dialog = useRef(null);
   const fallbackFocus = useRef(null);
+  const generatedTitleId = useId();
+  const titleId = title ? generatedTitleId : labelledBy;
   const { handleKeyDown, handleBackdropMouseDown } = useDialogBehaviour({
     containerRef: dialog,
     initialFocusRef: initialFocusRef ?? fallbackFocus,
@@ -34,16 +42,12 @@ export default function AdminModal({
     >
       <section
         ref={dialog}
-        className={[
-          "dialog",
-          size === "wide" ? "dialog-wide" : "",
-          className,
-        ]
+        className={["dialog", size === "wide" ? "dialog-wide" : "", className]
           .filter(Boolean)
           .join(" ")}
         role="dialog"
         aria-modal="true"
-        aria-labelledby={labelledBy}
+        aria-labelledby={titleId}
         aria-describedby={describedBy}
         aria-busy={busy}
         onKeyDown={handleKeyDown}
@@ -51,7 +55,21 @@ export default function AdminModal({
         {initialFocusRef ? null : (
           <span ref={fallbackFocus} tabIndex={-1} className="visually-hidden" />
         )}
-        {children}
+        {title ? (
+          <div className="dialog-header">
+            <h2 id={titleId}>{title}</h2>
+            <button
+              type="button"
+              className="dialog-close"
+              aria-label="Close"
+              disabled={busy}
+              onClick={onClose}
+            >
+              &times;
+            </button>
+          </div>
+        ) : null}
+        <div className="dialog-body">{children}</div>
       </section>
     </div>
   );

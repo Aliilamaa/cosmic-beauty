@@ -5,6 +5,7 @@ export function startMaintenanceService({
   pool,
   imageCleanupService = null,
   contentImageCleanupService = null,
+  brandImageCleanupService = null,
   emailDeliveryService = null,
 }) {
   let cleanupRunning = false;
@@ -94,6 +95,19 @@ export function startMaintenanceService({
           }
         } catch {
           console.error("Content image cleanup failed");
+        }
+      }
+
+      if (brandImageCleanupService) {
+        try {
+          const result = await brandImageCleanupService.runBatch();
+          if (result.failures > 0) {
+            console.error(
+              `Brand logo cleanup deferred ${result.failures} retryable operation(s)`
+            );
+          }
+        } catch {
+          console.error("Brand logo cleanup failed");
         }
       }
 

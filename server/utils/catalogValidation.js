@@ -347,6 +347,23 @@ export function validateLowStockThresholdUpdate(input) {
     productVersion: validateVersion(input.productVersion),
   };
 }
+/* Brand logo multipart fields.
+
+   `expectedVersion` arrives as a string from a multipart body -- there is no
+   JSON coercion on that path -- so a digits-only string is narrowed to a
+   Number before validateVersion sees it. Anything else is passed through
+   untouched and rejected, rather than being coerced into a number that was
+   never sent. */
+export function validateBrandLogoFields(input) {
+  const raw = input?.expectedVersion;
+  return {
+    altText: text(input?.altText ?? "", "Alt text", 300, { optional: true }) ?? "",
+    version: validateVersion(
+      typeof raw === "string" && /^\d+$/u.test(raw) ? Number(raw) : raw
+    ),
+  };
+}
+
 export function validateVersion(value) {
   if (!Number.isInteger(value) || value < 1 || value > POSTGRES_INTEGER_MAX)
     fail("Version is required");

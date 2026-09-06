@@ -2,8 +2,8 @@ import { ADMIN_ROLES } from "../utils/adminPermissions.js";
 
 // How many rows each list section shows. Bounded by construction: the endpoint
 // takes no parameters, so a caller can never widen them.
-const RECENT_ORDER_LIMIT = 5;
-const LOW_STOCK_LIMIT = 5;
+const RECENT_ORDER_LIMIT = 10;
+const LOW_STOCK_LIMIT = 8;
 
 // Only the fields the dashboard needs. Deliberately narrower than the Orders
 // page projection: phone, email, delivery address and notes are dropped.

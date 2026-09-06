@@ -26,41 +26,57 @@ const TEMPORARY_UPLOAD_NAMES = Object.freeze({
     /^cosmic-product-image-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.upload$/i,
   content:
     /^cosmic-content-image-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.upload$/i,
+  brand:
+    /^cosmic-brand-logo-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.upload$/i,
 });
 const TRANSIENT_CLEANUP_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
 const CLEANUP_ATTEMPTS = 3;
 const CLEANUP_RETRY_DELAY_MS = 25;
 
+/* One row per upload profile. This was a `content ? … : …` ternary in every
+   field, which does not extend to a third caller; the strings below are the
+   existing ones moved, not reworded, so no client-visible code changes. */
+const PROFILE_ERRORS = Object.freeze({
+  product: {
+    noun: "Product images",
+    invalid: "INVALID_PRODUCT_IMAGE",
+    limit: "PRODUCT_IMAGE_UPLOAD_LIMIT",
+    mismatch: "PRODUCT_IMAGE_TYPE_MISMATCH",
+    output: "PRODUCT_IMAGE_TOO_LARGE",
+    cleanup: "PRODUCT_IMAGE_TEMP_CLEANUP_FAILED",
+  },
+  content: {
+    noun: "Content images",
+    invalid: "INVALID_CONTENT_IMAGE",
+    limit: "CONTENT_IMAGE_UPLOAD_LIMIT",
+    mismatch: "CONTENT_IMAGE_TYPE_MISMATCH",
+    output: "CONTENT_IMAGE_TOO_LARGE",
+    cleanup: "CONTENT_IMAGE_TEMP_CLEANUP_FAILED",
+  },
+  brand: {
+    noun: "Brand logos",
+    invalid: "INVALID_BRAND_LOGO",
+    limit: "BRAND_LOGO_UPLOAD_LIMIT",
+    mismatch: "BRAND_LOGO_TYPE_MISMATCH",
+    output: "BRAND_LOGO_TOO_LARGE",
+    cleanup: "BRAND_LOGO_TEMP_CLEANUP_FAILED",
+  },
+});
+
 function imageError(profile, kind = "invalid") {
-  const content = profile === "content";
-  const errors = {
-    invalid: [
-      "Upload a valid JPEG, PNG, or WebP image",
-      content ? "INVALID_CONTENT_IMAGE" : "INVALID_PRODUCT_IMAGE",
-    ],
-    limit: [
-      content
-        ? "Content images must be no larger than 3 MB"
-        : "Product images must be no larger than 3 MB",
-      content ? "CONTENT_IMAGE_UPLOAD_LIMIT" : "PRODUCT_IMAGE_UPLOAD_LIMIT",
-    ],
-    mismatch: [
-      "The uploaded file type does not match its image content",
-      content ? "CONTENT_IMAGE_TYPE_MISMATCH" : "PRODUCT_IMAGE_TYPE_MISMATCH",
-    ],
-    output: [
-      "The processed image cannot meet the required size limit",
-      content ? "CONTENT_IMAGE_TOO_LARGE" : "PRODUCT_IMAGE_TOO_LARGE",
-    ],
-    cleanup: [
-      "Temporary image cleanup failed",
-      content
-        ? "CONTENT_IMAGE_TEMP_CLEANUP_FAILED"
-        : "PRODUCT_IMAGE_TEMP_CLEANUP_FAILED",
-    ],
+  const codes = PROFILE_ERRORS[profile];
+  const messages = {
+    invalid: "Upload a valid JPEG, PNG, or WebP image",
+    limit: `${codes.noun} must be no larger than 3 MB`,
+    mismatch: "The uploaded file type does not match its image content",
+    output: "The processed image cannot meet the required size limit",
+    cleanup: "Temporary image cleanup failed",
   };
-  const [message, code] = errors[kind];
-  return new AppError(kind === "cleanup" ? 500 : 422, message, code);
+  return new AppError(
+    kind === "cleanup" ? 500 : 422,
+    messages[kind],
+    codes[kind]
+  );
 }
 
 function resolveTemporaryUploadPath(input, errorFactory, profile) {
@@ -220,6 +236,13 @@ export function processContentImage(input, { declaredMimeType = null } = {}) {
   return processImage(input, { declaredMimeType, profile: "content" });
 }
 
+/* Brand logos run the identical pipeline -- magic-byte format detection, the
+   decode-pixel ceiling, EXIF rotation baked in, re-encode to WebP at the same
+   1600/480 and 500KB/100KB budgets. Only the error codes differ. */
+export function processBrandLogo(input, { declaredMimeType = null } = {}) {
+  return processImage(input, { declaredMimeType, profile: "brand" });
+}
+
 function cleanupFailure(profile, cause) {
   const error = imageError(profile, "cleanup");
   if (cause) {
@@ -264,4 +287,8 @@ export function removeImageUploadTemporaryFile(file, options = {}) {
 
 export function removeContentImageUploadTemporaryFile(file, options = {}) {
   return removeTemporaryFile(file, { ...options, profile: "content" });
+}
+
+export function removeBrandLogoUploadTemporaryFile(file, options = {}) {
+  return removeTemporaryFile(file, { ...options, profile: "brand" });
 }

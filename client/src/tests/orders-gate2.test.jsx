@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -68,7 +68,8 @@ const detail = {
   ],
 };
 
-function renderDetail(role = "admin") {
+function renderDetail(role = "admin", override = null) {
+  if (override) ordersApi.getOrder.mockResolvedValue(override);
   return render(
     <AuthContext.Provider value={{ user: { role }, loading: false }}>
       <MemoryRouter initialEntries={[`/admin/orders/${order.id}`]}>
@@ -145,7 +146,10 @@ describe("Orders list and detail", () => {
     expect(await screen.findByText("No matching Orders.")).toBeInTheDocument();
   });
 
-  it("renders immutable snapshots, Custom Set components, and history read-only for Staff", async () => {
+  it("renders immutable snapshots and Custom Set components, and lets Staff fulfil but not touch money", async () => {
+    // Staff now drive fulfilment (Confirm/Cancel/dispatch/delivery); only
+    // Mark Paid and Refund stay Admin-only. The fixture Order is `placed`,
+    // so Staff should see Confirm and nothing money-related.
     renderDetail("staff");
     expect(await screen.findByText("Moon Serum")).toBeInTheDocument();
     expect(screen.getByText("Size: 100 ml")).toBeInTheDocument();
@@ -153,12 +157,16 @@ describe("Orders list and detail", () => {
     expect(
       screen.getByRole("heading", { name: "History" })
     ).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Deny" })).toBeNull();
-    expect(screen.getByText(/Read-only access/i)).toBeInTheDocument();
+    expect(
+      await screen.findByRole("button", { name: "Confirm" })
+    ).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Cancel Order" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Mark Paid" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Refund/i })).toBeNull();
+    expect(screen.queryByText(/Read-only access/i)).toBeNull();
   });
 
-  it("submits Admin transitions with expectedVersion and confirms Deny", async () => {
+  it("submits Admin transitions with expectedVersion", async () => {
     const user = userEvent.setup();
     renderDetail();
     await screen.findByText("Moon Serum");
@@ -169,16 +177,55 @@ describe("Orders list and detail", () => {
         status: "confirmed",
       })
     );
+  });
 
-    await user.click(screen.getByRole("button", { name: "Deny" }));
-    expect(screen.getByRole("dialog")).toHaveTextContent(
-      "Denying this Order will return its reserved stock to inventory."
+  it("offers Cancel Order only once confirmed, and submits an optional trimmed reason", async () => {
+    const user = userEvent.setup();
+    renderDetail("admin", {
+      ...detail,
+      order: { ...order, status: "confirmed" },
+    });
+    await screen.findByText("Moon Serum");
+    expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Cancel Order" }));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent(
+      "Cancelling returns its stock to inventory."
     );
-    await user.click(screen.getByRole("button", { name: "Deny Order" }));
+    await user.type(
+      within(dialog).getByLabelText("Reason (optional)"),
+      "  Customer changed their mind  "
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "Cancel Order" })
+    );
     await waitFor(() =>
       expect(ordersApi.updateOrderStatus).toHaveBeenCalledWith(order.id, {
         expectedVersion: 3,
-        status: "denied",
+        status: "cancelled",
+        reason: "Customer changed their mind",
+      })
+    );
+  });
+
+  it("cancels with a blank reason as null, and the mutation still succeeds", async () => {
+    const user = userEvent.setup();
+    renderDetail("admin", {
+      ...detail,
+      order: { ...order, status: "confirmed" },
+    });
+    await user.click(
+      await screen.findByRole("button", { name: "Cancel Order" })
+    );
+    const dialog = screen.getByRole("dialog");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Cancel Order" })
+    );
+    await waitFor(() =>
+      expect(ordersApi.updateOrderStatus).toHaveBeenCalledWith(order.id, {
+        expectedVersion: 3,
+        status: "cancelled",
       })
     );
   });

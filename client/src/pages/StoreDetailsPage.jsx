@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import FormField from "../components/FormField.jsx";
 import {
   getStoreDetails,
   saveStoreDetails,
 } from "../services/storeDetailsApi.js";
 import { centsToDollars, dollarsToCents } from "../utils/money.js";
+import { ToastContext } from "../hooks/useToast.js";
+import { mutationErrorToast, successToast } from "../utils/mutationFeedback.js";
 
 const emptyForm = {
   supportEmail: "",
@@ -15,6 +17,9 @@ const emptyForm = {
   outsideFee: "",
 };
 export default function StoreDetailsPage() {
+  /* Read through the context so the page still renders without a provider,
+     matching the other Admin surfaces. */
+  const toast = useContext(ToastContext);
   const [form, setForm] = useState(emptyForm);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -53,8 +58,22 @@ export default function StoreDetailsPage() {
         outsideBeirutDeliveryFeeCents: dollarsToCents(form.outsideFee),
       });
       setMessage("Store Details saved.");
+      /* The success line above is a plain paragraph, not a live region, so
+         unlike the other surfaces this toast is the only announcement of the
+         outcome and is left to announce. There is no reload in this flow to
+         make the success conditional on, and no partial outcome: the save is
+         a single request that either commits or does not. */
+      toast?.showToast?.(
+        successToast("Store Details saved.", { key: "store-details:save" })
+      );
     } catch (requestError) {
       setError(requestError.message);
+      toast?.showToast?.(
+        mutationErrorToast("save Store Details", requestError, {
+          key: "store-details:save",
+          announce: false,
+        })
+      );
     }
   }
   return (

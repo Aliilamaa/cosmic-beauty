@@ -33,12 +33,14 @@ vi.mock("../services/storefrontApi.js", () => ({
   placeOrder: vi.fn(),
   storefrontImageUrl: (id, rendition, version) =>
     `/images/${id}/${rendition}?v=${version}`,
+  brandLogoImageUrl: (id, rendition = "thumbnail") =>
+    `/brand-images/${id}/${rendition}`,
 }));
 
 const read = (relative) =>
   readFileSync(fileURLToPath(new URL(relative, import.meta.url)), "utf8");
-const STOREFRONT = read("../styles/storefront.css");
-const TOKENS = read("../styles/tokens.css");
+const STOREFRONT = read("../styles/storefront.css").replaceAll("\r\n", "\n");
+const TOKENS = read("../styles/tokens.css").replaceAll("\r\n", "\n");
 
 function rule(css, selector) {
   const start = css.indexOf(`\n${selector} {`);
@@ -868,7 +870,10 @@ describe("homepage brand logos", () => {
     expect(screen.queryByRole("link", { name: /view all brands/i })).toBeNull();
   });
 
-  it("degrades to the brand name when one asset fails to load", () => {
+  it("removes a tile rather than showing its name when its only source fails", () => {
+    // The storefront's Brand row is logo-only: a name tile is a different
+    // design it does not use, so an exhausted source chain hides the tile
+    // instead -- never a broken-image icon, never text standing in.
     render(
       <MemoryRouter>
         <BrandLogoGrid
@@ -881,11 +886,106 @@ describe("homepage brand logos", () => {
     );
     const broken = screen.getByRole("link", { name: "Shop Rare Beauty" });
     fireEvent.error(broken.querySelector("img"));
-    expect(broken).toHaveTextContent("Rare Beauty");
+    expect(screen.queryByRole("link", { name: "Shop Rare Beauty" })).toBeNull();
     // The rest of the section is untouched.
     expect(
       screen.getByRole("link", { name: "Shop The Ordinary" })
     ).toBeVisible();
+  });
+
+  const withLogo = (slug, name, imageId) => ({
+    slug,
+    name,
+    logo: imageId ? { id: imageId, altText: "" } : null,
+  });
+
+  it("shows the persisted upload for a brand that has one", () => {
+    render(
+      <MemoryRouter>
+        <BrandLogoGrid
+          brands={[withLogo("the-ordinary", "The Ordinary", "img-1")]}
+        />
+      </MemoryRouter>
+    );
+    const img = screen
+      .getByRole("link", { name: "Shop The Ordinary" })
+      .querySelector("img");
+    expect(img).toHaveAttribute("src", "/brand-images/img-1/thumbnail");
+  });
+
+  it("shows the uploaded logo over a matching pack asset", () => {
+    // the-ordinary has a real pack asset; the upload must still win.
+    render(
+      <MemoryRouter>
+        <BrandLogoGrid
+          brands={[withLogo("the-ordinary", "The Ordinary", "img-2")]}
+        />
+      </MemoryRouter>
+    );
+    const img = screen
+      .getByRole("link", { name: "Shop The Ordinary" })
+      .querySelector("img");
+    expect(img).toHaveAttribute("src", "/brand-images/img-2/thumbnail");
+  });
+
+  it("falls back to the pack match when there is no persisted upload", () => {
+    render(
+      <MemoryRouter>
+        <BrandLogoGrid
+          brands={[withLogo("the-ordinary", "The Ordinary", null)]}
+        />
+      </MemoryRouter>
+    );
+    const img = screen
+      .getByRole("link", { name: "Shop The Ordinary" })
+      .querySelector("img");
+    expect(img.getAttribute("src")).not.toMatch(/^\/brand-images\//);
+    expect(img).toHaveAttribute("src", brandLogoUrl("the-ordinary"));
+  });
+
+  it("omits a brand with neither an upload nor a pack match, never a text tile", () => {
+    const { container } = render(
+      <MemoryRouter>
+        <BrandLogoGrid
+          brands={[withLogo("cerave-not-in-pack", "CeraVe", null)]}
+        />
+      </MemoryRouter>
+    );
+    expect(container.querySelector(".storefront-brand-logos")).toBeNull();
+    expect(screen.queryByText("CeraVe")).toBeNull();
+  });
+
+  it("falls back to the pack match when an uploaded logo fails to load", () => {
+    render(
+      <MemoryRouter>
+        <BrandLogoGrid
+          brands={[withLogo("the-ordinary", "The Ordinary", "img-broken")]}
+        />
+      </MemoryRouter>
+    );
+    const tile = screen.getByRole("link", { name: "Shop The Ordinary" });
+    fireEvent.error(tile.querySelector("img"));
+    expect(tile.querySelector("img")).toHaveAttribute(
+      "src",
+      brandLogoUrl("the-ordinary")
+    );
+    // Still one tile, still a real image -- not a broken-image icon and no
+    // second failure loop once the pack source is showing.
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  });
+
+  it("omits the tile once every source in the chain has failed", () => {
+    render(
+      <MemoryRouter>
+        <BrandLogoGrid
+          brands={[withLogo("cerave-not-in-pack", "CeraVe", "img-only-source")]}
+        />
+      </MemoryRouter>
+    );
+    const tile = screen.getByRole("link", { name: "Shop CeraVe" });
+    fireEvent.error(tile.querySelector("img"));
+    expect(screen.queryByRole("link", { name: "Shop CeraVe" })).toBeNull();
+    expect(screen.queryByText("CeraVe")).toBeNull();
   });
 
   it("renders nothing rather than an empty shell when no brand has an asset", () => {

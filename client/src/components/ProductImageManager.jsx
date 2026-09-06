@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useContext,
   forwardRef,
   useEffect,
   useImperativeHandle,
@@ -8,9 +9,16 @@ import {
   useState,
 } from "react";
 
+import { ToastContext } from "../hooks/useToast.js";
+import {
+  mutationErrorToast,
+  refreshWarningToast,
+  successToast,
+} from "../utils/mutationFeedback.js";
 import { isVersionConflict } from "../services/api.js";
 import ConfirmActionDialog from "./ConfirmActionDialog.jsx";
 import SortableHandle from "./SortableHandle.jsx";
+import { MAX_IMAGES, sourceFileError } from "../utils/productImages.js";
 import {
   archiveProductImage,
   productImageUrl,
@@ -20,18 +28,18 @@ import {
   uploadProductImage,
 } from "../services/catalogApi.js";
 
-const MAX_IMAGES = 6;
-const MAX_SOURCE_BYTES = 3 * 1024 * 1024;
-const ACCEPTED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+/* The cap and the file rules now live in utils/productImages.js, shared with
+   the staged queue that collects images before a product exists. Two copies
+   of "6" would have drifted the first time either changed. The value itself
+   is unchanged. */
 
-function sourceFileError(file, label = "Image") {
-  if (!ACCEPTED_IMAGE_TYPES.has(file?.type)) {
-    return `${label} must be a JPEG, PNG, or WebP image.`;
-  }
-  if (file.size > MAX_SOURCE_BYTES)
-    return `${label} must be no larger than 3 MB.`;
-  return "";
-}
+/* Verb phrases for the failure toast, written to read after "Couldn't". */
+const MEDIA_ACTION_LABEL = {
+  upload: "upload the image",
+  archive: "archive the image",
+  restore: "restore the image",
+  reorder: "save the gallery order",
+};
 
 function sortImages(images) {
   return [...images].sort((left, right) => {
@@ -57,14 +65,35 @@ const ProductImageManager = forwardRef(function ProductImageManager(
     onConflict,
     onOrderDirtyChange,
     successAnnouncement = null,
+    onDone = null,
   },
   ref
 ) {
+  /* Media feedback is raised from here because these operations persist
+     immediately and the editor above has no way to know their outcome. The
+     one exception is a version conflict, which is handed up through
+     onConflict and toasted by the editor -- so this component must not also
+     toast it, or the same conflict would arrive twice.
+
+     announce:false throughout: the status region and the role="alert" below
+     already speak every one of these sentences. */
+  const toast = useContext(ToastContext);
+  const showMediaToast = (options) =>
+    toast?.showToast?.({
+      key: `product:${product.id}:media`,
+      announce: false,
+      ...options,
+    });
   const [images, setImages] = useState(() => sortImages(product.images ?? []));
   const [productVersion, setProductVersion] = useState(product.version);
   const [pendingFiles, setPendingFiles] = useState([]);
   const [replacement, setReplacement] = useState(null);
   const [pendingRemoval, setPendingRemoval] = useState(null);
+  /* Presentation-only state for the redesigned modal: which tab is showing,
+     and which card's overflow menu is open. Neither touches the gallery
+     data, the mutations, or when they save. */
+  const [activeTab, setActiveTab] = useState("active");
+  const [openMenuId, setOpenMenuId] = useState(null);
   const [operation, setOperation] = useState(null);
   const [successMessage, setSuccessMessage] = useState(
     () => successAnnouncement?.message ?? ""
@@ -86,6 +115,7 @@ const ProductImageManager = forwardRef(function ProductImageManager(
   const editButtonRefs = useRef(new Map());
   const replaceButtonRefs = useRef(new Map());
   const moveButtonRefs = useRef(new Map());
+  const actionButtonRefs = useRef(new Map());
   const archiveButtonRefs = useRef(new Map());
   const restoreButtonRefs = useRef(new Map());
 
@@ -142,16 +172,19 @@ const ProductImageManager = forwardRef(function ProductImageManager(
   );
 
   const firstStableGalleryAction = useCallback(() => {
+    if (activeTab === "archived") {
+      return (
+        archivedImages
+          .map((image) => restoreButtonRefs.current.get(image.id))
+          .find(Boolean) || fileInputRef.current
+      );
+    }
     return (
       activeImages
-        .map((image) => editButtonRefs.current.get(image.id))
-        .find(Boolean) ||
-      archivedImages
-        .map((image) => restoreButtonRefs.current.get(image.id))
-        .find(Boolean) ||
-      fileInputRef.current
+        .map((image) => actionButtonRefs.current.get(image.id))
+        .find(Boolean) || fileInputRef.current
     );
-  }, [activeImages, archivedImages]);
+  }, [activeImages, activeTab, archivedImages]);
 
   const resolveFocus = useCallback(
     (request) => {
@@ -160,11 +193,11 @@ const ProductImageManager = forwardRef(function ProductImageManager(
       if (request.kind === "refresh") return refreshButtonRef.current;
       if (request.kind === "stable") return firstStableGalleryAction();
       if (request.kind === "upload") {
-        return editButtonRefs.current.get(imageId) || fileInputRef.current;
+        return actionButtonRefs.current.get(imageId) || fileInputRef.current;
       }
       if (request.kind === "edit") {
         return (
-          editButtonRefs.current.get(imageId) || firstStableGalleryAction()
+          actionButtonRefs.current.get(imageId) || firstStableGalleryAction()
         );
       }
       if (request.kind === "edit-field") {
@@ -183,7 +216,7 @@ const ProductImageManager = forwardRef(function ProductImageManager(
         return (
           (requested && !requested.disabled ? requested : null) ||
           (alternate && !alternate.disabled ? alternate : null) ||
-          editButtonRefs.current.get(imageId) ||
+          actionButtonRefs.current.get(imageId) ||
           firstStableGalleryAction()
         );
       }
@@ -192,7 +225,7 @@ const ProductImageManager = forwardRef(function ProductImageManager(
           ...(request.nextIds ?? []),
           ...(request.previousIds ?? []),
         ]
-          .map((id) => editButtonRefs.current.get(id))
+          .map((id) => actionButtonRefs.current.get(id))
           .find(Boolean);
         return (
           restoreButtonRefs.current.get(imageId) ||
@@ -204,28 +237,27 @@ const ProductImageManager = forwardRef(function ProductImageManager(
         if (request.action === "archive") {
           return (
             archiveButtonRefs.current.get(imageId) ||
-            restoreButtonRefs.current.get(imageId) ||
-            editButtonRefs.current.get(imageId) ||
+            actionButtonRefs.current.get(imageId) ||
             firstStableGalleryAction()
           );
         }
         if (request.action === "restore") {
           return (
             restoreButtonRefs.current.get(imageId) ||
-            editButtonRefs.current.get(imageId) ||
+            actionButtonRefs.current.get(imageId) ||
             firstStableGalleryAction()
           );
         }
         if (request.action === "replace") {
           return (
             replaceButtonRefs.current.get(imageId) ||
-            editButtonRefs.current.get(imageId) ||
+            actionButtonRefs.current.get(imageId) ||
             firstStableGalleryAction()
           );
         }
         if (request.action === "edit-alt") {
           return (
-            editButtonRefs.current.get(imageId) || firstStableGalleryAction()
+            actionButtonRefs.current.get(imageId) || firstStableGalleryAction()
           );
         }
         if (request.action === "reorder") {
@@ -316,21 +348,40 @@ const ProductImageManager = forwardRef(function ProductImageManager(
     if (isVersionConflict(error)) {
       setConflictPending(true);
       setMutationError("");
+      /* Handed up rather than toasted here: the editor owns conflict
+         recovery, and toasting from both layers would double the message. */
       onConflict?.(error, origin);
       return;
     }
     setMutationError(
       error?.message || "The image change could not be completed."
     );
+    const action =
+      MEDIA_ACTION_LABEL[origin?.action] ?? "save the image change";
     if (isAmbiguousFailure(error)) {
       setVerificationNeeded(true);
+      /* Ambiguous, not failed: the write may have landed. Saying it failed
+         would invite a duplicate upload or a second archive. */
+      showMediaToast({
+        tone: "warning",
+        message: `Couldn't confirm whether the image change was saved. Refresh the gallery to check before trying again.`,
+      });
       requestFocus({ kind: "refresh" });
     } else {
+      showMediaToast(mutationErrorToast(action, error));
       requestFocus(validationFocus || origin);
     }
   }
 
-  async function refreshAfterSuccess(focusRequest, durableSuccessMessage = "") {
+  /* The single terminal point for a media operation that committed. The
+     gallery reload is already part of every one of these flows, so the toast
+     waits for it: a plain success over a gallery that failed to refresh
+     would point at thumbnails that no longer match the server. */
+  async function refreshAfterSuccess(
+    focusRequest,
+    durableSuccessMessage = "",
+    outcome = durableSuccessMessage
+  ) {
     setOperation({ type: "refresh" });
     try {
       await onChanged({
@@ -344,9 +395,11 @@ const ProductImageManager = forwardRef(function ProductImageManager(
       setVerificationNeeded(false);
       setConflictPending(false);
       requestFocus(focusRequest);
+      if (outcome) showMediaToast(successToast(outcome));
       return true;
     } catch (error) {
       if (durableSuccessMessage) setSuccessMessage(durableSuccessMessage);
+      if (outcome) showMediaToast(refreshWarningToast(outcome));
       setRefreshError(
         error?.message ||
           "The change succeeded, but the latest gallery could not be refreshed."
@@ -454,9 +507,12 @@ const ProductImageManager = forwardRef(function ProductImageManager(
       );
     } catch (error) {
       if (uploadedCount > 0) {
-        setSuccessMessage(
-          `${uploadedCount} of ${batch.length} images uploaded successfully. The remaining files are ready to retry.`
-        );
+        const partial = `${uploadedCount} of ${batch.length} images uploaded successfully. The remaining files are ready to retry.`;
+        setSuccessMessage(partial);
+        /* Shares the media key, so it replaces the flat failure toast
+           reportMutationError is about to raise: part of the batch did
+           commit, and an error card alone would hide that. */
+        showMediaToast({ tone: "warning", message: partial });
       }
       reportMutationError(
         error,
@@ -514,7 +570,11 @@ const ProductImageManager = forwardRef(function ProductImageManager(
         )
       );
       setReplacement(null);
-      await refreshAfterSuccess({ kind: "edit", imageId: result.image.id });
+      await refreshAfterSuccess(
+        { kind: "edit", imageId: result.image.id },
+        "",
+        replacement.file ? "Image replaced." : "Image alt text updated."
+      );
     } catch (error) {
       reportMutationError(
         error,
@@ -546,15 +606,15 @@ const ProductImageManager = forwardRef(function ProductImageManager(
         .map((entry, displayOrder) => ({ ...entry, displayOrder }));
       setProductVersion(result.productVersion);
       setImages(sortImages([...nextActive, result.image, ...archivedImages]));
+      setActiveTab("archived");
       setSuccessMessage(
         imageSummary(nextActive, "Image archived successfully.", index === 0)
       );
-      await refreshAfterSuccess({
-        kind: "archive-complete",
-        imageId: image.id,
-        nextIds,
-        previousIds,
-      });
+      await refreshAfterSuccess(
+        { kind: "archive-complete", imageId: image.id, nextIds, previousIds },
+        "",
+        "Image archived."
+      );
     } catch (error) {
       reportMutationError(error, {
         kind: "action",
@@ -585,10 +645,15 @@ const ProductImageManager = forwardRef(function ProductImageManager(
           )
         )
       );
+      setActiveTab("active");
       setSuccessMessage(
         imageSummary(nextActive, "Image restored successfully.")
       );
-      await refreshAfterSuccess({ kind: "edit", imageId: image.id });
+      await refreshAfterSuccess(
+        { kind: "edit", imageId: image.id },
+        "",
+        "Image restored."
+      );
     } catch (error) {
       reportMutationError(error, {
         kind: "action",
@@ -654,11 +719,11 @@ const ProductImageManager = forwardRef(function ProductImageManager(
           index === 0 || target === 0
         )
       );
-      await refreshAfterSuccess({
-        kind: "reorder",
-        imageId: movedImage.id,
-        direction,
-      });
+      await refreshAfterSuccess(
+        { kind: "reorder", imageId: movedImage.id, direction },
+        "",
+        "Gallery order updated."
+      );
     } catch (error) {
       reportMutationError(error, {
         kind: "action",
@@ -690,19 +755,47 @@ const ProductImageManager = forwardRef(function ProductImageManager(
       aria-labelledby="product-images-heading"
       aria-describedby="product-images-count"
     >
-      <div className="section-heading-row product-images-heading-row">
-        <div>
-          <p className="eyebrow">Product media</p>
-          <h2 id="product-images-heading">Product images</h2>
+      {/* AdminModal already renders the visible "Manage product media"
+          title, so this heading carries the region's accessible name only.
+          Keeping it (rather than deleting it with the old heading block)
+          preserves the labelling every assistive-technology path and test
+          relies on, while the visible hierarchy comes from the tabs. */}
+      <h2 id="product-images-heading" className="visually-hidden">
+        Product images
+      </h2>
+      <div className="media-modal-toolbar">
+        <div className="media-modal-tabs" role="tablist" aria-label="Media">
+          <button
+            type="button"
+            role="tab"
+            className="media-modal-tab"
+            aria-selected={activeTab === "active"}
+            onClick={() => {
+              setActiveTab("active");
+              setOpenMenuId(null);
+            }}
+          >
+            Product images
+          </button>
+          <button
+            type="button"
+            role="tab"
+            className="media-modal-tab"
+            aria-selected={activeTab === "archived"}
+            onClick={() => {
+              setActiveTab("archived");
+              setOpenMenuId(null);
+            }}
+          >
+            Archived images
+            {archivedImages.length ? ` (${archivedImages.length})` : ""}
+          </button>
         </div>
-        <p id="product-images-count" className="status-chip">
-          {activeImages.length} of {MAX_IMAGES} active images. Maximum{" "}
-          {MAX_IMAGES}.
-        </p>
       </div>
-      <p className="block-muted">
-        Image uploads, edits, replacements, removals, and restores are saved
-        immediately. Gallery ordering is saved with the global Save button.
+      <p className="media-modal-hint">
+        Upload, reorder, and manage your product images. Uploads, edits,
+        replacements, removals and restores are saved automatically; gallery
+        order is saved with the global Save button.
       </p>
 
       <p
@@ -751,7 +844,7 @@ const ProductImageManager = forwardRef(function ProductImageManager(
         </button>
       ) : null}
 
-      {product.status !== "archived" ? (
+      {product.status !== "archived" && activeTab === "active" ? (
         <form
           className="stack-form product-image-upload"
           onSubmit={uploadPending}
@@ -805,22 +898,30 @@ const ProductImageManager = forwardRef(function ProductImageManager(
       ) : null}
 
       <section
-        className="product-image-gallery"
+        className="media-modal-section"
+        hidden={activeTab !== "active"}
         aria-labelledby="active-product-images-heading"
         aria-busy={galleryBusy}
       >
-        <h3 id="active-product-images-heading">Active gallery order</h3>
+        {/* The heading is kept for the region's accessible name but is no
+            longer a visible band across the modal: the tab already says
+            which set of images this is, and "Active gallery order" spelled
+            out above a grid that plainly shows the order was the single
+            largest piece of the old clutter. */}
+        <h3 id="active-product-images-heading" className="visually-hidden">
+          Active gallery order
+        </h3>
         {activeImages.length === 0 ? <p>No active product images.</p> : null}
         {activeImages.length > 0 ? (
           <ol
-            className="image-grid"
+            className="media-modal-grid"
             aria-labelledby="active-product-images-heading"
             aria-describedby="product-images-count"
           >
             {activeImages.map((image, index) => (
               <li
                 key={image.id}
-                className="image-card"
+                className={`media-modal-card${index === 0 ? " is-primary" : ""}`}
                 data-sort-list="product-images"
                 data-sort-id={image.id}
                 data-index={index}
@@ -828,31 +929,28 @@ const ProductImageManager = forwardRef(function ProductImageManager(
                 <article
                   aria-label={`Gallery image ${index + 1}: ${image.altText}`}
                 >
-                  <div className="image-renditions">
-                    <figure>
-                      <img
-                        src={productImageUrl(image.id, "main", image.version)}
-                        alt={image.altText}
-                      />
-                      <figcaption>Main preview</figcaption>
-                    </figure>
-                    <figure aria-hidden="true">
-                      <img
-                        src={productImageUrl(
-                          image.id,
-                          "thumbnail",
-                          image.version
-                        )}
-                        alt=""
-                      />
-                      <figcaption>Thumbnail</figcaption>
-                    </figure>
-                  </div>
-                  <div className="product-image-card-content">
-                    {index === 0 ? <strong>Primary image</strong> : null}
-                    <p>{image.altText}</p>
-                    {product.status !== "archived" ? (
-                      <div className="inline-actions product-image-actions">
+                  <figure>
+                    <img
+                      src={productImageUrl(image.id, "main", image.version)}
+                      alt={image.altText}
+                    />
+                  </figure>
+                  {product.status !== "archived" ? (
+                    <div className="media-modal-card-overlay">
+                      {/* Top-left: the primary badge, plus the reorder
+                          control. The reference shows the badge in place of
+                          the handle on the first card, but dropping the
+                          handle there would leave the primary image the one
+                          image that cannot be moved, so both are shown and
+                          the badge simply leads. The handle is still
+                          SortableHandle: Space-to-lift, arrow keys and the
+                          live announcements are untouched. */}
+                      <span className="media-modal-overlay-button-group">
+                        {index === 0 ? (
+                          <span className="media-modal-primary-badge">
+                            Primary
+                          </span>
+                        ) : null}
                         {onOrderDirtyChange ? (
                           <SortableHandle
                             ref={(node) =>
@@ -868,10 +966,11 @@ const ProductImageManager = forwardRef(function ProductImageManager(
                             label={image.altText}
                             listId="product-images"
                             disabled={mutationBlocked}
+                            surface
                             onMove={moveImage}
                           />
                         ) : (
-                          <>
+                          <span className="media-modal-overlay-button-group">
                             <button
                               ref={(node) =>
                                 setMappedRef(
@@ -881,7 +980,7 @@ const ProductImageManager = forwardRef(function ProductImageManager(
                                 )
                               }
                               type="button"
-                              className="move-button"
+                              className="media-modal-overlay-button"
                               aria-label={`Move ${image.altText} up`}
                               disabled={index === 0 || mutationBlocked}
                               onClick={() => moveImageImmediately(index, -1)}
@@ -897,7 +996,7 @@ const ProductImageManager = forwardRef(function ProductImageManager(
                                 )
                               }
                               type="button"
-                              className="move-button"
+                              className="media-modal-overlay-button"
                               aria-label={`Move ${image.altText} down`}
                               disabled={
                                 index === activeImages.length - 1 ||
@@ -907,44 +1006,100 @@ const ProductImageManager = forwardRef(function ProductImageManager(
                             >
                               ↓
                             </button>
-                          </>
+                          </span>
                         )}
+                      </span>
+                      {/* Top-right: one overflow menu carrying the four
+                          actions that used to be four full-width buttons
+                          stacked under every thumbnail. Same handlers, same
+                          aria-labels, same immediate-save behaviour. */}
+                      <span className="media-modal-menu-wrap">
                         <button
                           ref={(node) =>
-                            setMappedRef(editButtonRefs, image.id, node)
+                            setMappedRef(actionButtonRefs, image.id, node)
                           }
                           type="button"
+                          className="media-modal-overlay-button"
+                          aria-haspopup="menu"
+                          aria-expanded={openMenuId === image.id}
+                          aria-label={`Actions for ${image.altText}`}
                           disabled={mutationBlocked}
-                          aria-label={`Edit alt text for ${image.altText}`}
-                          onClick={() => openEditor(image, "edit")}
-                        >
-                          Edit alt text
-                        </button>
-                        <button
-                          ref={(node) =>
-                            setMappedRef(replaceButtonRefs, image.id, node)
+                          onClick={() =>
+                            setOpenMenuId((current) =>
+                              current === image.id ? null : image.id
+                            )
                           }
-                          type="button"
-                          disabled={mutationBlocked}
-                          aria-label={`Replace ${image.altText}`}
-                          onClick={() => openEditor(image, "replace")}
                         >
-                          Replace
+                          ⋮
                         </button>
-                        <button
-                          ref={(node) =>
-                            setMappedRef(archiveButtonRefs, image.id, node)
-                          }
-                          type="button"
-                          aria-label={`Remove ${image.altText} from gallery`}
-                          disabled={mutationBlocked}
-                          onClick={() => setPendingRemoval({ image, index })}
-                        >
-                          Remove from gallery
-                        </button>
-                      </div>
-                    ) : null}
-                  </div>
+                        {openMenuId === image.id ? (
+                          <div className="media-modal-menu" role="menu">
+                            {index !== 0 ? (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                disabled={mutationBlocked}
+                                aria-label={`Set ${image.altText} as the primary image`}
+                                onClick={() => {
+                                  setOpenMenuId(null);
+                                  moveImage(index, 0);
+                                }}
+                              >
+                                Set as primary
+                              </button>
+                            ) : null}
+                            <button
+                              ref={(node) =>
+                                setMappedRef(editButtonRefs, image.id, node)
+                              }
+                              type="button"
+                              role="menuitem"
+                              disabled={mutationBlocked}
+                              aria-label={`Edit alt text for ${image.altText}`}
+                              onClick={() => {
+                                setOpenMenuId(null);
+                                openEditor(image, "edit");
+                              }}
+                            >
+                              Edit alt text
+                            </button>
+                            <button
+                              ref={(node) =>
+                                setMappedRef(replaceButtonRefs, image.id, node)
+                              }
+                              type="button"
+                              role="menuitem"
+                              disabled={mutationBlocked}
+                              aria-label={`Replace ${image.altText}`}
+                              onClick={() => {
+                                setOpenMenuId(null);
+                                openEditor(image, "replace");
+                              }}
+                            >
+                              Replace
+                            </button>
+                            <button
+                              ref={(node) =>
+                                setMappedRef(archiveButtonRefs, image.id, node)
+                              }
+                              type="button"
+                              role="menuitem"
+                              className="danger-item"
+                              aria-label={`Remove ${image.altText} from gallery`}
+                              disabled={mutationBlocked}
+                              onClick={() => {
+                                setOpenMenuId(null);
+                                setPendingRemoval({ image, index });
+                              }}
+                            >
+                              Remove from gallery
+                            </button>
+                          </div>
+                        ) : null}
+                      </span>
+                    </div>
+                  ) : null}
+                  <p className="media-modal-card-alt">{image.altText}</p>
                 </article>
               </li>
             ))}
@@ -1033,12 +1188,18 @@ const ProductImageManager = forwardRef(function ProductImageManager(
         </form>
       ) : null}
 
+      {/* The recovery path, now its own tab rather than a <details> wedged
+          under the gallery. Same list, same Restore action and the same
+          guards on it. */}
       <section
-        className="archived-images"
+        className="archived-images media-modal-section"
+        hidden={activeTab !== "archived"}
         aria-labelledby="archived-product-images-heading"
         aria-busy={galleryBusy}
       >
-        <h3 id="archived-product-images-heading">Archived images</h3>
+        <h3 id="archived-product-images-heading" className="visually-hidden">
+          Archived images
+        </h3>
         {archivedImages.length === 0 ? (
           <p>No archived product images.</p>
         ) : null}
@@ -1072,6 +1233,22 @@ const ProductImageManager = forwardRef(function ProductImageManager(
           </ul>
         ) : null}
       </section>
+      {/* The footer count. It carries the exact capacity sentence rather
+          than a bare total because #product-images-count is the gallery's
+          aria-describedby target: the merchant hears how many images there
+          are AND how many more are allowed. */}
+      <div className="media-modal-footer">
+        <p id="product-images-count" className="media-modal-count">
+          {activeTab === "archived"
+            ? `${archivedImages.length} archived image${archivedImages.length === 1 ? "" : "s"}`
+            : `${activeImages.length} of ${MAX_IMAGES} active images. Maximum ${MAX_IMAGES}.`}
+        </p>
+        {onDone ? (
+          <button type="button" disabled={mutationBlocked} onClick={onDone}>
+            Done
+          </button>
+        ) : null}
+      </div>
       {pendingRemoval ? (
         <ConfirmActionDialog
           title={`Remove ${pendingRemoval.image.altText} from the gallery?`}

@@ -293,9 +293,21 @@ export default function StorefrontProductPage() {
       !product.customSetGroups?.length ||
       Object.keys(componentSelections).length ===
         product.customSetGroups.length);
+  /* Whole-product sold out.
+
+     `product.available` is the server's one authoritative availability
+     boolean (derived from PUBLIC_AVAILABLE_QUANTITY_SQL, which already
+     understands simple products, Ready Sets, Custom Sets and the sum across
+     a configurable product's variants). For a configurable product it is
+     false only when no variant is sellable, so this never overrides the
+     per-variation logic below -- it only covers the case where there is
+     nothing left to choose. `=== false` because the field is null when the
+     figure is not an integer, and null must not read as sold out. */
+  const soldOut = product.available === false;
   const available =
-    product.sellableMode !== "configurable" ||
-    exactVariation?.available === true;
+    !soldOut &&
+    (product.sellableMode !== "configurable" ||
+      exactVariation?.available === true);
   /**
    * The absolute quantity this page may offer for whatever is selected right
    * now, or null while the selection is still incomplete.
@@ -432,6 +444,11 @@ export default function StorefrontProductPage() {
                 </Link>
               ) : null}
               <h1>{product.name}</h1>
+              {soldOut ? (
+                <p className="storefront-product-soldout" role="status">
+                  SOLD OUT
+                </p>
+              ) : null}
               <div
                 className="storefront-product-detail-price"
                 aria-live="polite"
@@ -622,9 +639,19 @@ export default function StorefrontProductPage() {
                   quantityCeiling === 0
                 }
                 onClick={addToCart}
-                aria-label={`Add ${product.name} to cart`}
+                aria-label={
+                  soldOut
+                    ? `${product.name} is sold out`
+                    : `Add ${product.name} to cart`
+                }
               >
-                <span>Add</span> <span>{effectivePrice}</span>
+                {soldOut ? (
+                  <span>Sold out</span>
+                ) : (
+                  <>
+                    <span>Add</span> <span>{effectivePrice}</span>
+                  </>
+                )}
               </button>
               {product.quickFacts.length ? (
                 <dl className="storefront-quick-facts">

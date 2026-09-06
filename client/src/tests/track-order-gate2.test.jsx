@@ -278,4 +278,35 @@ describe("public Track Order", () => {
     expect(screen.getByLabelText("Phone number")).toHaveValue("");
     await waitFor(() => expect(tracking).toHaveFocus());
   });
+
+  it("uses the terminal Cancelled timeline for the new cancelled status", async () => {
+    // Distinct from the legacy denied case above: this is a genuinely
+    // cancelled Order (server value "cancelled"), which must read exactly
+    // the same to the customer -- one word, terminal, no further steps.
+    const user = userEvent.setup();
+    storefrontApi.trackOrder.mockResolvedValue({
+      order: {
+        ...trackedOrder,
+        status: "cancelled",
+        statusLabel: "Cancelled",
+        timeline: [
+          trackedOrder.timeline[0],
+          {
+            step: "cancelled",
+            label: "Cancelled",
+            state: "complete",
+            occurredAt: "2026-08-30T11:00:00.000Z",
+          },
+        ],
+      },
+    });
+    renderPage();
+    await enterLookup(user);
+    await user.click(screen.getByRole("button", { name: "Track Order" }));
+    expect(
+      await screen.findByRole("heading", { name: "Cancelled" })
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Delivered")).toBeNull();
+    expect(screen.queryByText("Out for delivery")).toBeNull();
+  });
 });

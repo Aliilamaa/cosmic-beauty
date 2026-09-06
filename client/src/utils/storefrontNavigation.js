@@ -10,8 +10,18 @@
  * same reason a book's spine does not list every chapter.
  */
 
-/** How many roots sit inline in the full desktop bar before More takes over. */
-export const MAX_INLINE_ROOTS = 5;
+/**
+ * How many roots sit inline in the full desktop bar before More takes over.
+ *
+ * Three, not five. The header is a centred wordmark flanked by two equal
+ * tracks, so the bar's budget is half the row minus the wordmark -- roughly
+ * 480px at 1280 and 560px at the 1440 cap, not the whole left half. Five
+ * roots plus Shop, More and About Us measured past 600px, which is what
+ * pushed the wordmark off centre and collided with it. Nothing is lost: the
+ * remaining roots move into the existing More disclosure, which is the
+ * behaviour that already exists for a large taxonomy.
+ */
+export const MAX_INLINE_ROOTS = 3;
 
 /** Active roots in the order the Admin configured, each with its children. */
 export function rootsWithChildren(categories = []) {

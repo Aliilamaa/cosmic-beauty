@@ -268,6 +268,8 @@ test("Orders survive concurrency and roll back cleanly under stock pressure", as
           WHERE product_id=$1 AND source='order_placement') placements,
         (SELECT count(*)::integer FROM inventory_history
           WHERE product_id=$1 AND source='order_denial_return') returns,
+        (SELECT count(*)::integer FROM inventory_history
+          WHERE product_id=$1 AND source='order_cancellation_return') cancellations,
         (SELECT COALESCE(on_hand_quantity,0)::integer FROM simple_inventory_levels
           WHERE product_id=$1) on_hand`,
       [productId]
@@ -496,11 +498,13 @@ test("Orders survive concurrency and roll back cleanly under stock pressure", as
       "a rejected placement must not enqueue a confirmation email"
     );
 
-    // 4. Concurrent Deny may restock only once.
-    const denySubject = await seedProduct("Deny", "G4C-DENY", 4);
-    const denyPlacement = await orderService.placeOrder(
+    // 4. Concurrent Cancel may restock only once. Deny is retired for new
+    // Orders -- Cancel is reachable only from `confirmed`, so placement is
+    // followed by one Confirm before the two Cancels race.
+    const cancelSubject = await seedProduct("Cancel", "G4C-CANCEL", 4);
+    const cancelPlacement = await orderService.placeOrder(
       {
-        items: [{ slug: denySubject.slug, quantity: 3, selections: [] }],
+        items: [{ slug: cancelSubject.slug, quantity: 3, selections: [] }],
         customer,
         deliveryArea: "beirut",
         paymentMethod: "cash_on_delivery",
@@ -508,54 +512,101 @@ test("Orders survive concurrency and roll back cleanly under stock pressure", as
       randomUUID(),
       "127.0.0.4"
     );
-    const denyOrderId = await trackOrder(denyPlacement);
-    const deducted = await fixtureCounts(denySubject.id);
+    const cancelOrderId = await trackOrder(cancelPlacement);
+    const deducted = await fixtureCounts(cancelSubject.id);
     assert.equal(deducted.on_hand, 1, "placement deducted the ordered units");
-    const version = (
-      await pool.query("SELECT version FROM orders WHERE id=$1", [denyOrderId])
+    const placedVersion = (
+      await pool.query("SELECT version FROM orders WHERE id=$1", [
+        cancelOrderId,
+      ])
     ).rows[0].version;
-    const denyOutcomes = await Promise.allSettled([
+    await orderService.updateStatus(
+      cancelOrderId,
+      { expectedVersion: placedVersion, status: "confirmed" },
+      actorId
+    );
+    const version = (
+      await pool.query("SELECT version FROM orders WHERE id=$1", [
+        cancelOrderId,
+      ])
+    ).rows[0].version;
+    const cancelOutcomes = await Promise.allSettled([
       orderService.updateStatus(
-        denyOrderId,
-        { expectedVersion: version, status: "denied" },
+        cancelOrderId,
+        {
+          expectedVersion: version,
+          status: "cancelled",
+          reason: "Out of stock at the counter",
+        },
         actorId
       ),
       orderService.updateStatus(
-        denyOrderId,
-        { expectedVersion: version, status: "denied" },
+        cancelOrderId,
+        { expectedVersion: version, status: "cancelled" },
         actorId
       ),
     ]);
     assert.equal(
-      denyOutcomes.filter((outcome) => outcome.status === "fulfilled").length,
+      cancelOutcomes.filter((outcome) => outcome.status === "fulfilled").length,
       1,
-      "exactly one Deny may succeed"
+      "exactly one Cancel may succeed"
     );
-    const denyLoser = denyOutcomes.find(
+    const cancelLoser = cancelOutcomes.find(
       (outcome) => outcome.status === "rejected"
     );
     assert.ok(
       ["ORDER_CONFLICT", "INVALID_ORDER_TRANSITION"].includes(
-        denyLoser.reason.code
+        cancelLoser.reason.code
       ),
-      `unexpected losing Deny code: ${denyLoser.reason.code}`
+      `unexpected losing Cancel code: ${cancelLoser.reason.code}`
     );
-    const restored = await fixtureCounts(denySubject.id);
-    assert.equal(restored.returns, 1, "exactly one denial return movement");
+    const restored = await fixtureCounts(cancelSubject.id);
+    assert.equal(
+      restored.cancellations,
+      1,
+      "exactly one cancellation return movement"
+    );
     assert.equal(restored.on_hand, 4, "stock restored exactly once, not twice");
     const finalOrder = await pool.query(
-      "SELECT status,inventory_status FROM orders WHERE id=$1",
-      [denyOrderId]
+      "SELECT status,inventory_status,cancelled_at FROM orders WHERE id=$1",
+      [cancelOrderId]
     );
-    assert.deepEqual(finalOrder.rows[0], {
-      status: "denied",
-      inventory_status: "restocked",
-    });
+    assert.equal(finalOrder.rows[0].status, "cancelled");
+    assert.equal(finalOrder.rows[0].inventory_status, "restocked");
+    assert.ok(finalOrder.rows[0].cancelled_at, "cancelled_at must be stamped");
     const allocationStates = await pool.query(
       "SELECT DISTINCT state FROM order_inventory_allocations WHERE order_id=$1",
-      [denyOrderId]
+      [cancelOrderId]
     );
     assert.deepEqual(allocationStates.rows, [{ state: "restocked" }]);
+    // Exactly one history row for the transition, and its reason is
+    // whichever attempt actually won the race -- the point under test is
+    // that there is only one row (the loser never committed), not which of
+    // the two concurrent requests got there first.
+    const cancelHistory = await pool.query(
+      "SELECT reason FROM order_status_history WHERE order_id=$1 AND to_value='cancelled'",
+      [cancelOrderId]
+    );
+    assert.equal(
+      cancelHistory.rowCount,
+      1,
+      "exactly one cancellation history row"
+    );
+    assert.ok(
+      cancelHistory.rows[0].reason === "Out of stock at the counter" ||
+        cancelHistory.rows[0].reason === null,
+      "the reason belongs to whichever attempt won"
+    );
+    // Cancellation is pre-payment and creates no financial record.
+    const cancelTransactions = await pool.query(
+      "SELECT count(*)::integer n FROM transactions WHERE order_id=$1",
+      [cancelOrderId]
+    );
+    assert.equal(
+      cancelTransactions.rows[0].n,
+      0,
+      "Cancel writes no Transaction"
+    );
 
     // 4b. In-app notifications fan out to every ACTIVE account and to nobody
     // else, exactly once per logical Order.
@@ -610,9 +661,13 @@ test("Orders survive concurrency and roll back cleanly under stock pressure", as
       ),
       "notifications arrive unread with the approved title"
     );
-    // The panel shows the tracking reference only -- no customer detail.
+    // The panel shows the tracking reference and useful order total, but no
+    // customer detail.
+    const expectedNotificationBody = `Order #${notified.order.trackingId} placed for USD ${(
+      notified.order.totalCents / 100
+    ).toFixed(2)}`;
     assert.ok(
-      recipients.rows.every((row) => row.body === notified.order.trackingId)
+      recipients.rows.every((row) => row.body === expectedNotificationBody)
     );
     const notifiedBodies = recipients.rows.map((row) => row.body).join(" ");
     for (const secret of [customer.phone, customer.email, customer.address])

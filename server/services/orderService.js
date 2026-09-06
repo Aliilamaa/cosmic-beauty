@@ -23,12 +23,20 @@ const COD_AWAITING_PAYMENT_SQL =
 // refunded is reachable only from the two settled states, and only through
 // refundOrder: updateStatus still refuses it, because a refund that did not
 // also write its ledger row would be a claim that money moved when none did.
+// Deny is retired for new Orders: a Placed or dispatched Order can no longer
+// be refused this way. Cancellation replaces it, reachable only from
+// `confirmed` -- before dispatch, and (per updatePayment's own guard) always
+// unpaid, so there is never money to reverse. `denied` stays a legal source
+// state so a historical denied Order can still be refunded; nothing can
+// transition INTO it any more. `cancelled` is terminal: no refund action
+// exists for it because a pre-payment cancellation is not a financial event.
 const TRANSITIONS = Object.freeze({
-  placed: new Set(["confirmed", "denied"]),
-  confirmed: new Set(["out_for_delivery", "denied"]),
-  out_for_delivery: new Set(["delivered", "denied"]),
+  placed: new Set(["confirmed"]),
+  confirmed: new Set(["out_for_delivery", "cancelled"]),
+  out_for_delivery: new Set(["delivered"]),
   delivered: new Set(["refunded"]),
   denied: new Set(["refunded"]),
+  cancelled: new Set(),
   refunded: new Set(),
 });
 // Refunding a Whish payment means asking Whish to return the money. Until that
@@ -949,7 +957,15 @@ export function createOrderService({
           "REFUND_REQUIRED_BEFORE_DENIAL"
         );
       let inventoryStatus = order.inventory_status;
-      if (input.status === "denied") {
+      // Cancellation reuses the Deny reversal mechanics exactly -- same
+      // guard, same locking, same restock math -- under a new inventory
+      // source name, so a report can distinguish "returned because denied"
+      // from "returned because cancelled" without inspecting the order.
+      if (input.status === "denied" || input.status === "cancelled") {
+        const inventorySource =
+          input.status === "denied"
+            ? "order_denial_return"
+            : "order_cancellation_return";
         const allocations = await client.query(
           "SELECT * FROM order_inventory_allocations WHERE order_id=$1 ORDER BY sellable_kind_snapshot,COALESCE(product_id,variant_id),id FOR UPDATE",
           [id]
@@ -982,7 +998,7 @@ export function createOrderService({
               (id,request_id,product_id,variant_id,on_hand_before,on_hand_change,on_hand_after,
                reserved_before,reserved_change,reserved_after,available_before,available_after,
                source,reason,source_reference_type,source_reference_id,actor_user_id)
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,0,$8,$9,$10,'order_denial_return','order_denial_return','order',$11,$12)`,
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,0,$8,$9,$10,$11,$11,'order',$12,$13)`,
             [
               historyId,
               createId(),
@@ -994,6 +1010,7 @@ export function createOrderService({
               before.reserved_quantity,
               before.available_quantity,
               after - before.reserved_quantity,
+              inventorySource,
               id,
               actorUserId,
             ]
@@ -1020,6 +1037,7 @@ export function createOrderService({
       const updated = await client.query(
         `UPDATE orders SET status=$2::varchar,inventory_status=$3::varchar,version=version+1,updated_at=now(),
            denied_at=CASE WHEN $2::varchar='denied' THEN now() ELSE denied_at END,
+           cancelled_at=CASE WHEN $2::varchar='cancelled' THEN now() ELSE cancelled_at END,
            delivered_at=CASE WHEN $2::varchar='delivered' THEN now() ELSE delivered_at END,
            inventory_restocked_at=CASE WHEN $3::varchar='restocked' THEN now() ELSE inventory_restocked_at END
          WHERE id=$1 RETURNING *`,

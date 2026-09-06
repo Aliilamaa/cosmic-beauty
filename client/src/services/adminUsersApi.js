@@ -13,6 +13,16 @@ export const changeUserRole = (id, role) =>
     method: "PATCH",
     body: { role },
   });
+export const changeUserName = (id, name) =>
+  apiRequest(`/api/admin/users/${id}/name`, {
+    method: "PATCH",
+    body: { name },
+  });
+export const changeUserEmail = (id, email, currentPassword) =>
+  apiRequest(`/api/admin/users/${id}/email`, {
+    method: "PATCH",
+    body: { email, currentPassword },
+  });
 export const deactivateUser = (id) =>
   apiRequest(`/api/admin/users/${id}/deactivate`, { method: "POST" });
 export const reactivateUser = (id) =>

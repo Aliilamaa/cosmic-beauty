@@ -326,7 +326,7 @@ describe("Revenue Gate 3 — live region", () => {
     // these same three figures below them.
     for (const name of [
       "Revenue total",
-      "Amount received",
+      "Gross amount received",
       "Delivery fees excluded",
     ])
       expect(
@@ -363,7 +363,7 @@ describe("Revenue Gate 3 — readable presentation", () => {
       screen.getByText(/Revenue by payment method for August 2026\./)
     ).toBeInTheDocument();
     expect(
-      screen.getByText(/Payments contributing to August 2026 Revenue/)
+      screen.getByText(/Payments and refunds affecting August 2026 Revenue/)
     ).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/2026-08/);
   });
@@ -389,7 +389,7 @@ describe("Revenue Gate 3 — readable presentation", () => {
 
     for (const name of [
       "Revenue total",
-      "Amount received",
+      "Gross amount received",
       "Delivery fees excluded",
       "Revenue-generating payments",
     ])
@@ -407,7 +407,7 @@ describe("Revenue Gate 3 — readable presentation", () => {
     expect(within(revenueCard).queryByText("USD 1,284.56")).toBeNull();
     expect(
       within(
-        screen.getByRole("region", { name: "Amount received" })
+        screen.getByRole("region", { name: "Gross amount received" })
       ).queryByText(/Revenue/)
     ).toBeNull();
   });

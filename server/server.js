@@ -6,6 +6,7 @@ import { startMaintenanceService } from "./services/maintenanceService.js";
 import { createLocalImageStorageAdapter } from "./services/localImageStorageAdapter.js";
 import { createCatalogImageCleanupService } from "./services/catalogImageCleanupService.js";
 import { createContentImageCleanupService } from "./services/contentImageCleanupService.js";
+import { createBrandImageCleanupService } from "./services/brandImageCleanupService.js";
 import { createResendEmailProvider } from "./services/resendEmailProvider.js";
 import { createConsoleEmailProvider } from "./services/consoleEmailProvider.js";
 import { createEmailPayloadCrypto } from "./utils/emailPayloadCrypto.js";
@@ -66,10 +67,19 @@ async function startServer() {
     pool,
     imageStorage: contentImageStorage,
   });
+  /* Brand logos deliberately share the content image adapter and directory
+     rather than taking a third storage root: the keyspace is uuid-based, so
+     two features under one root cannot collide, and it avoids a new
+     environment variable and a new directory to provision at deploy time. */
+  const brandImageCleanupService = createBrandImageCleanupService({
+    pool,
+    imageStorage: contentImageStorage,
+  });
   const stopMaintenance = startMaintenanceService({
     pool,
     imageCleanupService,
     contentImageCleanupService,
+    brandImageCleanupService,
     emailDeliveryService,
   });
   if (emailDeliveryService) {

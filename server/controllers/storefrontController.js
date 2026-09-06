@@ -2,6 +2,7 @@ export function createStorefrontController({
   storefrontService,
   cartService,
   imageService,
+  brandImageService = null,
   contentService = null,
 }) {
   // Footers on every storefront page need the published policy slugs. Pages
@@ -72,6 +73,27 @@ export function createStorefrontController({
         response
           .set("Cache-Control", "no-store")
           .json({ ...checkout, publishedPolicySlugs });
+      } catch (error) {
+        next(error);
+      }
+    },
+    /* Brand logos are streamed rather than served from a static directory,
+       exactly like product and content images: the storage root is not
+       web-exposed, and the id in the path is looked up to a generated
+       storage key, so no client-supplied string ever reaches the
+       filesystem. The service scopes the lookup to ACTIVE brands, so an
+       archived brand's logo 404s while its file is retained on disk. */
+    async brandImage(request, response, next) {
+      try {
+        const body = await brandImageService.readPublicImage(
+          request.params.imageId,
+          request.params.rendition
+        );
+        response
+          .type("image/webp")
+          .set("Cross-Origin-Resource-Policy", "same-site")
+          .set("Cache-Control", "public, max-age=300")
+          .send(body);
       } catch (error) {
         next(error);
       }

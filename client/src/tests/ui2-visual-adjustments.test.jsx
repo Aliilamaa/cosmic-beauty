@@ -27,8 +27,8 @@ vi.mock("../services/storefrontApi.js", () => ({
 
 const read = (relative) =>
   readFileSync(fileURLToPath(new URL(relative, import.meta.url)), "utf8");
-const TOKENS = read("../styles/tokens.css");
-const STOREFRONT = read("../styles/storefront.css");
+const TOKENS = read("../styles/tokens.css").replaceAll("\r\n", "\n");
+const STOREFRONT = read("../styles/storefront.css").replaceAll("\r\n", "\n");
 const CONTRAST = read("../../scripts/checkContrast.js");
 
 function rule(css, selector) {

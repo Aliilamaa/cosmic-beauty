@@ -207,9 +207,13 @@ describe("public Shop page", () => {
     expect(screen.getByRole("combobox", { name: "Sort by" })).toHaveValue(
       "price-asc"
     );
+    /* First row eager: at the widest grid the first four cards are the ones
+       on screen when the page settles, and deferring those is the one case
+       loading="lazy" is not for. Cards past the first row stay lazy -- see
+       "loads only the first row of card images eagerly". */
     expect(screen.getByRole("img", { name: "Product 1" })).toHaveAttribute(
       "loading",
-      "lazy"
+      "eager"
     );
     expect(storefrontApi.storefrontImageUrl).toHaveBeenCalledWith(
       "image-1",
@@ -433,6 +437,36 @@ describe("public Shop page", () => {
     await userEvent
       .setup()
       .click(screen.getByRole("button", { name: "Try again" }));
-    expect(await screen.findByText("26 products")).toBeVisible();
+    /* Still announced after a retry, still not painted. */
+    expect(await screen.findByText("26 products")).toHaveClass(
+      "storefront-sr-only"
+    );
+  });
+
+  it("keeps the result count out of sight but in the accessibility tree", async () => {
+    storefrontApi.getProducts.mockResolvedValue(response());
+    renderShop();
+    const count = await screen.findByText("26 products");
+    expect(count).toHaveClass("storefront-sr-only");
+    expect(count).toHaveAttribute("role", "status");
+    expect(count).toHaveAttribute("aria-live", "polite");
+  });
+
+  it("loads only the first row of card images eagerly", async () => {
+    storefrontApi.getProducts.mockResolvedValue({
+      ...response(),
+      products: Array.from({ length: 6 }, (_, index) => product(index)),
+    });
+    renderShop();
+    await screen.findByRole("img", { name: "Product 0" });
+    // Four columns is the widest grid, so cards 0-3 are the settled viewport.
+    for (const index of [0, 1, 2, 3])
+      expect(
+        screen.getByRole("img", { name: `Product ${index}` })
+      ).toHaveAttribute("loading", "eager");
+    for (const index of [4, 5])
+      expect(
+        screen.getByRole("img", { name: `Product ${index}` })
+      ).toHaveAttribute("loading", "lazy");
   });
 });

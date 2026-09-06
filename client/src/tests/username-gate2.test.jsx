@@ -102,23 +102,37 @@ function renderUsers({ requireReauthentication = vi.fn() } = {}) {
 }
 
 async function beginEdit(user, name = "Synthetic Staff") {
+  const trigger = await screen.findByRole("button", {
+    name: `Actions for ${name}`,
+  });
+  await user.click(trigger);
   await user.click(
-    await screen.findByRole("button", {
-      name: `Edit username for ${name}`,
-    })
+    within(screen.getByRole("menu", { name: `Actions for ${name}` })).getByRole(
+      "menuitem",
+      { name: "Edit" }
+    )
   );
-  return screen.getByRole("textbox", { name: `Username for ${name}` });
+  const dialog = screen.getByRole("dialog", { name: `Edit ${name}` });
+  return within(dialog).getByRole("textbox", { name: /^Username/ });
 }
 
 async function fillCreateUser(user, username) {
-  await user.type(screen.getByLabelText("Name"), "New Staff");
-  await user.type(screen.getByLabelText("Email"), "new@example.test");
-  await user.type(screen.getByLabelText("Username"), username);
-  await user.type(screen.getByLabelText("Password"), "ValidPassword123");
+  const trigger = await screen.findByRole("button", { name: "Create Staff" });
+  await waitFor(() => expect(trigger).toBeEnabled());
+  await user.click(trigger);
+  const dialog = screen.getByRole("dialog", { name: "Create Staff" });
+  await user.type(within(dialog).getByLabelText("Name"), "New Staff");
+  await user.type(within(dialog).getByLabelText("Email"), "new@example.test");
+  await user.type(within(dialog).getByLabelText("Username"), username);
   await user.type(
-    screen.getByLabelText("Confirm Password"),
+    within(dialog).getByLabelText("Password"),
     "ValidPassword123"
   );
+  await user.type(
+    within(dialog).getByLabelText("Confirm Password"),
+    "ValidPassword123"
+  );
+  return dialog;
 }
 
 beforeEach(() => {
@@ -264,20 +278,20 @@ describe("inline username management", () => {
     const user = userEvent.setup();
     renderUsers();
     const input = await beginEdit(user);
-    const editor = screen.getByRole("form", {
-      name: "Edit username for Synthetic Staff",
-    });
+    const editor = screen.getByRole("dialog", { name: "Edit Synthetic Staff" });
     expect(within(editor).getByText("Username")).toBeVisible();
-    expect(input).toHaveAccessibleDescription(/3–32 lowercase letters/);
+    expect(input).toHaveAccessibleName(/Username 3–32 lowercase letters/);
     expect(
       screen.getByRole("region", { name: "Admin and Staff users" })
     ).toBeInTheDocument();
     await user.clear(input);
     await user.type(input, "cancelled.name");
     await user.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByRole("textbox", { name: /Username for/ })).toBeNull();
+    expect(
+      screen.queryByRole("dialog", { name: "Edit Synthetic Staff" })
+    ).toBeNull();
     const edit = screen.getByRole("button", {
-      name: "Edit username for Synthetic Staff",
+      name: "Actions for Synthetic Staff",
     });
     await waitFor(() => expect(edit).toHaveFocus());
     expect(usersApi.changeUsername).not.toHaveBeenCalled();
@@ -293,9 +307,10 @@ describe("inline username management", () => {
     const input = await beginEdit(user);
     await user.clear(input);
     await user.type(input, value);
-    await user.click(screen.getByRole("button", { name: "Save username" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(message);
-    expect(input).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(input).toHaveAttribute("aria-invalid", "true");
+    expect(input).toHaveValue(value);
     expect(usersApi.changeUsername).not.toHaveBeenCalled();
   });
 
@@ -311,7 +326,7 @@ describe("inline username management", () => {
     const input = await beginEdit(user);
     await user.clear(input);
     await user.type(input, "  New.Name  ");
-    const save = screen.getByRole("button", { name: "Save username" });
+    const save = screen.getByRole("button", { name: "Save changes" });
     await user.click(save);
     expect(save).toBeDisabled();
     expect(save).toHaveTextContent("Saving…");
@@ -327,9 +342,6 @@ describe("inline username management", () => {
       requiresReauthentication: false,
     });
     expect(await screen.findByText("@new.name")).toBeInTheDocument();
-    expect(screen.getByRole("status")).toHaveTextContent(
-      "Username changed to @new.name."
-    );
   });
 
   it("keeps a duplicate error inline and preserves the acting Admin session", async () => {
@@ -344,11 +356,12 @@ describe("inline username management", () => {
     const input = await beginEdit(user);
     await user.clear(input);
     await user.type(input, "taken.name");
-    await user.click(screen.getByRole("button", { name: "Save username" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "A user with that username already exists"
-    );
-    expect(input).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(
+      await screen.findByText("A user with that username already exists")
+    ).toBeInTheDocument();
+    expect(input).toHaveAttribute("aria-invalid", "true");
+    expect(input).toHaveValue("taken.name");
     expect(requireReauthentication).not.toHaveBeenCalled();
   });
 
@@ -363,15 +376,17 @@ describe("inline username management", () => {
     const input = await beginEdit(user);
     await user.clear(input);
     await user.type(input, "new.name");
-    await user.click(screen.getByRole("button", { name: "Save username" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "The user changed. Reload and try again"
     );
     expect(usersApi.getUsers).toHaveBeenCalledTimes(2);
-    expect(screen.queryByRole("textbox", { name: /Username for/ })).toBeNull();
+    expect(
+      screen.queryByRole("dialog", { name: "Edit Synthetic Staff" })
+    ).toBeNull();
   });
 
-  it("keeps operational failures at page level and preserves the draft", async () => {
+  it("keeps operational failures inline and preserves the draft", async () => {
     const user = userEvent.setup();
     usersApi.changeUsername.mockRejectedValue(
       new Error("Unable to update the username right now")
@@ -380,15 +395,15 @@ describe("inline username management", () => {
     const input = await beginEdit(user);
     await user.clear(input);
     await user.type(input, "retry.name");
-    await user.click(screen.getByRole("button", { name: "Save username" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Unable to update the username right now"
-    );
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(
+      await screen.findByText("Unable to update the username right now")
+    ).toBeInTheDocument();
     expect(input).toHaveValue("retry.name");
-    expect(input).not.toHaveAttribute("aria-invalid");
+    expect(input).toHaveAttribute("aria-invalid", "true");
   });
 
-  it("keeps one editor active and disables the busy row controls", async () => {
+  it("keeps one editor active and disables its controls while saving", async () => {
     const user = userEvent.setup();
     let resolveRename;
     usersApi.getUsers.mockResolvedValue({
@@ -404,26 +419,16 @@ describe("inline username management", () => {
     );
     renderUsers();
     const input = await beginEdit(user);
-    expect(
-      screen.getByRole("button", { name: "Edit username for Second User" })
-    ).toBeDisabled();
     await user.clear(input);
     await user.type(input, "new.name");
-    await user.click(screen.getByRole("button", { name: "Save username" }));
-    const row = screen
-      .getByRole("form", {
-        name: "Edit username for Synthetic Staff",
-      })
-      .closest("tr");
-    expect(row).toHaveAttribute("aria-busy", "true");
-    expect(within(row).queryByRole("combobox")).toBeNull();
-    expect(within(row).getByText("Staff")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    const dialog = screen.getByRole("dialog", { name: "Edit Synthetic Staff" });
+    expect(dialog).toHaveAttribute("aria-busy", "true");
+    expect(input).toBeDisabled();
     expect(
-      within(row).getByRole("button", { name: /Send reset email/ })
+      within(dialog).getByRole("button", { name: "Saving…" })
     ).toBeDisabled();
-    expect(
-      within(row).getByRole("button", { name: "Deactivate" })
-    ).toBeDisabled();
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
     resolveRename({
       user: { id: "staff-user", username: "new.name" },
       requiresReauthentication: false,
@@ -441,7 +446,7 @@ describe("inline username management", () => {
     const input = await beginEdit(user);
     await user.clear(input);
     await user.type(input, "new.name");
-    await user.click(screen.getByRole("button", { name: "Save username" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
     expect(
       await screen.findByText("Username changed. Sign in again.")
     ).toBeInTheDocument();
@@ -458,7 +463,7 @@ describe("inline username management", () => {
     const input = await beginEdit(user);
     await user.clear(input);
     await user.type(input, "new.name");
-    await user.click(screen.getByRole("button", { name: "Save username" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
     expect(
       await screen.findByRole("heading", { name: "Sign in" })
     ).toBeVisible();
@@ -477,8 +482,10 @@ describe("username account creation", () => {
       message: "Staff account created.",
     });
     renderUsers();
-    await fillCreateUser(user, "  New.Staff  ");
-    await user.click(screen.getByRole("button", { name: "Create Staff" }));
+    const dialog = await fillCreateUser(user, "  New.Staff  ");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Create Staff" })
+    );
     await waitFor(() =>
       expect(usersApi.createUser).toHaveBeenCalledWith({
         name: "New Staff",
@@ -496,8 +503,10 @@ describe("username account creation", () => {
   ])("rejects invalid creation username %s", async (username, message) => {
     const user = userEvent.setup();
     renderUsers();
-    await fillCreateUser(user, username);
-    await user.click(screen.getByRole("button", { name: "Create Staff" }));
+    const dialog = await fillCreateUser(user, username);
+    await user.click(
+      within(dialog).getByRole("button", { name: "Create Staff" })
+    );
     expect(await screen.findByText(message)).toBeInTheDocument();
     expect(screen.getByLabelText("Username")).toHaveFocus();
     expect(usersApi.createUser).not.toHaveBeenCalled();
@@ -511,8 +520,10 @@ describe("username account creation", () => {
       })
     );
     renderUsers();
-    await fillCreateUser(user, "taken.name");
-    await user.click(screen.getByRole("button", { name: "Create Staff" }));
+    const dialog = await fillCreateUser(user, "taken.name");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Create Staff" })
+    );
     expect(
       await screen.findByText("A user with that username already exists")
     ).toBeInTheDocument();

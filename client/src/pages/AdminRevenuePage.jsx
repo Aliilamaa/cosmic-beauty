@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import AdminIcon from "../components/AdminIcon.jsx";
+import BackToOverviewLink from "../components/BackToOverviewLink.jsx";
 import * as revenueApi from "../services/adminRevenueApi.js";
 import { centsStringToDollars } from "../utils/money.js";
 import { paymentMethodLabel } from "../utils/orderLabels.js";
@@ -63,10 +65,9 @@ function toCents(value) {
   }
 }
 
-const isPositive = (value) => {
-  const cents = toCents(value);
-  return cents !== null && cents > 0n;
-};
+/* isPositive gated whether each bar segment rendered at all. The ring has no
+   such need: a zero share is a zero-length arc, which draws nothing without
+   a conditional. */
 
 // The only client arithmetic in Revenue, and it is deliberately not money: an
 // exact BigInt ratio scaled to basis points, whose bounded 0-10000 result is
@@ -94,6 +95,118 @@ function shareLabel(partCents, wholeCents) {
   if (rounded === 0) return "<1%";
   if (rounded === 100) return ">99%";
   return `${rounded}%`;
+}
+
+// Presentation only: maps an existing payment method onto one of the log's
+// event indicators. It reads the same values the label helper already
+// understands and invents no event type of its own -- anything the Revenue
+// rules admit that is not one of these falls back to a neutral marker rather
+// than being mislabelled.
+const METHOD_TONES = Object.freeze({
+  cash_on_delivery: "is-cod",
+  whish: "is-whish",
+});
+const methodTone = (value) => METHOD_TONES[value] ?? "is-other";
+
+/**
+ * Revenue composition as a ring.
+ *
+ * Hand-drawn SVG: two arcs on a shared circle, sized by stroke-dasharray, so
+ * there is no charting dependency to add. The arcs are laid out largest-first
+ * from twelve o'clock, and the track showing through is the part of what was
+ * received that neither segment accounts for.
+ *
+ * The reveal animates stroke-dashoffset once on mount and holds with
+ * `forwards`. Under prefers-reduced-motion the shared rule in base.css
+ * collapses the duration and keeps the final frame, so the ring simply
+ * appears drawn -- no separate code path, and nothing to get out of step.
+ */
+const DONUT_RADIUS = 54;
+const DONUT_CIRCUMFERENCE = 2 * Math.PI * DONUT_RADIUS;
+
+// A response carrying no refunded total describes a month with nothing
+// reversed, which is the ordinary case: it must read as zero rather than
+// suppress the composition.
+const refundedCents = (summary) => summary.refundCents ?? "0";
+
+// A composition can only be drawn when the amount received is genuinely the
+// whole that its parts divide. Net Revenue below zero, or a reversal larger
+// than the month's own payments, means the refund reverses a payment received
+// in some earlier month: the parts no longer come out of this whole. The ring
+// is then withheld rather than clamped to fit, because a clamped ring would
+// read as a valid, complete composition when it is not one. Every figure is
+// still stated exactly in the legend and the entries below it.
+function canDrawComposition(summary) {
+  const received = toCents(summary.amountReceivedCents);
+  const revenue = toCents(summary.revenueCents);
+  const refunded = toCents(refundedCents(summary));
+  if (received === null || revenue === null || refunded === null) return false;
+  return received > 0n && revenue >= 0n && refunded <= received;
+}
+
+function RevenueDonut({ revenueShare, deliveryShare, refundShare, total }) {
+  const arc = (percent) => (Math.max(0, percent) / 100) * DONUT_CIRCUMFERENCE;
+  const revenueArc = arc(revenueShare);
+  const deliveryArc = arc(deliveryShare);
+  const refundArc = arc(refundShare);
+  return (
+    <div className="admin-donut" aria-hidden="true">
+      <svg viewBox="0 0 128 128">
+        <circle
+          className="admin-donut-track"
+          cx="64"
+          cy="64"
+          r={DONUT_RADIUS}
+        />
+        <circle
+          className="admin-donut-revenue"
+          cx="64"
+          cy="64"
+          r={DONUT_RADIUS}
+          data-animate=""
+          style={{
+            strokeDasharray: `${revenueArc} ${DONUT_CIRCUMFERENCE}`,
+            "--donut-start": DONUT_CIRCUMFERENCE,
+            "--donut-end": 0,
+          }}
+        />
+        <circle
+          className="admin-donut-delivery"
+          cx="64"
+          cy="64"
+          r={DONUT_RADIUS}
+          data-animate=""
+          style={{
+            strokeDasharray: `${deliveryArc} ${DONUT_CIRCUMFERENCE}`,
+            strokeDashoffset: -revenueArc,
+            "--donut-start": DONUT_CIRCUMFERENCE,
+            "--donut-end": -revenueArc,
+          }}
+        />
+        {/* Only drawn when something was actually reversed, so an ordinary
+            month renders exactly the two arcs it always did. */}
+        {refundArc > 0 ? (
+          <circle
+            className="admin-donut-refund"
+            cx="64"
+            cy="64"
+            r={DONUT_RADIUS}
+            data-animate=""
+            style={{
+              strokeDasharray: `${refundArc} ${DONUT_CIRCUMFERENCE}`,
+              strokeDashoffset: -(revenueArc + deliveryArc),
+              "--donut-start": DONUT_CIRCUMFERENCE,
+              "--donut-end": -(revenueArc + deliveryArc),
+            }}
+          />
+        ) : null}
+      </svg>
+      <div className="admin-donut-centre">
+        <span className="admin-donut-label">Received</span>
+        <span className="admin-donut-total">{total}</span>
+      </div>
+    </div>
+  );
 }
 
 export default function AdminRevenuePage() {
@@ -232,52 +345,68 @@ export default function AdminRevenuePage() {
 
   return (
     <section
-      className="panel admin-revenue-page"
+      className="panel admin-revenue-page admin-revenue-board"
       aria-labelledby="revenue-title"
     >
-      <div className="section-heading">
-        <div>
+      <BackToOverviewLink />
+
+      {/* The shared hero primitive introduced by Categories and reused by
+          Brands: pale-plum badge, bold title, muted subtitle, one control
+          on the right. The right-hand slot carries the month selector
+          instead of a primary action, because choosing a period is the only
+          thing an Admin does to this screen. */}
+      <section className="category-hero revenue-hero">
+        <span className="category-hero-badge" aria-hidden="true">
+          <AdminIcon name="revenue" />
+        </span>
+        <div className="category-hero-text">
           <h2 id="revenue-title">Revenue</h2>
           <p>
             Monthly business Revenue derived from recorded payments. Revenue
             excludes Cash on Delivery delivery fees.
           </p>
         </div>
-        <Link className="secondary" to="/admin/transactions">
-          View all Transactions
-        </Link>
-      </div>
-
-      <div className="admin-revenue-months">
-        <button
-          type="button"
-          className="secondary"
-          disabled={!canStepBack}
-          onClick={() => stepTo(-1)}
-        >
-          Previous month
-        </button>
-        <label htmlFor="revenue-month">
-          Month
-          <input
-            id="revenue-month"
-            type="month"
-            min={MIN_MONTH}
-            max={MAX_MONTH}
-            value={monthValue}
-            aria-describedby="revenue-month-help"
-            onChange={(event) => changeMonthInput(event.target.value)}
-          />
-        </label>
-        <button
-          type="button"
-          className="secondary"
-          disabled={!canStepForward}
-          onClick={() => stepTo(1)}
-        >
-          Next month
-        </button>
-      </div>
+        <div className="revenue-hero-control">
+          <div className="admin-revenue-months admin-revenue-months-compact">
+            <button
+              type="button"
+              className="admin-revenue-month-step"
+              aria-label="Previous month"
+              disabled={!canStepBack}
+              onClick={() => stepTo(-1)}
+            >
+              <AdminIcon
+                name="chevron"
+                className="admin-revenue-chevron-left"
+              />
+            </button>
+            <label
+              htmlFor="revenue-month"
+              className="admin-revenue-month-field"
+            >
+              <span className="visually-hidden">Month</span>
+              <input
+                id="revenue-month"
+                type="month"
+                min={MIN_MONTH}
+                max={MAX_MONTH}
+                value={monthValue}
+                aria-describedby="revenue-month-help"
+                onChange={(event) => changeMonthInput(event.target.value)}
+              />
+            </label>
+            <button
+              type="button"
+              className="admin-revenue-month-step"
+              aria-label="Next month"
+              disabled={!canStepForward}
+              onClick={() => stepTo(1)}
+            >
+              <AdminIcon name="chevron" />
+            </button>
+          </div>
+        </div>
+      </section>
       <p id="revenue-month-help" className="admin-revenue-period">
         Supported months: January 2020 to December 2100. Months follow Lebanon
         local time (Asia/Beirut).
@@ -313,243 +442,454 @@ export default function AdminRevenuePage() {
 
       {summary ? (
         <>
+          {/* KPI row. Four equal cards, each a pale-plum icon tile beside a
+              muted label, the figure, and the qualifier that explains it.
+              There is deliberately no "up x% from last month" line: the
+              Revenue API answers for exactly one month and carries no
+              previous-period figure, so a delta could only be invented. */}
           <div className="admin-revenue-summary">
-            {/* Named explicitly rather than by its heading: the page section
-                is already a landmark called "Revenue", and two landmarks
-                sharing a name is ambiguous when navigating by region. */}
             <section
               className="admin-revenue-card admin-revenue-card-primary"
               aria-label="Revenue total"
             >
-              <h3 id="revenue-figure-title">Revenue</h3>
-              <p className="admin-revenue-figure">
-                {money(summary.revenueCents, currency)}
-              </p>
-              <p>Products subtotal. Delivery fees excluded.</p>
+              <span className="admin-revenue-card-icon" aria-hidden="true">
+                <AdminIcon name="revenue" />
+              </span>
+              <div className="admin-revenue-card-body">
+                <h3 id="revenue-figure-title">Revenue</h3>
+                <p className="admin-revenue-figure">
+                  {money(summary.revenueCents, currency)}
+                </p>
+                <p className="admin-revenue-card-note">
+                  Products subtotal. Delivery fees excluded.
+                </p>
+              </div>
             </section>
             <section
-              className="admin-revenue-card"
+              className="admin-revenue-card is-received"
               aria-labelledby="revenue-received-title"
             >
-              <h3 id="revenue-received-title">Amount received</h3>
-              <p className="admin-revenue-figure">
-                {money(summary.amountReceivedCents, currency)}
-              </p>
-              <p>Total collected from customers.</p>
+              <span className="admin-revenue-card-icon" aria-hidden="true">
+                <AdminIcon name="cash" />
+              </span>
+              <div className="admin-revenue-card-body">
+                <h3 id="revenue-received-title">Gross amount received</h3>
+                <p className="admin-revenue-figure">
+                  {money(summary.amountReceivedCents, currency)}
+                </p>
+                <p className="admin-revenue-card-note">
+                  Customer payments before refunds.
+                </p>
+              </div>
             </section>
             <section
-              className="admin-revenue-card"
+              className="admin-revenue-card is-fee"
               aria-labelledby="revenue-delivery-title"
             >
-              <h3 id="revenue-delivery-title">Delivery fees excluded</h3>
-              <p className="admin-revenue-figure">
-                {money(summary.deliveryFeeCents, currency)}
-              </p>
-              <p>Collected, but not counted as Revenue.</p>
+              <span className="admin-revenue-card-icon" aria-hidden="true">
+                <AdminIcon name="orders" />
+              </span>
+              <div className="admin-revenue-card-body">
+                <h3 id="revenue-delivery-title">Delivery fees excluded</h3>
+                <p className="admin-revenue-figure">
+                  {money(summary.deliveryFeeCents, currency)}
+                </p>
+                <p className="admin-revenue-card-note">
+                  Collected, but not counted as Revenue.
+                </p>
+              </div>
             </section>
             <section
               className="admin-revenue-card"
               aria-labelledby="revenue-count-title"
             >
-              <h3 id="revenue-count-title">Revenue-generating payments</h3>
-              <p className="admin-revenue-figure">{summary.transactionCount}</p>
-              <p>From {summary.orderCount} Orders.</p>
+              <span className="admin-revenue-card-icon" aria-hidden="true">
+                <AdminIcon name="transactions" />
+              </span>
+              <div className="admin-revenue-card-body">
+                <h3 id="revenue-count-title">Revenue-generating payments</h3>
+                <p className="admin-revenue-figure">
+                  {summary.transactionCount}
+                </p>
+                <p className="admin-revenue-card-note">
+                  From {summary.orderCount} Orders.
+                </p>
+              </div>
             </section>
           </div>
 
-          <div className="admin-revenue-chart">
-            <h3>Revenue composition</h3>
-            {/* Purely visual: every figure below is real text, so exposing the
-                bar too would make a screen reader read the same values twice.
+          {/* Chart row: composition on the left, the method breakdown table
+              on the right, equal height. */}
+          <div className="revenue-row revenue-row-charts">
+            <section className="revenue-panel admin-revenue-chart">
+              <h3>Revenue composition</h3>
+              {/* Purely visual: every figure below is real text, so exposing the
+                ring too would make a screen reader read the same values twice.
                 Identity never rests on colour -- each segment is named, valued
-                and shown as a share underneath, and the fee segment carries a
-                stripe as well as its own hue. */}
-            <div className="admin-revenue-bar" aria-hidden="true">
-              {isPositive(summary.revenueCents) ? (
-                <div
-                  className="admin-revenue-bar-segment is-revenue"
-                  style={{
-                    width: `${share(summary.revenueCents, summary.amountReceivedCents) ?? 0}%`,
-                  }}
-                />
-              ) : null}
-              {isPositive(summary.deliveryFeeCents) ? (
-                <div
-                  className="admin-revenue-bar-segment is-delivery"
-                  style={{
-                    width: `${share(summary.deliveryFeeCents, summary.amountReceivedCents) ?? 0}%`,
-                  }}
-                />
-              ) : null}
+                and shown as a share underneath.
+
+                Drawn against the true whole rather than normalised to 100%:
+                revenue plus delivery fees plus anything refunded does not
+                always account for everything received, and the unfilled arc is
+                the honest way to show that rather than silently inflating the
+                segments to close the circle. When the parts cannot come out of
+                this whole at all -- net Revenue below zero, or a reversal of a
+                payment received in an earlier month -- the ring is withheld
+                entirely rather than clamped into looking complete. */}
+              <div className="admin-revenue-composition">
+                {canDrawComposition(summary) ? (
+                  <RevenueDonut
+                    revenueShare={
+                      share(
+                        summary.revenueCents,
+                        summary.amountReceivedCents
+                      ) ?? 0
+                    }
+                    deliveryShare={
+                      share(
+                        summary.deliveryFeeCents,
+                        summary.amountReceivedCents
+                      ) ?? 0
+                    }
+                    refundShare={
+                      share(
+                        refundedCents(summary),
+                        summary.amountReceivedCents
+                      ) ?? 0
+                    }
+                    total={money(summary.amountReceivedCents, summary.currency)}
+                  />
+                ) : (
+                  <div className="admin-donut is-empty" aria-hidden="true">
+                    <svg viewBox="0 0 128 128">
+                      <circle
+                        className="admin-donut-track"
+                        cx="64"
+                        cy="64"
+                        r={DONUT_RADIUS}
+                      />
+                    </svg>
+                    <div className="admin-donut-centre">
+                      <span className="admin-donut-label">Received</span>
+                      <span className="admin-donut-total">
+                        {money(summary.amountReceivedCents, summary.currency)}
+                      </span>
+                    </div>
+                  </div>
+                )}
+                <dl className="admin-revenue-legend">
+                  <div className="admin-revenue-legend-primary">
+                    <dt>
+                      <span
+                        className="admin-revenue-swatch is-revenue"
+                        aria-hidden="true"
+                      />
+                      Revenue
+                    </dt>
+                    <dd>
+                      <span className="admin-revenue-amount admin-data-chip is-plum">
+                        {money(summary.revenueCents, currency)}
+                      </span>
+                      <span className="admin-revenue-share">
+                        {shareLabel(
+                          summary.revenueCents,
+                          summary.amountReceivedCents
+                        )}
+                      </span>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>
+                      <span
+                        className="admin-revenue-swatch is-delivery"
+                        aria-hidden="true"
+                      />
+                      Delivery fees excluded
+                    </dt>
+                    <dd>
+                      <span className="admin-revenue-amount admin-data-chip is-warning">
+                        {money(summary.deliveryFeeCents, currency)}
+                      </span>
+                      <span className="admin-revenue-share">
+                        {shareLabel(
+                          summary.deliveryFeeCents,
+                          summary.amountReceivedCents
+                        )}
+                      </span>
+                    </dd>
+                  </div>
+                  {/* Only present when something was actually reversed: an
+                      untouched month shows the two segments it always did. */}
+                  {toCents(refundedCents(summary)) > 0n ? (
+                    <div>
+                      <dt>
+                        <span
+                          className="admin-revenue-swatch is-refund"
+                          aria-hidden="true"
+                        />
+                        Refunded
+                      </dt>
+                      <dd>
+                        <span className="admin-revenue-amount admin-data-chip is-danger">
+                          {money(refundedCents(summary), currency)}
+                        </span>
+                        <span className="admin-revenue-share">
+                          {shareLabel(
+                            refundedCents(summary),
+                            summary.amountReceivedCents
+                          )}
+                        </span>
+                      </dd>
+                    </div>
+                  ) : null}
+                  <div className="admin-revenue-legend-total">
+                    <dt>Gross amount received</dt>
+                    <dd>
+                      <span className="admin-revenue-amount admin-data-chip is-success">
+                        {money(summary.amountReceivedCents, currency)}
+                      </span>
+                      <span className="admin-revenue-share">
+                        {shareLabel(
+                          summary.amountReceivedCents,
+                          summary.amountReceivedCents
+                        )}
+                      </span>
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+            </section>
+
+            <section className="revenue-panel">
+              <div className="revenue-panel-head">
+                <h3 id="revenue-breakdown-title">Payment method breakdown</h3>
+              </div>
+              <div
+                className="table-wrap admin-revenue-breakdown-wrap admin-mobile-record-wrap"
+                role="region"
+                aria-labelledby="revenue-breakdown-title"
+                tabIndex={0}
+                aria-busy={loading}
+              >
+                {breakdown.length ? (
+                  <table className="admin-revenue-breakdown-table admin-mobile-record-table">
+                    <caption className="sr-only">
+                      Revenue by payment method for {periodLabel}.
+                    </caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Payment method</th>
+                        <th scope="col">Revenue</th>
+                        <th scope="col">Amount received</th>
+                        <th scope="col">Delivery fees</th>
+                        <th scope="col">Payments</th>
+                        <th scope="col">Orders</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {breakdown.map((row) => (
+                        <tr key={row.paymentMethod}>
+                          <th
+                            scope="row"
+                            className="admin-mobile-record-primary"
+                            data-label="Payment method"
+                          >
+                            <span
+                              className={`revenue-method ${methodTone(
+                                row.paymentMethod
+                              )}`}
+                            >
+                              <span
+                                className="revenue-method-dot"
+                                aria-hidden="true"
+                              />
+                              {paymentMethodLabel(row.paymentMethod)}
+                            </span>
+                          </th>
+                          <td
+                            className="admin-revenue-money"
+                            data-label="Revenue"
+                          >
+                            <strong className="admin-data-chip is-plum">
+                              {money(row.revenueCents, currency)}
+                            </strong>
+                          </td>
+                          <td
+                            className="admin-revenue-money"
+                            data-label="Amount received"
+                          >
+                            <span className="admin-data-chip is-success">
+                              {money(row.amountReceivedCents, currency)}
+                            </span>
+                          </td>
+                          <td
+                            className="admin-revenue-money"
+                            data-label="Delivery fees"
+                          >
+                            <span className="admin-data-chip is-warning">
+                              {money(row.deliveryFeeCents, currency)}
+                            </span>
+                          </td>
+                          <td
+                            className="admin-revenue-money"
+                            data-label="Payments"
+                          >
+                            {row.transactionCount}
+                          </td>
+                          <td
+                            className="admin-revenue-money"
+                            data-label="Orders"
+                          >
+                            {row.orderCount}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : (
+                  <p>No payments recorded for this month.</p>
+                )}
+              </div>
+            </section>
+          </div>
+
+          {/* The Revenue log. Every row is one financial event that the
+              Revenue rules admitted for this month, and each is marked with
+              its own event indicator so the types stay distinguishable at a
+              glance. The full ledger -- including the events Revenue
+              deliberately excludes -- stays one click away. */}
+          <section className="revenue-panel revenue-panel-log">
+            <div className="revenue-panel-head">
+              <h3 id="revenue-entries-title">Contributing payments</h3>
+              <Link className="revenue-panel-link" to="/admin/transactions">
+                View all Transactions
+              </Link>
             </div>
-            <dl className="admin-revenue-legend">
-              <div className="admin-revenue-legend-primary">
-                <dt>
-                  <span
-                    className="admin-revenue-swatch is-revenue"
-                    aria-hidden="true"
-                  />
-                  Revenue
-                </dt>
-                <dd>
-                  <span className="admin-revenue-amount">
-                    {money(summary.revenueCents, currency)}
-                  </span>
-                  <span className="admin-revenue-share">
-                    {shareLabel(
-                      summary.revenueCents,
-                      summary.amountReceivedCents
-                    )}
-                  </span>
-                </dd>
-              </div>
-              <div>
-                <dt>
-                  <span
-                    className="admin-revenue-swatch is-delivery"
-                    aria-hidden="true"
-                  />
-                  Delivery fees excluded
-                </dt>
-                <dd>
-                  <span className="admin-revenue-amount">
-                    {money(summary.deliveryFeeCents, currency)}
-                  </span>
-                  <span className="admin-revenue-share">
-                    {shareLabel(
-                      summary.deliveryFeeCents,
-                      summary.amountReceivedCents
-                    )}
-                  </span>
-                </dd>
-              </div>
-              <div className="admin-revenue-legend-total">
-                <dt>Amount received</dt>
-                <dd>
-                  <span className="admin-revenue-amount">
-                    {money(summary.amountReceivedCents, currency)}
-                  </span>
-                  <span className="admin-revenue-share">
-                    {shareLabel(
-                      summary.amountReceivedCents,
-                      summary.amountReceivedCents
-                    )}
-                  </span>
-                </dd>
-              </div>
-            </dl>
-          </div>
-
-          <h3 id="revenue-breakdown-title">Payment method breakdown</h3>
-          <div
-            className="table-wrap admin-revenue-breakdown-wrap"
-            role="region"
-            aria-labelledby="revenue-breakdown-title"
-            tabIndex={0}
-            aria-busy={loading}
-          >
-            {breakdown.length ? (
-              <table className="admin-revenue-breakdown-table">
-                <caption className="sr-only">
-                  Revenue by payment method for {periodLabel}.
-                </caption>
-                <thead>
-                  <tr>
-                    <th scope="col">Payment method</th>
-                    <th scope="col">Revenue</th>
-                    <th scope="col">Amount received</th>
-                    <th scope="col">Delivery fees</th>
-                    <th scope="col">Payments</th>
-                    <th scope="col">Orders</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {breakdown.map((row) => (
-                    <tr key={row.paymentMethod}>
-                      <th scope="row">
-                        {paymentMethodLabel(row.paymentMethod)}
-                      </th>
-                      <td className="admin-revenue-money">
-                        <strong>{money(row.revenueCents, currency)}</strong>
-                      </td>
-                      <td className="admin-revenue-money">
-                        {money(row.amountReceivedCents, currency)}
-                      </td>
-                      <td className="admin-revenue-money">
-                        {money(row.deliveryFeeCents, currency)}
-                      </td>
-                      <td className="admin-revenue-money">
-                        {row.transactionCount}
-                      </td>
-                      <td className="admin-revenue-money">{row.orderCount}</td>
+            <div
+              className="table-wrap admin-revenue-table-wrap admin-mobile-record-wrap"
+              role="region"
+              aria-labelledby="revenue-entries-title"
+              tabIndex={0}
+              aria-busy={loading}
+            >
+              {entries.length ? (
+                <table className="admin-revenue-table admin-mobile-record-table">
+                  <caption className="sr-only">
+                    Payments and refunds affecting {periodLabel} Revenue, newest
+                    first.
+                  </caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Timestamp</th>
+                      <th scope="col">Order</th>
+                      <th scope="col">Payment method</th>
+                      <th scope="col">Amount received</th>
+                      <th scope="col">Delivery fee</th>
+                      <th scope="col">Revenue contribution</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            ) : (
-              <p>No payments recorded for this month.</p>
-            )}
-          </div>
-
-          <h3 id="revenue-entries-title">Contributing payments</h3>
-          <div
-            className="table-wrap admin-revenue-table-wrap"
-            role="region"
-            aria-labelledby="revenue-entries-title"
-            tabIndex={0}
-            aria-busy={loading}
-          >
-            {entries.length ? (
-              <table className="admin-revenue-table">
-                <caption className="sr-only">
-                  Payments contributing to {periodLabel} Revenue, newest first.
-                </caption>
-                <thead>
-                  <tr>
-                    <th scope="col">Timestamp</th>
-                    <th scope="col">Order</th>
-                    <th scope="col">Payment method</th>
-                    <th scope="col">Amount received</th>
-                    <th scope="col">Delivery fee</th>
-                    <th scope="col">Revenue contribution</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {entries.map((entry) => (
-                    <tr key={`${entry.orderId}-${entry.occurredAt}`}>
-                      <td>
-                        <time dateTime={entry.occurredAt}>
-                          {new Date(entry.occurredAt).toLocaleString()}
-                        </time>
-                      </td>
-                      <td>
-                        <Link to={`/admin/orders/${entry.orderId}`}>
-                          {entry.trackingId}
-                        </Link>
-                      </td>
-                      <td>{paymentMethodLabel(entry.paymentMethod)}</td>
-                      <td className="admin-revenue-money">
-                        {money(entry.amountReceivedCents, currency)}
-                      </td>
-                      <td className="admin-revenue-money">
-                        {money(entry.deliveryFeeCents, currency)}
-                      </td>
-                      <td className="admin-revenue-money admin-revenue-contribution">
-                        <strong>{money(entry.revenueCents, currency)}</strong>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            ) : (
-              <p>No Revenue recorded for this month.</p>
-            )}
-          </div>
+                  </thead>
+                  <tbody>
+                    {entries.map((entry) => (
+                      <tr
+                        key={`${entry.orderId}-${entry.occurredAt}`}
+                        className={
+                          entry.type === "refund" ? "is-refund" : undefined
+                        }
+                      >
+                        <td
+                          className="admin-mobile-record-primary"
+                          data-label="Timestamp"
+                        >
+                          <time dateTime={entry.occurredAt}>
+                            {new Date(entry.occurredAt).toLocaleString()}
+                          </time>
+                        </td>
+                        <td
+                          className="admin-mobile-record-primary"
+                          data-label="Order"
+                        >
+                          <Link
+                            className="admin-id-chip"
+                            to={`/admin/orders/${entry.orderId}`}
+                          >
+                            {entry.trackingId}
+                          </Link>
+                        </td>
+                        <td
+                          className="admin-mobile-record-primary"
+                          data-label="Payment method"
+                        >
+                          <span
+                            className={`revenue-method ${methodTone(
+                              entry.paymentMethod
+                            )}`}
+                          >
+                            <span
+                              className="revenue-method-dot"
+                              aria-hidden="true"
+                            />
+                            {paymentMethodLabel(entry.paymentMethod)}
+                            {/* Named, not just coloured: a reversal has to be
+                                readable as one without relying on the tint. */}
+                            {entry.type === "refund" ? (
+                              <span className="revenue-entry-type">Refund</span>
+                            ) : null}
+                          </span>
+                        </td>
+                        <td
+                          className="admin-revenue-money"
+                          data-label="Amount received"
+                        >
+                          <span
+                            className={`admin-data-chip ${
+                              entry.type === "refund"
+                                ? "is-danger"
+                                : "is-success"
+                            }`}
+                          >
+                            {money(entry.amountReceivedCents, currency)}
+                          </span>
+                        </td>
+                        <td
+                          className="admin-revenue-money"
+                          data-label="Delivery fee"
+                        >
+                          <span className="admin-data-chip is-warning">
+                            {money(entry.deliveryFeeCents, currency)}
+                          </span>
+                        </td>
+                        <td
+                          className="admin-revenue-money admin-revenue-contribution admin-mobile-record-primary"
+                          data-label="Revenue contribution"
+                        >
+                          <strong
+                            className={`admin-data-chip ${
+                              entry.type === "refund" ? "is-danger" : "is-plum"
+                            }`}
+                          >
+                            {money(entry.revenueCents, currency)}
+                          </strong>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : (
+                <p>No Revenue recorded for this month.</p>
+              )}
+            </div>
+          </section>
         </>
       ) : null}
 
+      {/* Deliberately outside the summary block: pagination is navigational
+          chrome, not financial data, so the control an Admin just activated
+          stays mounted across the request and keeps its focus. */}
       {totalPages > 1 ? (
-        <nav className="pagination" aria-label="Revenue pagination">
+        <nav
+          className="pagination revenue-pagination"
+          aria-label="Revenue pagination"
+        >
           <button
             type="button"
             className="secondary"

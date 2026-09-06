@@ -153,17 +153,19 @@ describe("category navigation", () => {
     const nav = await screen.findByRole("navigation", { name: "Main" });
     const full = document.querySelector(".storefront-nav.is-full");
 
-    // Five inline, the remainder behind More, so a large taxonomy cannot
-    // break the bar.
-    for (const name of ["Root 1", "Root 2", "Root 3", "Root 4", "Root 5"])
+    // Three inline, the remainder behind More, so a large taxonomy cannot
+    // break the bar. Three rather than five because the header centres the
+    // wordmark between two equal tracks: the bar's budget is half the row
+    // minus the wordmark, not the whole left half.
+    for (const name of ["Root 1", "Root 2", "Root 3"])
       expect(within(full).getByRole("link", { name })).toBeVisible();
-    expect(within(full).queryByRole("link", { name: "Root 6" })).toBeNull();
+    expect(within(full).queryByRole("link", { name: "Root 4" })).toBeNull();
 
     await user.click(within(full).getByRole("button", { name: /More/ }));
     const panel = within(full).getByRole("button", { name: /More/ });
     expect(panel).toHaveAttribute("aria-expanded", "true");
-    expect(within(full).getByRole("link", { name: "Root 6" })).toBeVisible();
-    expect(within(full).getByRole("link", { name: "Root 7" })).toBeVisible();
+    for (const name of ["Root 4", "Root 5", "Root 6", "Root 7"])
+      expect(within(full).getByRole("link", { name })).toBeVisible();
     expect(nav).toBeVisible();
   });
 

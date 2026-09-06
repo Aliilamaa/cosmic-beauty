@@ -61,7 +61,7 @@ function buildTimeline(status, history) {
     occurredAt: state === "upcoming" ? null : (reachedAt.get(value) ?? null),
   });
 
-  if (status === "denied" || status === "refunded") {
+  if (status === "denied" || status === "cancelled" || status === "refunded") {
     // A terminal Order must never imply further progress, so unreached steps
     // are omitted entirely rather than shown as upcoming.
     const reached = ORDER_PROGRESSION.filter((value) => reachedAt.has(value));

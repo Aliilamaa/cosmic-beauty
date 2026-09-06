@@ -352,6 +352,7 @@ export default function ProductSetEditor({
                     itemCount={groups.length}
                     label={`Choice ${index + 1}, ${productName}`}
                     listId="custom-set-choices"
+                    surface
                     onMove={(from, to) =>
                       setGroups((current) => {
                         const next = [...current],

@@ -1,5 +1,4 @@
 import {
-  act,
   fireEvent,
   render,
   screen,
@@ -10,7 +9,6 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import StorefrontLayout from "../layouts/StorefrontLayout.jsx";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import HeroCarousel from "../components/HeroCarousel.jsx";
 import StorefrontLandingPage from "../pages/StorefrontLandingPage.jsx";
 import * as storefrontApi from "../services/storefrontApi.js";
 
@@ -72,7 +70,7 @@ const landing = () => {
   );
   return {
     categories,
-    brands: [{ name: "Moon Brand", slug: "moon-brand" }],
+    brands: [{ name: "The Ordinary", slug: "the-ordinary" }],
     featuredProducts,
     discoveryProducts: Array.from({ length: 10 }, (_, index) =>
       product(index + 10)
@@ -137,7 +135,7 @@ describe("public landing page", () => {
         "SHOP BY CATEGORY",
         "FEATURED PRODUCTS",
         "DISCOVER SOMETHING NEW",
-        "Brands",
+        "BRANDS",
       ])
     );
     expect(
@@ -154,10 +152,15 @@ describe("public landing page", () => {
       "href",
       "/shop?category=makeup"
     );
-    expect(screen.getByRole("link", { name: "Moon Brand" })).toHaveAttribute(
-      "href",
-      "/shop?brand=moon-brand"
-    );
+    /* The Brands row is logos only now, so the link is named by the tile's
+       aria-label rather than by visible text, and the fixture uses a slug
+       the committed pack actually has an asset for -- a brand without one
+       is deliberately not advertised. */
+    expect(
+      screen.getByRole("link", { name: "Shop The Ordinary" })
+    ).toHaveAttribute("href", "/shop?brand=the-ordinary");
+    // The name-tile grid that used to duplicate every brand is gone.
+    expect(screen.queryByRole("link", { name: "The Ordinary" })).toBeNull();
     expect(
       screen.getAllByRole("link", { name: "Product 0" })[0]
     ).toHaveAttribute("href", "/products/product-0");
@@ -244,31 +247,17 @@ describe("public landing page", () => {
     expect(screen.getByText("Product 10")).toBeInTheDocument();
   });
 
-  it("supports hero controls, indicators, keyboard arrows, and pointer swipes", async () => {
-    const user = userEvent.setup();
+  it("renders one static hero image with no rotation controls", async () => {
     renderLanding();
-    const carousel = await screen.findByRole("region", {
-      name: "Cosmic Beauty highlights",
-    });
-    const indicators = screen.getAllByRole("button", {
-      name: /Show hero slide/,
-    });
-    expect(indicators).toHaveLength(3);
-    expect(indicators[0]).toHaveAttribute("aria-current", "true");
-
-    await user.click(screen.getByRole("button", { name: "Next hero slide" }));
-    expect(indicators[1]).toHaveAttribute("aria-current", "true");
-    fireEvent.keyDown(carousel, { key: "ArrowRight" });
-    expect(indicators[2]).toHaveAttribute("aria-current", "true");
-    fireEvent.pointerDown(carousel.firstElementChild, {
-      pointerId: 1,
-      clientX: 200,
-    });
-    fireEvent.pointerUp(carousel.firstElementChild, {
-      pointerId: 1,
-      clientX: 100,
-    });
-    expect(indicators[0]).toHaveAttribute("aria-current", "true");
+    await screen.findByRole("heading", { name: "SHOP BY CATEGORY" });
+    // The hero is a single editorial image now: no arrows, dots, pause or
+    // swipe, and no carousel semantics for a screen reader to announce.
+    expect(
+      screen.queryByRole("region", { name: "Cosmic Beauty highlights" })
+    ).toBeNull();
+    for (const name of [/hero slide/i, /hero carousel/i])
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    expect(document.querySelectorAll(".storefront-hero-image")).toHaveLength(1);
   });
 
   it("disables automatic carousel motion when reduced motion is requested", async () => {
@@ -282,43 +271,6 @@ describe("public landing page", () => {
     await vi.runAllTimersAsync();
     expect(Element.prototype.scrollBy).not.toHaveBeenCalled();
     vi.useRealTimers();
-  });
-
-  it("auto-advances the hero, pauses on interaction, and honors reduced motion", () => {
-    vi.useFakeTimers();
-    const slides = landing().heroSlides;
-    const view = render(
-      <MemoryRouter>
-        <HeroCarousel slides={slides} />
-      </MemoryRouter>
-    );
-    const indicators = screen.getAllByRole("button", {
-      name: /Show hero slide/,
-    });
-    act(() => vi.advanceTimersByTime(7000));
-    expect(indicators[1]).toHaveAttribute("aria-current", "true");
-    fireEvent.mouseEnter(
-      screen.getByRole("region", { name: "Cosmic Beauty highlights" })
-    );
-    act(() => vi.advanceTimersByTime(7000));
-    expect(indicators[1]).toHaveAttribute("aria-current", "true");
-    view.unmount();
-
-    window.matchMedia = vi.fn(() => ({
-      matches: true,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-    }));
-    render(
-      <MemoryRouter>
-        <HeroCarousel slides={slides} />
-      </MemoryRouter>
-    );
-    const reducedIndicators = screen.getAllByRole("button", {
-      name: /Show hero slide/,
-    });
-    act(() => vi.advanceTimersByTime(7000));
-    expect(reducedIndicators[0]).toHaveAttribute("aria-current", "true");
   });
 
   it("omits the compact Instagram footer CTA when no URL is configured", async () => {

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import AdminIcon from "../components/AdminIcon.jsx";
 import * as transactionsApi from "../services/adminTransactionsApi.js";
 import { centsStringToDollars } from "../utils/money.js";
 import { paymentMethodLabel } from "../utils/orderLabels.js";
@@ -74,7 +75,10 @@ export default function AdminTransactionDetailPage() {
     >
       <div className="section-heading">
         <div>
-          <Link to="/admin/transactions">← Back to Transactions</Link>
+          <Link className="admin-back-link" to="/admin/transactions">
+            <AdminIcon name="chevron" className="admin-back-link-icon" />
+            Back to Transactions
+          </Link>
           <h2 id="transaction-title">
             {typeLabel(transaction.type)} Transaction
           </h2>
@@ -134,7 +138,10 @@ export default function AdminTransactionDetailPage() {
         aria-labelledby="related-order-title"
       >
         <h3 id="related-order-title">Related Order</h3>
-        <Link to={`/admin/orders/${transaction.orderId}`}>
+        <Link
+          className="admin-id-chip"
+          to={`/admin/orders/${transaction.orderId}`}
+        >
           {transaction.trackingId}
         </Link>
       </section>

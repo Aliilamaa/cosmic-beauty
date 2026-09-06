@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { useScrollLock } from "../hooks/useScrollLock.js";
 import {
   rootsWithChildren,
   shopPathForCategory,
@@ -56,11 +57,12 @@ export default function StorefrontMenuDrawer({
       });
   }, [onClose]);
 
+  /* Shared, counted scroll lock -- see useScrollLock. */
+  useScrollLock(open);
+
   useEffect(() => {
     if (!open) return undefined;
-    const previousOverflow = document.body.style.overflow;
     const trigger = triggerRef?.current;
-    document.body.style.overflow = "hidden";
     const focusable = () =>
       Array.from(
         drawerRef.current?.querySelectorAll("a[href],button:not(:disabled)") ||
@@ -88,7 +90,6 @@ export default function StorefrontMenuDrawer({
     };
     document.addEventListener("keydown", handleKeyDown);
     return () => {
-      document.body.style.overflow = previousOverflow;
       document.removeEventListener("keydown", handleKeyDown);
       trigger?.focus();
     };

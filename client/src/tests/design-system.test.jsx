@@ -248,10 +248,10 @@ describe("shared primitives", () => {
       expect(PRIMITIVES, `${orphan} is styled`).toContain(orphan);
   });
 
-  it("leaves the modal layer alone for the phase that can verify it", () => {
-    // The z-index scale exists, but remapping the dialog here would silently
-    // change the Admin modal/top-bar defect that UI-8 owns.
+  it("uses the semantic modal layer token for dialog backdrops", () => {
     expect(TOKENS).toContain("--z-modal:");
-    expect(PRIMITIVES).toMatch(/\.dialog-backdrop \{[^}]*z-index: 20;/);
+    expect(PRIMITIVES).toMatch(
+      /\.dialog-backdrop \{[^}]*z-index: var\(--z-modal\);/
+    );
   });
 });

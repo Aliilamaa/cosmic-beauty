@@ -79,10 +79,36 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-it("versions both image rendition URLs so replacements bypass stale caches", async () => {
+async function openImageActions(user, altText) {
+  const trigger = screen.getByRole("button", {
+    name: `Actions for ${altText}`,
+  });
+  await user.click(trigger);
+  return {
+    trigger,
+    menu: within(trigger.closest("article")).getByRole("menu"),
+  };
+}
+
+async function chooseImageAction(user, altText, actionName) {
+  const { trigger, menu } = await openImageActions(user, altText);
+  await user.click(within(menu).getByRole("menuitem", { name: actionName }));
+  return trigger;
+}
+
+async function showArchivedImages(user) {
+  await user.click(screen.getByRole("tab", { name: /^Archived images/ }));
+}
+
+it("versions the image rendition URL so replacements bypass stale caches", async () => {
   renderManager({ images: [image({ version: 7 })] });
   expect(productImageUrl).toHaveBeenCalledWith("image-id", "main", 7);
-  expect(productImageUrl).toHaveBeenCalledWith("image-id", "thumbnail", 7);
+  /* The tile no longer renders a second, aria-hidden thumbnail rendition of
+     the same picture: it showed the merchant nothing and doubled the height
+     of every card. Cache-busting is unaffected -- it is a property of the
+     versioned URL, and the thumbnail rendition is still versioned wherever
+     it is actually used. */
+  expect(productImageUrl).not.toHaveBeenCalledWith("image-id", "thumbnail", 7);
   const actualCatalogApi = await vi.importActual("../services/catalogApi.js");
   expect(actualCatalogApi.productImageUrl("image-id", "main", 7)).toMatch(
     /\/image-id\/main\?v=7$/
@@ -107,7 +133,7 @@ it("shows strict limits, primary state, and honest active and Archived empty sta
       onConflict={vi.fn()}
     />
   );
-  expect(screen.getByText("Primary image")).toBeInTheDocument();
+  expect(screen.getByText("Primary")).toBeInTheDocument();
   expect(
     screen.getByRole("button", { name: /move synthetic product up/i })
   ).toBeDisabled();
@@ -287,8 +313,10 @@ it("updates alt text without requiring a replacement file and reconciles locally
     productVersion: 2,
   });
   renderManager({ images: [image()] });
-  await user.click(
-    screen.getByRole("button", { name: "Edit alt text for Synthetic product" })
+  await chooseImageAction(
+    user,
+    "Synthetic product",
+    "Edit alt text for Synthetic product"
   );
   await user.clear(screen.getByLabelText("Replacement alt text"));
   await user.type(
@@ -317,8 +345,10 @@ it("preserves the replacement editor after validation failure", async () => {
     Object.assign(new Error("Alt text is required"), { status: 422 })
   );
   renderManager({ images: [image()] });
-  await user.click(
-    screen.getByRole("button", { name: "Replace Synthetic product" })
+  await chooseImageAction(
+    user,
+    "Synthetic product",
+    "Replace Synthetic product"
   );
   await user.clear(screen.getByLabelText("Replacement alt text"));
   fireEvent.change(screen.getByLabelText("Replacement alt text"), {
@@ -342,8 +372,10 @@ it("rejects invalid replacement files before making an API request", async () =>
     type: "image/gif",
   });
   renderManager({ images: [image()] });
-  await user.click(
-    screen.getByRole("button", { name: "Replace Synthetic product" })
+  await chooseImageAction(
+    user,
+    "Synthetic product",
+    "Replace Synthetic product"
   );
   fireEvent.change(screen.getByLabelText("Replacement image"), {
     target: { files: [invalid] },
@@ -373,6 +405,7 @@ it("retains a successful mutation and reports authoritative refresh failure sepa
     },
     { onChanged }
   );
+  await showArchivedImages(user);
   await user.click(
     screen.getByRole("button", { name: "Restore Restored image" })
   );
@@ -395,10 +428,10 @@ it("uses Refresh gallery for ambiguous failures without blindly retrying the mut
     new Error("Connection interrupted")
   );
   renderManager({ images: [image()] }, { onChanged });
-  await user.click(
-    screen.getByRole("button", {
-      name: "Remove Synthetic product from gallery",
-    })
+  await chooseImageAction(
+    user,
+    "Synthetic product",
+    "Remove Synthetic product from gallery"
   );
   await user.click(screen.getByRole("button", { name: "Remove from gallery" }));
   const refresh = await screen.findByRole("button", {
@@ -426,20 +459,20 @@ it("offers the page conflict reload only for optimistic image conflicts", async 
       })
     );
   renderManager({ images: [image()] }, { onConflict });
-  await user.click(
-    screen.getByRole("button", {
-      name: "Remove Synthetic product from gallery",
-    })
+  await chooseImageAction(
+    user,
+    "Synthetic product",
+    "Remove Synthetic product from gallery"
   );
   await user.click(screen.getByRole("button", { name: "Remove from gallery" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "Image is referenced"
   );
   expect(onConflict).not.toHaveBeenCalled();
-  await user.click(
-    screen.getByRole("button", {
-      name: "Remove Synthetic product from gallery",
-    })
+  await chooseImageAction(
+    user,
+    "Synthetic product",
+    "Remove Synthetic product from gallery"
   );
   await user.click(screen.getByRole("button", { name: "Remove from gallery" }));
   await waitFor(() => expect(onConflict).toHaveBeenCalledOnce());
@@ -465,7 +498,7 @@ it("changes Primary with ordered local reconciliation and prevents duplicate reo
   expect(reorderProductImages).toHaveBeenCalledOnce();
   request.resolve({ productVersion: 2 });
   await waitFor(() =>
-    expect(within(secondCard).getByText("Primary image")).toBeInTheDocument()
+    expect(within(secondCard).getByText("Primary")).toBeInTheDocument()
   );
   expect(reorderProductImages).toHaveBeenCalledWith(
     "product-id",
@@ -474,7 +507,8 @@ it("changes Primary with ordered local reconciliation and prevents duplicate reo
   );
 });
 
-it("enforces six active images and preserves Archived visibility and lifecycle rules", () => {
+it("enforces six active images and preserves Archived visibility and lifecycle rules", async () => {
+  const user = userEvent.setup();
   const images = Array.from({ length: 6 }, (_, index) =>
     image({
       id: `active-${index}`,
@@ -494,6 +528,7 @@ it("enforces six active images and preserves Archived visibility and lifecycle r
     screen.getByText("6 of 6 active images. Maximum 6.")
   ).toBeInTheDocument();
   expect(screen.getByLabelText("Upload images")).toBeDisabled();
+  await showArchivedImages(user);
   expect(
     screen.getByRole("button", { name: "Restore Archived image" })
   ).toBeDisabled();
@@ -514,19 +549,15 @@ it("hides image lifecycle mutations while the product is Archived", () => {
   });
   expect(screen.queryByLabelText("Upload images")).not.toBeInTheDocument();
   expect(
-    screen.queryByRole("button", { name: "Replace Active image" })
-  ).not.toBeInTheDocument();
-  expect(
-    screen.queryByRole("button", {
-      name: "Remove Active image from gallery",
-    })
+    screen.queryByRole("button", { name: "Actions for Active image" })
   ).not.toBeInTheDocument();
   expect(
     screen.queryByRole("button", { name: "Restore Archived image" })
   ).not.toBeInTheDocument();
 });
 
-it("labels the image section and semantic gallery lists with count and Primary details", () => {
+it("labels the image section and semantic gallery lists with count and Primary details", async () => {
+  const user = userEvent.setup();
   const { container } = renderManager({
     images: [
       image({ id: "primary", altText: "Primary bottle" }),
@@ -542,23 +573,22 @@ it("labels the image section and semantic gallery lists with count and Primary d
   const activeList = screen.getByRole("list", {
     name: "Active gallery order",
   });
-  const archivedList = screen.getByRole("list", { name: "Archived images" });
   const count = screen.getByText("1 of 6 active images. Maximum 6.");
 
   expect(editor).toHaveAttribute("aria-describedby", count.id);
   expect(activeList).toHaveAttribute("aria-describedby", count.id);
-  expect(within(activeList).getByText("Primary image")).toBeInTheDocument();
-  expect(within(archivedList).getByText("Archived bottle")).toBeInTheDocument();
+  expect(within(activeList).getByText("Primary")).toBeInTheDocument();
   expect(screen.getAllByRole("img")).toHaveLength(1);
   expect(screen.getByRole("img", { name: "Primary bottle" })).toHaveAttribute(
     "src",
     "/images/primary"
   );
-  const decorativeThumbnail = container.querySelector('img[alt=""]');
-  expect(decorativeThumbnail.closest("figure")).toHaveAttribute(
-    "aria-hidden",
-    "true"
-  );
+  /* One preview per tile. The decorative aria-hidden duplicate is gone, so
+     there is no img without an accessible name left in the gallery. */
+  expect(container.querySelector('img[alt=""]')).toBeNull();
+  await showArchivedImages(user);
+  const archivedList = screen.getByRole("list", { name: "Archived images" });
+  expect(within(archivedList).getByText("Archived bottle")).toBeInTheDocument();
 });
 
 it("keeps one stable polite status region and separate request alerts", async () => {
@@ -571,10 +601,10 @@ it("keeps one stable polite status region and separate request alerts", async ()
   const status = screen.getByRole("status", { name: "Product image updates" });
   expect(status).toHaveAttribute("aria-live", "polite");
   expect(status).toHaveAttribute("aria-atomic", "true");
-  await user.click(
-    screen.getByRole("button", {
-      name: "Remove Synthetic product from gallery",
-    })
+  await chooseImageAction(
+    user,
+    "Synthetic product",
+    "Remove Synthetic product from gallery"
   );
   await user.click(screen.getByRole("button", { name: "Remove from gallery" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(
@@ -601,10 +631,9 @@ it("scopes busy state to upload, edit, and gallery operations", async () => {
     "aria-busy",
     "true"
   );
-  expect(container.querySelector(".product-image-gallery")).toHaveAttribute(
-    "aria-busy",
-    "false"
-  );
+  expect(
+    screen.getByRole("region", { name: "Active gallery order" })
+  ).toHaveAttribute("aria-busy", "false");
   uploadRequest.resolve({
     image: image({ id: "uploaded", altText: "busy" }),
     productVersion: 2,
@@ -616,8 +645,10 @@ it("scopes busy state to upload, edit, and gallery operations", async () => {
     )
   );
 
-  await user.click(
-    screen.getByRole("button", { name: "Edit alt text for Synthetic product" })
+  await chooseImageAction(
+    user,
+    "Synthetic product",
+    "Edit alt text for Synthetic product"
   );
   const replacementRequest = deferred();
   replaceProductImage.mockReturnValue(replacementRequest.promise);
@@ -638,15 +669,17 @@ it("scopes busy state to upload, edit, and gallery operations", async () => {
 it("uses product-specific button names, explicit button types, and native keyboard activation", async () => {
   const user = userEvent.setup();
   renderManager({ images: [image()] });
-  const edit = screen.getByRole("button", {
+  const { trigger, menu } = await openImageActions(user, "Synthetic product");
+  const edit = within(menu).getByRole("menuitem", {
     name: "Edit alt text for Synthetic product",
   });
-  const replace = screen.getByRole("button", {
+  const replace = within(menu).getByRole("menuitem", {
     name: "Replace Synthetic product",
   });
-  const archive = screen.getByRole("button", {
+  const archive = within(menu).getByRole("menuitem", {
     name: "Remove Synthetic product from gallery",
   });
+  expect(trigger).toHaveAttribute("type", "button");
   for (const control of [edit, replace, archive]) {
     expect(control).toHaveAttribute("type", "button");
   }
@@ -661,8 +694,15 @@ it("uses product-specific button names, explicit button types, and native keyboa
       name: "Cancel image changes for Synthetic product",
     })
   );
-  await waitFor(() => expect(edit).toHaveFocus());
-  replace.focus();
+  await waitFor(() => expect(trigger).toHaveFocus());
+  const { menu: replacementMenu } = await openImageActions(
+    user,
+    "Synthetic product"
+  );
+  const replacementAction = within(replacementMenu).getByRole("menuitem", {
+    name: "Replace Synthetic product",
+  });
+  replacementAction.focus();
   await user.keyboard(" ");
   expect(
     screen.getByRole("form", { name: "Replace Synthetic product" })
@@ -695,30 +735,28 @@ it("restores focus after upload, alt editing, and replacement", async () => {
   await user.click(
     screen.getByRole("button", { name: "Upload selected images" })
   );
-  const uploadedEdit = await screen.findByRole("button", {
-    name: "Edit alt text for new product",
+  const uploadedActions = await screen.findByRole("button", {
+    name: "Actions for new product",
   });
-  await waitFor(() => expect(uploadedEdit).toHaveFocus());
+  await waitFor(() => expect(uploadedActions).toHaveFocus());
 
-  await user.click(uploadedEdit);
+  await chooseImageAction(user, "new product", "Edit alt text for new product");
   const alt = screen.getByLabelText("Replacement alt text");
   await user.clear(alt);
   await user.type(alt, "Edited product");
   await user.click(screen.getByRole("button", { name: "Save image changes" }));
   const editedControl = await screen.findByRole("button", {
-    name: "Edit alt text for Edited product",
+    name: "Actions for Edited product",
   });
   await waitFor(() => expect(editedControl).toHaveFocus());
 
-  await user.click(
-    screen.getByRole("button", { name: "Replace Edited product" })
-  );
+  await chooseImageAction(user, "Edited product", "Replace Edited product");
   const replacementAlt = screen.getByLabelText("Replacement alt text");
   await user.clear(replacementAlt);
   await user.type(replacementAlt, "Replaced product");
   await user.click(screen.getByRole("button", { name: "Save image changes" }));
   const replacedControl = await screen.findByRole("button", {
-    name: "Edit alt text for Replaced product",
+    name: "Actions for Replaced product",
   });
   await waitFor(() => expect(replacedControl).toHaveFocus());
 });
@@ -759,10 +797,10 @@ it("keeps logical focus through reorder boundaries and archive and restore", asy
   });
   await waitFor(() => expect(later).toHaveFocus());
 
-  await user.click(
-    screen.getByRole("button", {
-      name: "Remove Second image from gallery",
-    })
+  await chooseImageAction(
+    user,
+    "Second image",
+    "Remove Second image from gallery"
   );
   await user.click(screen.getByRole("button", { name: "Remove from gallery" }));
   const restore = await screen.findByRole("button", {
@@ -772,7 +810,7 @@ it("keeps logical focus through reorder boundaries and archive and restore", asy
 
   await user.click(restore);
   const edit = await screen.findByRole("button", {
-    name: "Edit alt text for Second image",
+    name: "Actions for Second image",
   });
   await waitFor(() => expect(edit).toHaveFocus());
 });
@@ -792,16 +830,19 @@ it("focuses invalid fields and returns controlled failures to their originating 
     expect(screen.getByLabelText("Upload images")).toHaveFocus()
   );
 
-  const archive = screen.getByRole("button", {
-    name: "Remove Synthetic product from gallery",
-  });
-  await user.click(archive);
+  const archive = await chooseImageAction(
+    user,
+    "Synthetic product",
+    "Remove Synthetic product from gallery"
+  );
   await user.click(screen.getByRole("button", { name: "Remove from gallery" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Archive blocked");
   await waitFor(() => expect(archive).toHaveFocus());
 
-  await user.click(
-    screen.getByRole("button", { name: "Replace Synthetic product" })
+  await chooseImageAction(
+    user,
+    "Synthetic product",
+    "Replace Synthetic product"
   );
   fireEvent.change(screen.getByLabelText("Replacement image"), {
     target: { files: [invalid] },
@@ -818,10 +859,10 @@ it("does not move focus to a mutation action before an ambiguous result is refre
   const onChanged = vi.fn().mockReturnValue(refreshRequest.promise);
   renderManager({ images: [image()] }, { onChanged });
 
-  await user.click(
-    screen.getByRole("button", {
-      name: "Remove Synthetic product from gallery",
-    })
+  await chooseImageAction(
+    user,
+    "Synthetic product",
+    "Remove Synthetic product from gallery"
   );
   await user.click(screen.getByRole("button", { name: "Remove from gallery" }));
   const refresh = await screen.findByRole("button", {
@@ -832,7 +873,7 @@ it("does not move focus to a mutation action before an ambiguous result is refre
   expect(refresh).toHaveFocus();
   expect(
     screen.getByRole("button", {
-      name: "Remove Synthetic product from gallery",
+      name: "Actions for Synthetic product",
     })
   ).not.toHaveFocus();
   refreshRequest.reject(new Error("Still unavailable"));

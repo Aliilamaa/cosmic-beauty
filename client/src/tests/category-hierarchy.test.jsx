@@ -32,7 +32,6 @@ function renderTree(props = {}) {
       categories={deepTree}
       onSave={vi.fn()}
       onToggle={vi.fn()}
-      onMove={vi.fn()}
       onDelete={vi.fn()}
       {...props}
     />
@@ -97,11 +96,11 @@ it("offers every category as a parent, excluding the category and its subtree", 
   renderTree();
   await user.click(screen.getByRole("button", { name: "Edit Face" }));
 
-  const picker = screen.getByLabelText("Parent");
+  const picker = screen.getByLabelText("Parent category");
   const options = within(picker)
     .getAllByRole("option")
     .map((option) => option.textContent);
-  expect(options).toContain("Top level");
+  expect(options).toContain("None (Top level category)");
   expect(options).toContain("Makeup");
   expect(options).toContain("Skincare");
   // Its own subtree would be a cycle; the database refuses it, so the picker
@@ -122,32 +121,14 @@ it("creates a subcategory under any category, at any depth", async () => {
       name: "Add subcategory under Liquid Foundation",
     })
   );
-  await user.type(screen.getByLabelText("Name"), "Matte");
-  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.type(screen.getByLabelText("Category name"), "Matte");
+  await user.click(screen.getByRole("button", { name: "Save category" }));
 
   expect(save).toHaveBeenCalledWith(null, {
     name: "Matte",
     parentId: "liquid",
     displayOrder: 0,
   });
-});
-
-it("moves a category by reordering it only among its own siblings", async () => {
-  const user = userEvent.setup();
-  const move = vi.fn().mockResolvedValue({ ok: true });
-  renderTree({ onMove: move });
-
-  // Face and Eyes are siblings under Makeup; Face is first, so it cannot move
-  // up out of its branch.
-  expect(screen.getByRole("button", { name: "Move Face up" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Move Eyes down" })).toBeDisabled();
-  // An only child has no reordering to do in either direction.
-  expect(
-    screen.getByRole("button", { name: "Move Foundation up" })
-  ).toBeDisabled();
-
-  await user.click(screen.getByRole("button", { name: "Move Face down" }));
-  expect(move).toHaveBeenCalledWith(expect.objectContaining({ id: "face" }), 1);
 });
 
 it("survives a corrupt parent chain instead of recursing forever", () => {

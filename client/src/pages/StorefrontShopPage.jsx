@@ -2,8 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import PageTitle from "../components/PageTitle.jsx";
 import StorefrontProductCard from "../components/StorefrontProductCard.jsx";
+import { useScrollLock } from "../hooks/useScrollLock.js";
 import * as storefrontApi from "../services/storefrontApi.js";
 
+/* The widest shop grid is four columns, so this is one full row. */
+const SHOP_EAGER_IMAGE_COUNT = 4;
 const EMPTY_DATA = {
   products: [],
   pagination: { total: 0, page: 1, limit: 24, totalPages: 0 },
@@ -251,9 +254,10 @@ function MobileFilterDialog({ data, onClose, onFilter }) {
       .finished.catch(() => {})
       .finally(onClose);
   }, [onClose]);
+  /* Shared, counted scroll lock -- see useScrollLock. */
+  useScrollLock(true);
+
   useEffect(() => {
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
     const focusable = () =>
       Array.from(
         dialogRef.current?.querySelectorAll("button,input,select,a[href]") ?? []
@@ -279,7 +283,6 @@ function MobileFilterDialog({ data, onClose, onFilter }) {
     };
     document.addEventListener("keydown", keydown);
     return () => {
-      document.body.style.overflow = previousOverflow;
       document.removeEventListener("keydown", keydown);
     };
   }, [requestClose]);
@@ -540,8 +543,14 @@ export default function StorefrontShopPage() {
         ) : null}
 
         <section className="storefront-shop-results">
+          {/* Announced but not shown. The visible tally was removed from the
+              storefront, but it was also the only thing telling a screen
+              reader that a filter or a search had changed the result set, so
+              the live region stays and only its paint is dropped. Sighted
+              users get the same news from the grid itself, and from the
+              loading state below. */}
           <p
-            className="storefront-shop-count"
+            className="storefront-shop-count storefront-sr-only"
             role="status"
             aria-live="polite"
             aria-atomic="true"
@@ -571,8 +580,17 @@ export default function StorefrontShopPage() {
           ) : null}
           {!loading && !error && data.products.length ? (
             <div className="storefront-shop-grid">
-              {data.products.map((product) => (
-                <StorefrontProductCard key={product.slug} product={product} />
+              {/* The widest grid is four across, so the first four cards are
+                  the row that is on screen when the page settles. Lazy-
+                  loading those defers the largest thing the viewport shows
+                  until after layout, which is the one case the attribute is
+                  not meant for. */}
+              {data.products.map((product, index) => (
+                <StorefrontProductCard
+                  key={product.slug}
+                  product={product}
+                  eager={index < SHOP_EAGER_IMAGE_COUNT}
+                />
               ))}
             </div>
           ) : null}

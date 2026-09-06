@@ -1,11 +1,17 @@
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import AdminIcon from "../components/AdminIcon.jsx";
 import ConfirmActionDialog from "../components/ConfirmActionDialog.jsx";
 import OrderStatusBadge from "../components/OrderStatusBadge.jsx";
 import { useAuth } from "../hooks/useAuth.js";
 import { ToastContext } from "../hooks/useToast.js";
 import * as ordersApi from "../services/adminOrdersApi.js";
 import { centsToDollars } from "../utils/money.js";
+import {
+  mutationErrorToast,
+  refreshWarningToast,
+  successToast,
+} from "../utils/mutationFeedback.js";
 import {
   deliveryAreaLabel,
   inventoryStatusLabel,
@@ -15,21 +21,67 @@ import {
 } from "../utils/orderLabels.js";
 
 const money = (value) => `USD ${centsToDollars(Number(value))}`;
+
+/* Presentation-only tone maps. Neither reads or changes any status: they
+   name the chip an existing status should wear, using the shared
+   .admin-data-chip vocabulary the rest of the console already speaks. */
+
+/* Inventory is a lifecycle, not a health signal: stock is reserved, then
+   finalised, or returned when an Order does not complete. Finalised is the
+   one terminal good state, so it is the only success. "Returned" is a
+   correct outcome of a denial or refund rather than a fault, so it stays
+   neutral instead of borrowing a warning it has not earned. */
+const INVENTORY_TONE = {
+  consumed: "is-success",
+  deducted: "is-plum",
+  restocked: "is-neutral",
+};
+
+/* The Total's tone follows the money, not the arithmetic. Paid is the only
+   state where the figure is revenue in hand; refunded is money that went
+   back out and must never read as a positive; anything else is still owed
+   and stays quiet. */
+function totalTone(paymentStatus) {
+  if (paymentStatus === "refunded" || paymentStatus === "failed")
+    return "is-danger";
+  if (paymentStatus === "paid") return "is-success";
+  return "is-plum";
+}
 const NEXT_STATUS = {
   placed: ["confirmed", "Confirm", "Confirming…"],
   confirmed: ["out_for_delivery", "Mark Out for delivery", "Updating…"],
   out_for_delivery: ["delivered", "Mark Delivered", "Updating…"],
 };
 
+/* What each recorded event settled on, as a tone. Presentation only: it reads
+   the value the history already stores and never decides it. Ordinary
+   lifecycle steps stay plum so that the two that actually need attention --
+   money received, or an Order that ended badly -- are the ones carrying
+   colour. */
+const HISTORY_TONE = {
+  order_status: {
+    delivered: "is-success",
+    denied: "is-danger",
+    cancelled: "is-danger",
+    refunded: "is-danger",
+    placed: "is-neutral",
+  },
+  payment_status: {
+    paid: "is-success",
+    pending: "is-warning",
+    failed: "is-danger",
+    refunded: "is-danger",
+  },
+};
+
 function historyLabel(event) {
-  const format =
-    event.event_type === "payment_status"
-      ? paymentStatusLabel
-      : orderStatusLabel;
+  const payment = event.event_type === "payment_status";
+  const format = payment ? paymentStatusLabel : orderStatusLabel;
   return {
-    kind: event.event_type === "payment_status" ? "Payment" : "Order status",
+    kind: payment ? "Payment" : "Order status",
     from: event.from_value ? format(event.from_value) : "",
     to: format(event.to_value),
+    tone: HISTORY_TONE[event.event_type]?.[event.to_value] ?? "is-plum",
   };
 }
 
@@ -41,12 +93,14 @@ export default function AdminOrderDetailPage() {
      announces every outcome, so the toast is a courtesy on top of it and a
      missing provider degrades instead of crashing. */
   const toast = useContext(ToastContext);
+  const showToast = (options) =>
+    toast?.showToast?.({ announce: false, ...options });
   const [detail, setDetail] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [pending, setPending] = useState(false);
-  const [confirmDeny, setConfirmDeny] = useState(false);
+  const [confirmCancel, setConfirmCancel] = useState(false);
   const [confirmRefund, setConfirmRefund] = useState(false);
   const request = useRef(0);
   const errorRef = useRef(null);
@@ -59,9 +113,11 @@ export default function AdminOrderDetailPage() {
       if (sequence !== request.current) return;
       setDetail(response);
       setError("");
+      return true;
     } catch (requestError) {
       if (sequence === request.current)
         setError(requestError.message || "Order could not be loaded.");
+      return false;
     } finally {
       if (sequence === request.current) setLoading(false);
     }
@@ -75,15 +131,39 @@ export default function AdminOrderDetailPage() {
     };
   }, [load]);
 
-  async function mutate(work, successMessage) {
+  useEffect(() => {
+    if (!error) return undefined;
+    const frame = window.requestAnimationFrame(() => errorRef.current?.focus());
+    return () => window.cancelAnimationFrame(frame);
+  }, [error]);
+
+  /* Every Order mutation goes through here -- status progression, Mark
+     Paid, Deny, Refund -- so this is the one place that knows the true
+     terminal outcome and the only place that raises a toast for one. The
+     inline notice and the focused error block already announce that outcome,
+     so the toasts are visual copies of it and are raised announce:false.
+
+     `action` is the verb phrase used when the mutation fails, written to
+     read after "Couldn't". */
+  async function mutate(work, successMessage, action = "update the Order") {
     if (pending || !detail) return false;
+    const key = `order:${id}:mutate`;
     setPending(true);
     setError("");
     setNotice("");
     try {
       await work(detail.order.version);
-      await load();
+      /* The reload is required by this flow: the badges, the available
+         actions and the history all come from it. A success claimed before
+         it settled would point at a screen that no longer matches the
+         Order, so a failed reload downgrades the outcome to a warning. */
+      const refreshed = await load();
       setNotice(successMessage);
+      showToast(
+        refreshed
+          ? successToast(successMessage, { key })
+          : refreshWarningToast(successMessage, { key })
+      );
       return true;
     } catch (requestError) {
       if (requestError.code === "ORDER_CONFLICT") {
@@ -91,11 +171,19 @@ export default function AdminOrderDetailPage() {
         setError(
           "This Order changed. Review its current state before acting again."
         );
+        showToast({
+          tone: "warning",
+          message: `Couldn't ${action}. This Order changed — review its current state before acting again.`,
+          key,
+          announce: false,
+        });
       } else {
         if (requestError.status === 409) await load();
         setError(requestError.message || "The Order could not be updated.");
+        showToast(
+          mutationErrorToast(action, requestError, { key, announce: false })
+        );
       }
-      window.requestAnimationFrame(() => errorRef.current?.focus());
       return false;
     } finally {
       setPending(false);
@@ -123,33 +211,58 @@ export default function AdminOrderDetailPage() {
   const { order, items = [], components = [], history = [] } = detail;
   const next = NEXT_STATUS[order.status];
   const isAdmin = user?.role === "admin";
-  const mayDeny = ["placed", "confirmed", "out_for_delivery"].includes(
-    order.status
-  );
+  /* Fulfilment is open to both roles; money is not. This mirrors the server
+     exactly -- PATCH /orders/:id/status now allows admin+staff, while
+     /payment and /refund still do not -- so the UI never offers an action
+     the API would refuse. Deny is retired for new Orders: Cancel replaces
+     it, reachable only from `confirmed`, where an Order is always unpaid
+     and dispatch has not started. */
+  const mayFulfil = isAdmin || user?.role === "staff";
+  const mayCancel = mayFulfil && order.status === "confirmed";
   const mayMarkPaid =
+    isAdmin &&
     order.paymentMethod === "cash_on_delivery" &&
     order.paymentStatus === "pending" &&
     order.status === "delivered";
   /* Mirrors refundOrder's own guard exactly, so the action never appears where
      the server would refuse it. The payment-method clause is what keeps Whish
      out: refunding Whish means asking Whish to return the money, which has no
-     provider integration yet. */
+     provider integration yet. `denied` stays in this list for a historical
+     Order that reached it before Deny was retired -- Cancel is not
+     refundable, because a cancelled Order was never paid. */
   const mayRefund =
+    isAdmin &&
     order.paymentMethod === "cash_on_delivery" &&
     order.paymentStatus === "paid" &&
     ["delivered", "denied"].includes(order.status);
-  const hasActions = isAdmin && (next || mayDeny || mayMarkPaid || mayRefund);
+  const hasActions = Boolean(
+    (mayFulfil && next) || mayCancel || mayMarkPaid || mayRefund
+  );
 
   return (
     <section className="panel admin-order-detail" aria-labelledby="order-title">
       <div className="section-heading admin-order-heading">
         <div>
-          <Link to="/admin/orders">← Back to Orders</Link>
-          <h2 id="order-title">
-            Order{" "}
-            <span className="admin-order-tracking">{order.trackingId}</span>
-          </h2>
-          <p>
+          <div className="admin-order-heading-row">
+            <Link className="admin-back-link" to="/admin/orders">
+              <AdminIcon name="chevron" className="admin-back-link-icon" />
+              Back to Orders
+            </Link>
+            {/* The tracking id is carried in the accessible name rather than
+                the visible text. It has to be there: the summary card below
+                is also headed "Order", and two headings answering to the
+                same name is a real navigation problem for anyone moving by
+                heading. The visible word is still the start of that name,
+                and the id itself is right underneath as a real, selectable
+                chip. */}
+            <h2 id="order-title" aria-label={`Order ${order.trackingId}`}>
+              Order
+            </h2>
+          </div>
+          {/* The shared console-wide id chip -- the same one Orders,
+              Overview, Transactions and Revenue use. */}
+          <span className="admin-id-chip">{order.trackingId}</span>
+          <p className="admin-order-placed">
             Placed{" "}
             <time dateTime={order.placedAt}>
               {new Date(order.placedAt).toLocaleString()}
@@ -162,7 +275,7 @@ export default function AdminOrderDetailPage() {
         </div>
         {hasActions ? (
           <div className="button-row admin-order-actions">
-            {next ? (
+            {mayFulfil && next ? (
               <button
                 type="button"
                 disabled={pending}
@@ -173,7 +286,8 @@ export default function AdminOrderDetailPage() {
                         expectedVersion: version,
                         status: next[0],
                       }),
-                    `Order is now ${orderStatusLabel(next[0])}.`
+                    `Order is now ${orderStatusLabel(next[0])}.`,
+                    `move this Order to ${orderStatusLabel(next[0])}`
                   )
                 }
               >
@@ -192,7 +306,8 @@ export default function AdminOrderDetailPage() {
                         expectedVersion: version,
                         status: "paid",
                       }),
-                    "Payment marked Paid."
+                    "Payment marked Paid.",
+                    "mark this payment Paid"
                   )
                 }
               >
@@ -209,20 +324,30 @@ export default function AdminOrderDetailPage() {
                 Refund
               </button>
             ) : null}
-            {mayDeny ? (
+            {/* Quiet danger rather than a solid red block: Cancel Order sits
+                in a row with Confirm/Mark Out for delivery/Refund, and a
+                filled red slab there reads as the page's primary action
+                when it is the last resort. The shared class carries the
+                same danger tokens the chips and badges already use. */}
+            {mayCancel ? (
               <button
                 type="button"
-                className="danger"
+                className="danger button-danger-quiet"
                 disabled={pending}
-                onClick={() => setConfirmDeny(true)}
+                onClick={() => setConfirmCancel(true)}
               >
-                Deny
+                Cancel Order
               </button>
             ) : null}
           </div>
-        ) : !isAdmin ? (
+        ) : !hasActions && !isAdmin ? (
+          /* Staff are no longer blanket read-only -- they drive fulfilment
+             on the route above -- so this only ever appears once there is
+             genuinely nothing left to do (e.g. a terminal Order), and its
+             wording no longer claims Admins alone manage status. */
           <p className="admin-order-readonly">
-            Read-only access — Admins manage Order status and payment.
+            No further action is available for this Order. Admins manage payment
+            and refunds.
           </p>
         ) : null}
       </div>
@@ -235,55 +360,93 @@ export default function AdminOrderDetailPage() {
         </p>
       ) : null}
       <div className="admin-order-summary-grid">
-        <section aria-labelledby="order-summary-title">
+        <section
+          className="admin-order-card"
+          aria-labelledby="order-summary-title"
+        >
           <h3 id="order-summary-title">Order</h3>
           <dl>
             <div>
               <dt>Status</dt>
-              <dd>{orderStatusLabel(order.status)}</dd>
+              {/* The same badge the heading and the Orders list use, so one
+                  status never wears two different colours on one screen. */}
+              <dd>
+                <OrderStatusBadge value={order.status} />
+              </dd>
             </div>
             <div>
               <dt>Payment</dt>
-              <dd>
-                {paymentMethodLabel(order.paymentMethod)} ·{" "}
-                {paymentStatusLabel(order.paymentStatus)}
+              {/* Method is a fact, status is a state: only the state is
+                  chipped, so the row reads "how" then "where it stands". */}
+              <dd className="admin-order-payment-value">
+                <span>{paymentMethodLabel(order.paymentMethod)}</span>
+                <OrderStatusBadge kind="payment" value={order.paymentStatus} />
               </dd>
             </div>
             <div>
               <dt>Inventory</dt>
-              <dd>{inventoryStatusLabel(order.inventoryStatus)}</dd>
+              <dd>
+                <span
+                  className={`admin-data-chip ${
+                    INVENTORY_TONE[order.inventoryStatus] ?? "is-neutral"
+                  }`}
+                >
+                  {inventoryStatusLabel(order.inventoryStatus)}
+                </span>
+              </dd>
             </div>
-            <div>
+            <div className="admin-order-figure-row">
               <dt>Total</dt>
-              <dd>{money(order.totalCents)}</dd>
+              <dd className="admin-order-figure">{money(order.totalCents)}</dd>
             </div>
           </dl>
         </section>
-        <section aria-labelledby="order-customer-title">
+        <section
+          className="admin-order-card"
+          aria-labelledby="order-customer-title"
+        >
           <h3 id="order-customer-title">Customer</h3>
-          <p className="admin-order-wrap">
+          {/* Deliberately unchipped. The customer block is identity, not
+              state -- a badge here would compete with the Order card's real
+              statuses for no gain. Hierarchy carries it instead: the name
+              leads, the contact details recede but stay readable. */}
+          <p className="admin-order-identity admin-order-wrap">
             {order.customer.fullName}
-            <br />
+          </p>
+          <p className="admin-order-contact admin-order-wrap">
             {order.customer.email}
             <br />
             {order.customer.phone}
           </p>
         </section>
-        <section aria-labelledby="order-delivery-title">
+        <section
+          className="admin-order-card"
+          aria-labelledby="order-delivery-title"
+        >
           <h3 id="order-delivery-title">Delivery</h3>
-          <p className="admin-order-wrap">
+          <p className="admin-order-address admin-order-wrap">
             {order.customer.address}
             <br />
-            {order.customer.area}
+            <span className="admin-order-contact">{order.customer.area}</span>
           </p>
           <dl>
             <div>
               <dt>Area</dt>
-              <dd>{deliveryAreaLabel(order.deliveryArea)}</dd>
+              <dd>
+                <span className="admin-data-chip is-neutral">
+                  {deliveryAreaLabel(order.deliveryArea)}
+                </span>
+              </dd>
             </div>
             <div>
               <dt>Delivery fee</dt>
-              <dd>{money(order.deliveryFeeCents)}</dd>
+              {/* The same warning tone the console gives a fee everywhere
+                  else: a cost added to the order, not revenue. */}
+              <dd>
+                <span className="admin-data-chip is-warning">
+                  {money(order.deliveryFeeCents)}
+                </span>
+              </dd>
             </div>
           </dl>
           {order.customer.notes ? (
@@ -293,7 +456,10 @@ export default function AdminOrderDetailPage() {
           ) : null}
         </section>
       </div>
-      <section aria-labelledby="order-items-title">
+      <section
+        className="admin-order-items"
+        aria-labelledby="order-items-title"
+      >
         <h3 id="order-items-title">Items</h3>
         <div className="table-wrap">
           <table className="admin-order-items-table">
@@ -350,61 +516,106 @@ export default function AdminOrderDetailPage() {
         <dl>
           <div>
             <dt>Subtotal</dt>
-            <dd>{money(order.subtotalCents)}</dd>
+            <dd>
+              <span className="admin-data-chip is-plum">
+                {money(order.subtotalCents)}
+              </span>
+            </dd>
           </div>
           <div>
             <dt>Delivery</dt>
-            <dd>{money(order.deliveryFeeCents)}</dd>
+            <dd>
+              <span className="admin-data-chip is-warning">
+                {money(order.deliveryFeeCents)}
+              </span>
+            </dd>
           </div>
           <div className="total">
             <dt>Total</dt>
-            <dd>{money(order.totalCents)}</dd>
+            {/* Tone follows the money: success only once it is actually
+                paid, danger when it has been refunded back out, quiet plum
+                while it is still owed. A refunded order must never render
+                its total in the same green as revenue received. */}
+            <dd>
+              <span
+                className={`admin-data-chip admin-order-total-chip ${totalTone(
+                  order.paymentStatus
+                )}`}
+              >
+                {money(order.totalCents)}
+              </span>
+            </dd>
           </div>
         </dl>
       </section>
-      <section aria-labelledby="order-history-title">
+      <section
+        className="admin-order-history-panel"
+        aria-labelledby="order-history-title"
+      >
         <h3 id="order-history-title">History</h3>
         {history.length ? (
           <ol className="admin-order-history">
             {history.map((event) => {
               const entry = historyLabel(event);
               return (
-                <li key={event.id}>
-                  <strong>{entry.kind}</strong>:{" "}
-                  {entry.from ? `${entry.from} → ` : ""}
-                  {entry.to}{" "}
-                  <time dateTime={event.occurred_at}>
-                    {new Date(event.occurred_at).toLocaleString()}
-                  </time>
-                  {event.reason ? (
-                    <p className="admin-order-wrap">{event.reason}</p>
-                  ) : null}
+                <li
+                  key={event.id}
+                  className={`admin-order-history-entry ${entry.tone}`}
+                >
+                  {/* Decorative: the tone repeats what the sentence beside it
+                      already says, so it is hidden rather than announced as a
+                      second, wordless copy of the same fact. */}
+                  <span
+                    className="admin-order-history-mark"
+                    aria-hidden="true"
+                  />
+                  <div className="admin-order-history-body">
+                    <p className="admin-order-history-event">
+                      <strong>{entry.kind}</strong>:{" "}
+                      {entry.from ? `${entry.from} → ` : ""}
+                      {entry.to}
+                    </p>
+                    <time
+                      className="admin-order-history-time"
+                      dateTime={event.occurred_at}
+                    >
+                      {new Date(event.occurred_at).toLocaleString()}
+                    </time>
+                    {event.reason ? (
+                      <p className="admin-order-wrap admin-order-history-reason">
+                        {event.reason}
+                      </p>
+                    ) : null}
+                  </div>
                 </li>
               );
             })}
           </ol>
         ) : (
-          <p>No history available.</p>
+          <p className="admin-order-history-empty">No history available.</p>
         )}
       </section>
-      {confirmDeny ? (
+      {confirmCancel ? (
         <ConfirmActionDialog
-          title="Deny this Order?"
-          message="Denying this Order will return its reserved stock to inventory. This cannot be undone."
-          confirmLabel={pending ? "Denying…" : "Deny Order"}
+          title="Cancel this Order?"
+          message="Cancelling returns its stock to inventory. This cannot be undone."
+          confirmLabel={pending ? "Cancelling…" : "Cancel Order"}
           danger
           pending={pending}
-          onCancel={() => !pending && setConfirmDeny(false)}
-          onConfirm={async () => {
+          reasonLabel="Reason (optional)"
+          onCancel={() => !pending && setConfirmCancel(false)}
+          onConfirm={async (reason) => {
             await mutate(
               (version) =>
                 ordersApi.updateOrderStatus(id, {
                   expectedVersion: version,
-                  status: "denied",
+                  status: "cancelled",
+                  ...(reason ? { reason } : {}),
                 }),
-              "Order denied and stock returned."
+              "Order cancelled and stock returned.",
+              "cancel this Order"
             );
-            setConfirmDeny(false);
+            setConfirmCancel(false);
           }}
         />
       ) : null}
@@ -422,16 +633,16 @@ export default function AdminOrderDetailPage() {
           pending={pending}
           onCancel={() => !pending && setConfirmRefund(false)}
           onConfirm={async () => {
-            const refunded = await mutate(
+            /* Refund used to raise its own success toast on top of mutate's
+               notice. It now goes through the same unified path as every
+               other Order action, so there is exactly one toast and it is
+               the one that waited for the reload. */
+            await mutate(
               (version) =>
                 ordersApi.refundOrder(id, { expectedVersion: version }),
-              "Order refunded."
+              "Order refunded.",
+              "refund this Order"
             );
-            if (refunded)
-              toast?.showToast?.({
-                tone: "success",
-                message: "Order refunded.",
-              });
             setConfirmRefund(false);
           }}
         />

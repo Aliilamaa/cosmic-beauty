@@ -214,7 +214,8 @@ describe("Revenue Gate 4 — share labels never misstate an amount", () => {
     renderPage();
     await screen.findByRole("heading", { name: "Revenue composition" });
 
-    const legend = within(chart());
+    /* Scoped to the list: the donut centre repeats the received total. */
+    const legend = within(chart().querySelector(".admin-revenue-legend"));
     // USD 1.00 is not nothing, and 99.9999% is not the whole.
     expect(legend.getByText("<1%")).toBeInTheDocument();
     expect(legend.getByText(">99%")).toBeInTheDocument();
@@ -237,7 +238,8 @@ describe("Revenue Gate 4 — share labels never misstate an amount", () => {
     renderPage();
     await screen.findByRole("heading", { name: "Revenue composition" });
 
-    const legend = within(chart());
+    /* Scoped to the list: the donut centre repeats the received total. */
+    const legend = within(chart().querySelector(".admin-revenue-legend"));
     expect(legend.getByText("0%")).toBeInTheDocument();
     expect(legend.getAllByText("100%")).toHaveLength(2);
     expect(legend.queryByText("<1%")).toBeNull();
@@ -249,7 +251,8 @@ describe("Revenue Gate 4 — share labels never misstate an amount", () => {
     renderPage();
     await screen.findByRole("heading", { name: "Revenue composition" });
 
-    const legend = within(chart());
+    /* Scoped to the list: the donut centre repeats the received total. */
+    const legend = within(chart().querySelector(".admin-revenue-legend"));
     // 5500/6000 = 91.66% and 500/6000 = 8.33%.
     expect(legend.getByText("92%")).toBeInTheDocument();
     expect(legend.getByText("8%")).toBeInTheDocument();

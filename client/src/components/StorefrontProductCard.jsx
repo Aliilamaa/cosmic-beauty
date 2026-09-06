@@ -14,8 +14,15 @@ function priceRange(minimum, maximum) {
 export default function StorefrontProductCard({ product, eager = false }) {
   const { addItem } = useCart();
   const productPath = `/products/${product.slug}`;
+  /* `available` only ever arrives false on the Shop listing -- every other
+     query that feeds this card (Landing, related, recommendations) still
+     filters sold-out products out server-side, so this component needs no
+     extra prop to keep the marking Shop-only. */
+  const soldOut = product.available === false;
   return (
-    <article className="storefront-product-card">
+    <article
+      className={`storefront-product-card${soldOut ? " is-sold-out" : ""}`}
+    >
       <Link className="storefront-product-media" to={productPath}>
         {product.primaryImage ? (
           <img
@@ -38,6 +45,11 @@ export default function StorefrontProductCard({ product, eager = false }) {
             COSMIC BEAUTY
           </span>
         )}
+        {soldOut ? (
+          <span className="storefront-sold-out-ribbon" aria-hidden="true">
+            Sold out
+          </span>
+        ) : null}
       </Link>
       <div className="storefront-product-copy">
         <p className="storefront-product-brand">
@@ -70,7 +82,16 @@ export default function StorefrontProductCard({ product, eager = false }) {
             )}
           </span>
         </div>
-        {product.actionType === "choose_options" ? (
+        {soldOut ? (
+          <button
+            type="button"
+            className="storefront-card-action is-sold-out-action"
+            disabled
+            aria-label={`${product.name} is sold out`}
+          >
+            SOLD OUT
+          </button>
+        ) : product.actionType === "choose_options" ? (
           <Link className="storefront-card-action" to={productPath}>
             {product.setType === "custom" ? "BUILD SET" : "CHOOSE OPTIONS"}
           </Link>

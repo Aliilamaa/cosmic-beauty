@@ -1053,7 +1053,7 @@ export function createCatalogProductService({ pool }) {
                   ${PUBLIC_MAXIMUM_PRICE_SQL} maximum_price_cents,
                   0::integer on_hand_quantity,0::integer reserved_quantity,
                   (${PUBLIC_AVAILABLE_QUANTITY_SQL})::integer available_quantity,
-                  (${PUBLIC_AVAILABLE_QUANTITY_SQL})>0 AND (${PUBLIC_AVAILABLE_QUANTITY_SQL})<=5 has_low_stock
+                  (${PUBLIC_AVAILABLE_QUANTITY_SQL})>0 AND product.simple_low_stock_threshold IS NOT NULL AND (${PUBLIC_AVAILABLE_QUANTITY_SQL})<=product.simple_low_stock_threshold has_low_stock
             WHERE product.set_type='custom'
            UNION ALL
            SELECT 0::integer variant_count,
@@ -1062,7 +1062,7 @@ export function createCatalogProductService({ pool }) {
                   COALESCE(simple_level.on_hand_quantity,0)::integer on_hand_quantity,
                   COALESCE(simple_level.reserved_quantity,0)::integer reserved_quantity,
                   COALESCE(simple_level.available_quantity,0)::integer available_quantity,
-                  COALESCE(simple_level.available_quantity>0 AND simple_level.available_quantity<=COALESCE(product.simple_low_stock_threshold,5),false) has_low_stock
+                  COALESCE(simple_level.available_quantity>0 AND product.simple_low_stock_threshold IS NOT NULL AND simple_level.available_quantity<=product.simple_low_stock_threshold,false) has_low_stock
              FROM simple_inventory_levels simple_level
             WHERE simple_level.product_id=product.id AND product.sellable_mode='simple' AND product.set_type<>'custom'
            UNION ALL
@@ -1072,7 +1072,7 @@ export function createCatalogProductService({ pool }) {
                   COALESCE(sum(level.on_hand_quantity),0)::integer on_hand_quantity,
                   COALESCE(sum(level.reserved_quantity),0)::integer reserved_quantity,
                   COALESCE(sum(level.available_quantity),0)::integer available_quantity,
-                  COALESCE(bool_or(level.available_quantity>0 AND level.available_quantity<=COALESCE(variant.low_stock_threshold,5)),false) has_low_stock
+                  COALESCE(bool_or(level.available_quantity>0 AND variant.low_stock_threshold IS NOT NULL AND level.available_quantity<=variant.low_stock_threshold),false) has_low_stock
              FROM product_variants variant
              LEFT JOIN inventory_levels level ON level.variant_id=variant.id
             WHERE variant.product_id=product.id AND variant.is_active AND product.sellable_mode='configurable'
@@ -1090,16 +1090,16 @@ export function createCatalogProductService({ pool }) {
            FROM catalog_products product
            LEFT JOIN LATERAL (
              SELECT (${PUBLIC_AVAILABLE_QUANTITY_SQL})::integer available_quantity,
-                    (${PUBLIC_AVAILABLE_QUANTITY_SQL})>0 AND (${PUBLIC_AVAILABLE_QUANTITY_SQL})<=5 has_low_stock
+                    (${PUBLIC_AVAILABLE_QUANTITY_SQL})>0 AND product.simple_low_stock_threshold IS NOT NULL AND (${PUBLIC_AVAILABLE_QUANTITY_SQL})<=product.simple_low_stock_threshold has_low_stock
               WHERE product.set_type='custom'
              UNION ALL
              SELECT COALESCE(simple_level.available_quantity,0)::integer available_quantity,
-                    COALESCE(simple_level.available_quantity>0 AND simple_level.available_quantity<=COALESCE(product.simple_low_stock_threshold,5),false) has_low_stock
+                    COALESCE(simple_level.available_quantity>0 AND product.simple_low_stock_threshold IS NOT NULL AND simple_level.available_quantity<=product.simple_low_stock_threshold,false) has_low_stock
                FROM simple_inventory_levels simple_level
               WHERE simple_level.product_id=product.id AND product.sellable_mode='simple' AND product.set_type<>'custom'
              UNION ALL
              SELECT COALESCE(sum(level.available_quantity),0)::integer available_quantity,
-                    COALESCE(bool_or(level.available_quantity>0 AND level.available_quantity<=COALESCE(variant.low_stock_threshold,5)),false) has_low_stock
+                    COALESCE(bool_or(level.available_quantity>0 AND variant.low_stock_threshold IS NOT NULL AND level.available_quantity<=variant.low_stock_threshold),false) has_low_stock
                FROM product_variants variant
                LEFT JOIN inventory_levels level ON level.variant_id=variant.id
               WHERE variant.product_id=product.id AND variant.is_active AND product.sellable_mode='configurable'
@@ -1240,7 +1240,7 @@ export function createCatalogProductService({ pool }) {
             has_low_stock:
               derivedSetAvailability > 0 &&
               derivedSetAvailability <=
-                (result.rows[0].simple_low_stock_threshold ?? 5),
+                result.rows[0].simple_low_stock_threshold,
           }
         : {}),
     };

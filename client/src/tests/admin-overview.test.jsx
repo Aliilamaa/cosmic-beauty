@@ -17,6 +17,7 @@ const staffPayload = () => ({
   orders: {
     needsConfirmation: 3,
     confirmed: 2,
+    ordersInProgress: 3,
     outForDelivery: 1,
     placedToday: 4,
     deliveredThisMonth: 12,
@@ -89,14 +90,6 @@ function renderOverview(role = "admin") {
   );
 }
 
-const deferred = () => {
-  let settle;
-  const promise = new Promise((resolve, reject) => {
-    settle = { resolve, reject };
-  });
-  return { promise, ...settle };
-};
-
 describe("Admin Overview dashboard", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -116,7 +109,8 @@ describe("Admin Overview dashboard", () => {
     ).toBeNull();
     for (const name of [
       "Revenue this month",
-      "Needs confirmation",
+      "New Orders",
+      "Orders in Progress",
       "Pending COD payments",
       /* Split from the old combined "Low stock / sold out" card. */
       "Low stock",
@@ -160,7 +154,10 @@ describe("Admin Overview dashboard", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("Delivered, awaiting Mark Paid")).toBeVisible();
     expect(
-      screen.getByRole("heading", { name: "Needs confirmation" })
+      screen.getByRole("heading", { name: "New Orders" })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Orders in Progress" })
     ).toBeInTheDocument();
     expect(
       screen.getByRole("heading", { name: "Restock needed" })
@@ -219,7 +216,7 @@ describe("Admin Overview dashboard", () => {
     // No error state, and the rest of the dashboard still works.
     expect(screen.queryByRole("alert")).toBeNull();
     expect(
-      screen.getByRole("heading", { name: "Needs confirmation" })
+      screen.getByRole("heading", { name: "New Orders" })
     ).toBeInTheDocument();
   });
 
@@ -229,6 +226,7 @@ describe("Admin Overview dashboard", () => {
         orders: {
           needsConfirmation: 0,
           confirmed: 0,
+          ordersInProgress: 0,
           outForDelivery: 0,
           placedToday: 0,
           deliveredThisMonth: 0,
@@ -273,35 +271,11 @@ describe("Admin Overview dashboard", () => {
     }
   });
 
-  it("cannot start a duplicate refresh while one is in flight", async () => {
-    const user = userEvent.setup();
+  it("does not render the removed manual Refresh control", async () => {
     renderOverview("admin");
     await screen.findByRole("heading", { name: "Recent Orders" });
-
-    const pending = deferred();
-    overviewApi.getOverview.mockReturnValueOnce(pending.promise);
-    await user.click(screen.getByRole("button", { name: "Refresh" }));
-
-    // The control disables itself for the duration, so a second request can
-    // never be started by clicking again.
-    const refreshing = screen.getByRole("button", { name: "Refreshing…" });
-    expect(refreshing).toBeDisabled();
-    await user.click(refreshing);
-    expect(overviewApi.getOverview).toHaveBeenCalledTimes(2);
-
-    pending.resolve(
-      adminPayload({
-        revenue: {
-          month: "2026-09",
-          timeZone: "Asia/Beirut",
-          revenueCents: "9900",
-          currency: "USD",
-        },
-      })
-    );
-    await screen.findByText("USD 99.00");
-    expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled();
-    expect(overviewApi.getOverview).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("button", { name: /refresh/i })).toBeNull();
+    expect(overviewApi.getOverview).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the approved scope: no Recent Activity and no charts", async () => {

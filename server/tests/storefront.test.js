@@ -225,8 +225,11 @@ test("landing projection is bounded, generic, and contains no sensitive catalog 
     landing.categories.map(({ slug }) => slug),
     ["makeup", "makeup-face"]
   );
+  // logo: null is the honest state for a Brand stub-row carrying no
+  // brand_images join columns -- the real join is covered separately in
+  // tests/brandLogos.test.js against the test database.
   assert.deepEqual(landing.brands, [
-    { name: "Moon Brand", slug: "moon-brand" },
+    { name: "Moon Brand", slug: "moon-brand", logo: null },
   ]);
   assert.deepEqual(landing.storeDetails, {
     supportEmail: "hello@example.test",

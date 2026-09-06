@@ -72,10 +72,33 @@
   --admin-rail: 248px;
   --admin-radius: 14px;
 
-  min-height: 100vh;
+  /* No `min-height: 100vh` here, deliberately.
+
+     This is a row flex container, so every in-flow child is stretched to
+     its cross size. With a viewport-derived minimum on the container, the
+     workspace was being given a stretched height sourced from 100vh rather
+     than one grown from its own content -- and .admin-content, a clipping
+     box (overflow-x: clip) inside that stretched item, is exactly the
+     shape that gets clipped to the stretched height instead of the content
+     height. That is why pinning `overflow-y: visible` on .admin-content did
+     not fix Admin Overview on phones: the computed overflow was never the
+     problem, the cross-size stretch above it was.
+
+     Moving the viewport minimum onto .admin-workspace keeps the shell full
+     height on a short page (the item's own min-height still floors the
+     container) while making the workspace's height its own content's
+     height, which nothing stretches and nothing clips. Note also that on
+     iOS 100vh is the LARGE viewport, so it overstates the visible area;
+     100dvh is the honest number and degrades through the vh fallback on
+     anything that does not support it. */
   display: flex;
+  align-items: stretch;
   color: var(--text);
   background: var(--neutral-50);
+}
+.admin-workspace {
+  min-height: 100vh;
+  min-height: 100dvh;
 }
 
 /* ------------------------------------------------------------ sidebar */
@@ -208,7 +231,7 @@
   position: sticky;
   top: 0;
   z-index: var(--z-sticky);
-  min-height: 68px;
+  min-height: var(--admin-topbar-height);
   display: flex;
   align-items: center;
   gap: var(--space-4);
@@ -219,8 +242,22 @@
 .admin-topbar h1 {
   margin: 0;
   font-family: var(--font-display);
-  font-size: var(--text-2xl);
-  font-weight: var(--weight-semibold);
+}
+/* The one page-title label every Admin screen shares (AdminTopBar's h1),
+   so this single rule is the entire "polish the admin titles" surface: a
+   small dark-plum pill behind the word itself, the same solid fill and
+   white text the "Revenue this month" primary stat card already uses
+   (.admin-stat-card.is-primary) rather than a new colour -- a label, not
+   a banner. */
+.admin-page-title {
+  display: inline-block;
+  padding: 0.3rem 0.9rem;
+  border-radius: var(--radius-pill);
+  background: var(--action);
+  color: var(--action-text);
+  font-weight: var(--weight-bold);
+  font-size: 1.4rem;
+  letter-spacing: -0.005em;
 }
 .topbar-actions {
   margin-left: auto;
@@ -291,7 +328,17 @@
    the left edge of a wide monitor. Tables opt into the wider measure. */
 .admin-content {
   min-width: 0;
+  /* overflow-y is set explicitly: per the CSS overflow spec, a
+     non-`visible` overflow-x with overflow-y left unset computes overflow-y
+     to `auto`, silently turning this into its own scroll container. With no
+     height limit that is invisible on desktop, but mobile Safari's flexbox
+     implementation can still clip an auto-overflow flex descendant to the
+     viewport instead of growing it -- which was exactly the "content is
+     there but the page won't scroll to it" bug on phones. Pinning
+     overflow-y to visible keeps horizontal clipping without opting this
+     element into being a scroll container at all; the document scrolls. */
   overflow-x: clip;
+  overflow-y: visible;
   padding: var(--space-6);
 }
 .admin-page,
@@ -411,8 +458,7 @@
   white-space: nowrap;
 }
 .badge-neutral,
-.order-badge-order-placed,
-.order-badge-payment-pending {
+.order-badge-order-placed {
   color: var(--text-muted);
   border-color: var(--border);
   background: var(--surface-sunk);
@@ -433,6 +479,7 @@
   background: var(--success-surface);
 }
 .badge-warning,
+.order-badge-payment-pending,
 .inventory-state.low_stock {
   color: var(--warning-700);
   border-color: var(--warning-border);
@@ -440,6 +487,7 @@
 }
 .badge-danger,
 .order-badge-order-denied,
+.order-badge-order-cancelled,
 .order-badge-payment-failed,
 .order-badge-order-refunded,
 .order-badge-payment-refunded,
@@ -515,6 +563,18 @@
   background: var(--neutral-100);
 }
 
+/* Root-cause fix: this used to be display:none outside a 900px media
+   query, on the theory that desktop has the sidebar's Overview link. That
+   made the button invisible on any normal desktop window even though the
+   component and its fromOverview state were both working -- there was
+   nothing wrong to trace in the JS, only in this always-on display:none.
+   Visible at every width now. */
+/* Layout comes from .admin-back-link now; this only keeps the control off
+   the toolbar directly beneath it. */
+.admin-back-to-overview {
+  margin-bottom: var(--space-3);
+}
+
 /* ------------------------------------------------------------ toolbar */
 .catalog-filters,
 .admin-toolbar {
@@ -555,6 +615,7 @@
 /* --------------------------------------------------------- pagination */
 .pagination {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: var(--space-3);
@@ -597,81 +658,240 @@
   font-weight: 700;
   line-height: 1.25rem;
 }
-.admin-notifications-panel {
-  position: absolute;
-  top: calc(100% + 0.4rem);
-  right: 0;
-  z-index: 40;
-  width: min(22rem, calc(100vw - 2rem));
-  max-height: min(28rem, 70vh);
-  overflow-y: auto;
-  padding: 0.75rem;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: white;
-  box-shadow: 0 12px 30px rgb(40 20 36 / 14%);
+.dialog-header-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.dialog-subtitle {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+.admin-notifications-drawer {
+  width: 376px;
+  max-width: 92vw;
+}
+@media (min-width: 601px) and (max-width: 900px) {
+  .admin-notifications-drawer {
+    width: 340px;
+  }
+}
+.admin-notifications-drawer .dialog-body {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
 }
 .admin-notifications-header {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem;
-  margin-bottom: 0.5rem;
+  min-height: 48px;
+  padding: var(--space-2) var(--space-4);
 }
 .admin-notifications-header h2 {
   margin: 0;
-  font-size: 1rem;
+  color: var(--text);
+  font-size: var(--text-xl);
+  line-height: var(--leading-tight);
+}
+.admin-notifications-header-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.admin-notifications-settings {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  color: var(--neutral-400);
+  background: transparent;
+}
+.admin-notifications-settings:disabled {
+  opacity: 1;
+}
+.admin-notifications-settings .admin-icon {
+  width: 18px;
+  height: 18px;
+}
+.admin-notifications-toolbar {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-4) var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
+.admin-notifications-tabs {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.admin-notifications-tabs > button[aria-pressed] {
+  min-width: 60px;
+  min-height: 36px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  color: var(--text-muted);
+  background: var(--surface);
+  font-size: var(--text-sm);
+}
+.admin-notifications-tabs > button[aria-pressed].is-active {
+  color: var(--text);
+  border-color: var(--neutral-400);
+  background: var(--neutral-100);
+}
+.admin-notifications-mark-all {
+  margin-left: auto;
+  padding: var(--space-2) 0;
+  border: 0;
+  color: #43ad58;
+  background: transparent;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+.admin-notifications-mark-all:hover {
+  color: var(--success-600);
+  background: transparent;
+}
+.admin-notifications-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.admin-notifications-scroll > .status-region,
+.admin-notifications-error,
+.admin-notifications-empty {
+  margin: var(--space-4);
+}
+.admin-notifications-group-label {
+  margin: 0;
+  padding: var(--space-3) var(--space-4) var(--space-2);
+  color: var(--neutral-400);
+  background: var(--surface);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.05em;
 }
 .admin-notifications-list {
-  display: grid;
-  gap: 0.35rem;
   margin: 0;
   padding: 0;
   list-style: none;
 }
-.admin-notification button {
-  display: grid;
-  gap: 0.15rem;
-  width: 100%;
-  padding: 0.6rem;
-  color: var(--ink);
-  text-align: left;
-  background: #f7f3f8;
+.admin-notification {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  min-height: 104px;
+  padding: var(--space-4) 44px var(--space-4) var(--space-4);
+  border: 0;
+  border-bottom: 1px solid var(--neutral-100);
+  background: var(--surface);
 }
-.admin-notification.is-unread button {
-  background: #f0e7f0;
-  border-left: 3px solid var(--accent-dark);
+.admin-notification.is-unread {
+  background: #f0faf3;
+}
+.admin-notification-icon {
+  position: relative;
+  flex: 0 0 40px;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  color: var(--neutral-500);
+  background: var(--neutral-100);
+}
+.admin-notification-icon .admin-icon {
+  width: 18px;
+  height: 18px;
+}
+.admin-notification.tone-action .admin-notification-icon {
+  color: #4d8fe8;
+  background: #e5f0ff;
+}
+.admin-notification.tone-success .admin-notification-icon {
+  color: #35b865;
+  background: #e4f7eb;
+}
+.admin-notification.tone-danger .admin-notification-icon {
+  color: var(--neutral-500);
+  background: var(--neutral-100);
+}
+.admin-notification-unread-dot {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 8px;
+  height: 8px;
+  border: 2px solid var(--surface);
+  border-radius: 50%;
+  background: #43b75c;
+}
+.admin-notification.is-unread .admin-notification-unread-dot {
+  border-color: #f0faf3;
+}
+.admin-notification-main {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+.admin-notification-main:hover .admin-notification-title {
+  color: var(--text);
+}
+.admin-notification-main:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 .admin-notification-title {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-  font-weight: 600;
+  font-size: 0.9375rem;
+  font-weight: var(--weight-bold);
+  line-height: var(--leading-snug);
 }
-.admin-notification.is-unread .admin-notification-title {
-  font-weight: 700;
-}
-.admin-notification-unread {
-  padding: 0 0.4rem;
-  border-radius: 999px;
-  color: white;
-  background: var(--accent-dark);
-  font-size: 0.7rem;
-  font-weight: 700;
+.admin-notification-time {
+  color: var(--neutral-400);
+  font-size: var(--text-xs);
 }
 .admin-notification-body {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--neutral-500);
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+  overflow-wrap: anywhere;
 }
-.admin-notification-time,
+.admin-notification-body.has-related-item {
+  color: #4c83df;
+  font-weight: var(--weight-medium);
+}
+.admin-notification-menu-trigger {
+  position: absolute;
+  top: var(--space-3);
+  right: var(--space-3);
+  width: 30px;
+  height: 30px;
+  color: var(--neutral-400);
+}
 .admin-notifications-empty {
-  color: var(--muted);
-  font-size: 0.85rem;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  text-align: center;
 }
 .admin-notifications-error {
   display: grid;
   gap: 0.5rem;
+}
+.notification-actions-menu {
+  position: fixed;
 }
 .user-menu {
   position: relative;
@@ -687,11 +907,6 @@
 }
 .menu-button {
   display: none;
-}
-.admin-content-legacy {
-  min-width: 0;
-  overflow-x: clip;
-  padding: 1.5rem;
 }
 .content-grid {
   min-width: 0;
@@ -737,6 +952,40 @@
   border-radius: 50%;
   box-shadow: 0 5px 16px rgb(40 20 36 / 18%);
   font-size: 1.25rem;
+}
+/* Compact launchers for Product Media / Options / Variants -- a summary
+   row plus a single action that opens the real editor in an AdminModal,
+   replacing what used to be permanently inline (and permanently tall). */
+.product-media-launcher,
+.product-config-launcher {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.product-media-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.product-media-summary-text h2 {
+  margin: 0;
+}
+.product-config-launchers {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 1rem;
+}
+.product-config-launcher h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+}
+@media (max-width: 720px) {
+  .product-config-launchers {
+    grid-template-columns: 1fr;
+  }
 }
 .compact-add-button,
 .drag-handle {
@@ -1065,12 +1314,33 @@
    here they simply won, and the toolbar kept its old loose flex. */
 .tree-row,
 .repeat-row,
-.upload-form,
-.form-columns {
+.upload-form {
   display: flex;
   align-items: end;
   gap: 0.75rem;
   justify-content: space-between;
+}
+/* Row of fields.
+
+   This was `display:flex; align-items:end` with `> * { flex: 1 }`. Two
+   defects followed from that, and both are why fields on the same row never
+   lined up: `align-items:end` bottom-aligns each field's whole box, so a
+   field carrying a helper <small> pushed its own input UP relative to its
+   neighbours; and flex sized columns from content, so "Base price" and
+   "Sale price" came out different widths.
+
+   A grid with equal fractions fixes the widths, `align-items:start` stops
+   the bottom-alignment, and .form-field below turns each cell into a
+   label / control / helper stack whose control row therefore starts at the
+   same y for every field in the row. */
+.form-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));
+  align-items: start;
+  gap: var(--space-3) var(--space-4);
+}
+.form-columns > .form-field {
+  margin-bottom: 0;
 }
 .admin-order-filters label:first-child {
   flex: 1 1 320px;
@@ -1084,7 +1354,6 @@
   gap: 1rem;
   margin: 1rem 0 1.5rem;
 }
-.admin-order-summary-grid > section,
 .admin-order-totals {
   padding: 1rem;
   border: 1px solid var(--line);
@@ -1108,15 +1377,6 @@
 .admin-order-totals {
   width: min(420px, 100%);
   margin: 1rem 0 1rem auto;
-}
-.admin-order-history {
-  display: grid;
-  gap: 0.7rem;
-}
-.admin-order-history time {
-  display: block;
-  color: var(--muted);
-  font-size: 0.85rem;
 }
 .admin-orders-table {
   min-width: 780px;
@@ -1245,6 +1505,53 @@
 .admin-revenue-period {
   margin-top: 0;
   color: var(--muted, #6b6b6b);
+}
+/* Compact month control: a small pill with chevrons either side of the
+   native month input, instead of two full-width text buttons flanking it. */
+.admin-revenue-months-compact {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  width: fit-content;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0.25rem;
+  background: var(--surface);
+}
+.admin-revenue-month-step {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: var(--text-muted);
+  background: transparent;
+}
+.admin-revenue-month-step:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--neutral-100);
+}
+.admin-revenue-month-step .admin-icon {
+  width: 18px;
+  height: 18px;
+}
+.admin-revenue-chevron-left {
+  transform: rotate(180deg);
+}
+.admin-revenue-month-field {
+  display: block;
+  margin: 0;
+}
+.admin-revenue-month-field input {
+  min-height: 0;
+  border: 0;
+  background: transparent;
+  text-align: center;
+  font-weight: var(--weight-semibold);
 }
 .admin-revenue-summary {
   display: grid;
@@ -1742,9 +2049,7 @@
   grid-template-columns: repeat(4, minmax(130px, 1fr));
   align-items: end;
 }
-.variant-selection-summary,
-.variant-calculated-price,
-.variant-pricing-mode {
+.variant-calculated-price {
   min-width: 0;
   display: grid;
   align-self: stretch;
@@ -1754,20 +2059,7 @@
   border-radius: 8px;
   background: #faf7fa;
 }
-.variant-selection-summary {
-  grid-column: 1 / -1;
-}
-.variant-selection-summary span {
-  overflow-wrap: anywhere;
-}
 .variant-calculated-price output {
-  font-weight: 700;
-}
-.variant-pricing-mode span {
-  width: fit-content;
-  padding: 0.2rem 0.5rem;
-  border-radius: 999px;
-  font-size: 0.85rem;
   font-weight: 700;
 }
 .automatic-mode {
@@ -2041,6 +2333,16 @@
 .inventory-actions-menu {
   position: fixed;
 }
+/* Same shared .admin-menu popover, placed the same way, for the Users
+   table's row menu. */
+.user-actions-menu {
+  position: fixed;
+}
+/* Same shared .admin-menu popover, placed the same way, for the Brands
+   table's row menu. */
+.brand-actions-menu {
+  position: fixed;
+}
 .inventory-threshold-editor {
   display: grid;
   gap: 0.6rem;
@@ -2054,10 +2356,16 @@
 .inventory-dialog-actions {
   margin-top: 0.5rem;
 }
+/* The wide modal (Product media, Options, Variants). It sets its own cap,
+   so it needs the same dvh correction .dialog got -- and it must NOT
+   override .dialog's flex column with `overflow: auto`, or the header and
+   footer scroll away with the body instead of staying put. Scrolling stays
+   where it belongs: .dialog-body. */
 .dialog-wide {
   width: min(900px, 100%);
-  max-height: 90vh;
-  overflow: auto;
+  max-height: calc(100vh - 2rem);
+  max-height: calc(100dvh - 2rem);
+  overflow: hidden;
 }
 .activation-errors {
   padding: 1rem;
@@ -2176,6 +2484,15 @@
     align-items: stretch;
     flex-direction: column;
   }
+  /* Stacked into a column above, so the row-layout flex-basis these two
+     carry (320px / 210px along a now-vertical main axis) would otherwise
+     read as a height, not a width -- full width, auto height instead. */
+  .admin-order-filters label:first-child,
+  .admin-order-filters label:not(:first-child) {
+    flex-basis: auto;
+    width: 100%;
+    min-width: 0;
+  }
   .product-editor-header-actions {
     justify-content: flex-start;
   }
@@ -2207,6 +2524,9 @@
   }
   .category-tree ul.tree-branch-flat {
     padding-left: 0.4rem;
+  }
+  .category-tree > li {
+    flex-basis: 82vw;
   }
   .tree-row .action-list {
     width: 100%;
@@ -2282,7 +2602,8 @@
   }
 }
 @media (max-width: 375px) {
-  .admin-topbar h1 {
+  .admin-page-title {
+    padding: 0.2rem 0.65rem;
     font-size: 1.05rem;
   }
   .admin-content {
@@ -2669,12 +2990,493 @@
   }
 }
 
+/* Options and Variants use the shared modal mechanics, but their dense data
+   editors need a lighter, tighter visual rhythm than ordinary form dialogs. */
+.product-options-dialog .dialog-body,
+.product-variants-dialog .dialog-body {
+  padding: var(--space-4);
+}
+.product-options-dialog .dialog-body {
+  padding: var(--space-3);
+}
+.product-options-dialog .modal-editor,
+.product-variants-dialog .modal-editor {
+  gap: var(--space-3);
+}
+.product-options-dialog .modal-editor {
+  gap: var(--space-2);
+}
+.product-options-dialog .modal-section-toolbar,
+.product-variants-dialog .modal-section-toolbar {
+  align-items: center;
+  padding-bottom: var(--space-2);
+}
+.product-options-dialog .modal-section-toolbar {
+  padding-bottom: var(--space-1);
+}
+.product-options-dialog .modal-section-toolbar > .modal-count-chip,
+.product-variants-dialog .modal-section-toolbar > .modal-count-chip {
+  font-size: var(--text-xs);
+}
+.product-options-dialog .modal-add-button,
+.product-variants-dialog .modal-add-button {
+  min-height: 36px;
+  padding-inline: var(--space-3);
+  font-size: var(--text-xs);
+}
+.product-options-dialog .modal-add-button {
+  min-height: 34px;
+  padding-inline: var(--space-2);
+}
+.product-options-dialog .modal-card-list,
+.product-variants-dialog .modal-card-list {
+  gap: var(--space-3);
+}
+.product-options-dialog .modal-card-list {
+  gap: var(--space-2);
+}
+.dialog.product-options-dialog .option-card,
+.dialog.product-variants-dialog .variant-card {
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  box-shadow: none;
+}
+.dialog.product-options-dialog .option-card {
+  gap: 2px;
+  padding: 3px var(--space-2);
+  border-color: var(--border);
+  background: var(--surface);
+}
+.product-options-dialog .option-card-head {
+  gap: var(--space-1);
+}
+.product-options-dialog .option-card-identity,
+.product-variants-dialog .variant-card-identity {
+  flex: 1 1 18rem;
+}
+.product-options-dialog .option-card-identity-text,
+.product-variants-dialog .variant-card-identity-text {
+  width: 100%;
+  display: grid;
+  gap: var(--space-1);
+}
+.product-options-dialog .option-card-identity-text {
+  gap: 2px;
+}
+.product-options-dialog .option-card-name,
+.product-variants-dialog .variant-card-name {
+  font-size: var(--text-sm);
+}
+.option-card-meta,
+.variant-card-meta {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+.product-options-dialog .option-card-meta {
+  gap: 2px var(--space-1);
+}
+.product-options-dialog .option-card-meta .modal-state-chip,
+.product-options-dialog .option-card-meta .modal-count-chip {
+  padding-inline: 5px;
+  font-size: 0.7rem;
+  line-height: 1.25;
+}
+.product-options-dialog .option-card-meta .modal-state-chip {
+  padding-block: 0;
+}
+.product-options-dialog .option-card-meta .modal-count-chip {
+  padding-block: 1px;
+}
+.variant-card-sku,
+.option-values-count {
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+}
+.modal-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1);
+}
+.modal-row-action {
+  min-height: 32px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text-muted);
+  background: var(--surface);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+}
+.modal-row-action.is-lifecycle {
+  color: var(--action-quiet-text);
+  background: var(--action-quiet-surface);
+  border-color: transparent;
+}
+.modal-row-action.is-lifecycle:hover:not(:disabled) {
+  background: var(--plum-100);
+}
+.modal-row-action.is-danger-soft {
+  color: var(--danger-700);
+  background: var(--danger-surface);
+  border-color: var(--danger-border);
+}
+.modal-row-action.is-danger-soft:hover:not(:disabled) {
+  color: var(--danger-700);
+  background: var(--danger-border);
+}
+.product-options-dialog .modal-row-action {
+  min-height: 30px;
+}
+.product-options-dialog .option-type-field {
+  max-width: 32rem;
+  gap: 2px;
+}
+.dialog.product-options-dialog .option-type-field input,
+.dialog.product-options-dialog .option-value-field input,
+.dialog.product-options-dialog .option-adjustment-field input,
+.dialog.product-variants-dialog .variant-field input,
+.dialog.product-variants-dialog .variant-field select {
+  min-height: 36px;
+}
+.dialog.product-options-dialog .option-type-field input {
+  min-height: 32px;
+}
+.dialog.product-options-dialog .option-value-field input,
+.dialog.product-options-dialog .option-adjustment-field input {
+  min-height: 34px;
+}
+.product-options-dialog .option-values-group {
+  gap: 3px;
+  padding: var(--space-1) 6px;
+  border-color: var(--plum-200);
+  background: var(--plum-50);
+  box-shadow: none;
+}
+.product-options-dialog .option-values-head {
+  gap: 2px;
+}
+.product-options-dialog .option-values-head-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+.product-options-dialog .modal-add-button-quiet {
+  min-height: 30px;
+  padding-inline: var(--space-2);
+  font-size: var(--text-2xs);
+}
+.product-options-dialog .option-values-note {
+  padding-inline: 2px;
+  font-weight: var(--weight-regular);
+}
+.dialog.product-options-dialog .option-value-row {
+  align-items: center;
+  gap: 5px;
+  padding: 3px 0;
+  border: 0;
+  border-top: 1px solid var(--plum-100);
+  border-radius: 0;
+  background: transparent;
+}
+.dialog.product-options-dialog .option-value-row > .status-chip {
+  align-self: center;
+  justify-self: center;
+  margin: 0;
+  padding: 1px 6px;
+  font-size: 0.7rem;
+  line-height: 1.25;
+}
+.product-options-dialog .option-value-actions {
+  align-self: center;
+  flex-wrap: nowrap;
+}
+.dialog.product-options-dialog .option-value-field,
+.dialog.product-options-dialog .option-adjustment-field {
+  gap: 2px;
+}
+.dialog.product-options-dialog .option-value-field input {
+  min-height: 30px;
+  padding: var(--space-1) var(--space-2);
+  color: var(--text);
+  font-size: var(--text-xs);
+  line-height: 1.2;
+}
+.product-options-dialog .option-price-control {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: stretch;
+  overflow: hidden;
+  border: 1px solid var(--border-input);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+.product-options-dialog .option-price-control:focus-within {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+.dialog.product-options-dialog .option-price-control input {
+  min-width: 0;
+  min-height: 30px;
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: 0;
+  outline: 0;
+  box-shadow: none;
+}
+.product-options-dialog .option-price-currency {
+  display: inline-flex;
+  align-items: center;
+  padding-inline: var(--space-2);
+  border-left: 1px solid var(--border);
+  color: var(--text-muted);
+  background: var(--surface-sunk);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+}
+
+@media (min-width: 768px) {
+  .product-options-dialog .option-type-field > .field-label {
+    color: var(--text-muted);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-medium);
+    line-height: 1.2;
+  }
+  .dialog.product-options-dialog .option-type-field input {
+    min-height: 32px;
+    padding: var(--space-1) var(--space-2);
+    font-size: var(--text-xs);
+    line-height: 1.2;
+  }
+  .dialog.product-options-dialog .option-value-row {
+    grid-template-columns:
+      minmax(180px, 1fr) minmax(145px, 18rem) max-content
+      max-content;
+  }
+  .product-options-dialog .option-value-row .field-label {
+    position: static;
+    width: auto;
+    height: auto;
+    padding: 0;
+    margin: 0;
+    overflow: visible;
+    clip: auto;
+    color: var(--text-muted);
+    font-size: 0.7rem;
+    font-weight: var(--weight-medium);
+    line-height: 1.1;
+    white-space: normal;
+  }
+  .product-options-dialog .option-values-group h4 {
+    font-size: var(--text-xs);
+    font-weight: var(--weight-semibold);
+  }
+  .product-options-dialog .option-values-count,
+  .product-options-dialog .option-values-note {
+    font-size: 0.7rem;
+    line-height: 1.2;
+  }
+  .product-variants-dialog .dialog-body {
+    padding: var(--space-3);
+  }
+  .product-variants-dialog .modal-editor {
+    gap: var(--space-2);
+  }
+  .product-variants-dialog .modal-section-toolbar {
+    padding-bottom: var(--space-1);
+  }
+  .product-variants-dialog .modal-add-button {
+    min-height: 34px;
+    padding-inline: var(--space-2);
+  }
+  .product-variants-dialog .modal-card-list {
+    gap: var(--space-2);
+  }
+  .dialog.product-variants-dialog .variant-card {
+    gap: var(--space-1);
+    padding: var(--space-2) var(--space-3);
+    border-color: var(--border);
+  }
+  .product-variants-dialog .variant-card-head {
+    gap: var(--space-2);
+  }
+  .product-variants-dialog .variant-card-identity-text {
+    gap: 2px;
+  }
+  .product-variants-dialog .variant-card-meta {
+    gap: 2px var(--space-1);
+  }
+  .product-variants-dialog .variant-card-meta .modal-state-chip {
+    padding: 0 5px;
+    font-size: 0.7rem;
+    line-height: 1.25;
+  }
+  .product-variants-dialog .modal-row-action {
+    min-height: 30px;
+  }
+  .dialog.product-variants-dialog .variant-field {
+    gap: 2px;
+  }
+  .product-variants-dialog .variant-field .field-label,
+  .dialog.product-variants-dialog .variant-option-selections > legend {
+    color: var(--text-muted);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-medium);
+    line-height: 1.2;
+  }
+  .dialog.product-variants-dialog .variant-field input,
+  .dialog.product-variants-dialog .variant-field select {
+    min-height: 32px;
+    padding: var(--space-1) var(--space-2);
+  }
+  .dialog.product-variants-dialog .variant-meta-strip {
+    gap: var(--space-1) var(--space-2);
+    padding: 6px var(--space-2);
+  }
+  .dialog.product-variants-dialog .variant-meta {
+    gap: 2px;
+  }
+  .product-variants-dialog .variant-meta-label {
+    font-size: 0.7rem;
+    font-weight: var(--weight-medium);
+  }
+  .product-variants-dialog .variant-meta-value {
+    font-size: var(--text-xs);
+  }
+  .dialog.product-variants-dialog .variant-option-selections {
+    padding: 6px var(--space-2);
+    border-color: var(--border);
+  }
+  .dialog.product-variants-dialog .variant-selection-grid,
+  .dialog.product-variants-dialog .variant-field-grid {
+    gap: 6px var(--space-2);
+  }
+  .product-variants-dialog .modal-disclosure,
+  .product-variants-dialog .modal-danger-zone {
+    padding: var(--space-2);
+  }
+}
+.product-variants-dialog .variant-meta-strip {
+  grid-template-columns: repeat(2, minmax(0, max-content));
+  justify-content: start;
+  gap: var(--space-2);
+  padding: var(--space-2);
+}
+.product-variants-dialog .variant-meta {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-1);
+}
+.product-variants-dialog .variant-meta-label {
+  text-transform: none;
+  letter-spacing: 0;
+}
+.dialog.product-variants-dialog .variant-option-selections {
+  padding: var(--space-2);
+}
+.product-variants-dialog .variant-selection-grid {
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--space-2);
+}
+.product-variants-dialog .variant-field-grid {
+  grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+  gap: var(--space-2);
+}
+.product-variants-dialog .modal-disclosure,
+.product-variants-dialog .modal-danger-zone {
+  padding: var(--space-3);
+}
+
+@media (max-width: 767px) {
+  .product-options-dialog .dialog-header,
+  .product-variants-dialog .dialog-header {
+    padding: var(--space-3) var(--space-4);
+  }
+  .product-options-dialog .dialog-body,
+  .product-variants-dialog .dialog-body {
+    padding: var(--space-3);
+  }
+  .product-options-dialog .modal-section-toolbar,
+  .product-variants-dialog .modal-section-toolbar {
+    flex-direction: row;
+    align-items: center;
+  }
+  .product-options-dialog .modal-add-button,
+  .product-variants-dialog .modal-add-button,
+  .product-options-dialog .modal-add-button-quiet {
+    flex: 0 1 auto;
+    min-height: 44px;
+  }
+  .dialog.product-options-dialog .option-card,
+  .dialog.product-variants-dialog .variant-card {
+    padding: var(--space-2);
+  }
+  .product-options-dialog .option-card-head,
+  .product-variants-dialog .variant-card-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .product-options-dialog .modal-row-actions,
+  .product-variants-dialog .modal-row-actions {
+    justify-content: flex-start;
+  }
+  .product-options-dialog .modal-row-action,
+  .product-variants-dialog .modal-row-action {
+    min-height: 44px;
+  }
+  .dialog.product-options-dialog .option-type-field input,
+  .dialog.product-options-dialog .option-value-field input,
+  .dialog.product-options-dialog .option-adjustment-field input,
+  .dialog.product-variants-dialog .variant-field input,
+  .dialog.product-variants-dialog .variant-field select {
+    min-height: 44px;
+  }
+  .dialog.product-options-dialog .option-value-row,
+  .product-variants-dialog .variant-field-grid,
+  .product-variants-dialog .variant-selection-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .dialog.product-options-dialog .option-value-row > .status-chip {
+    justify-self: start;
+  }
+  .product-options-dialog .option-value-actions {
+    justify-content: flex-start;
+    padding-top: var(--space-1);
+    border-top: 1px solid var(--border);
+  }
+  .product-variants-dialog .variant-meta-strip {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .product-variants-dialog .variant-meta {
+    flex-wrap: wrap;
+  }
+}
+
 /* ================================================== UI-8 page surfaces */
 
 /* ----------------------------------------------------------- overview */
 .admin-overview {
   display: grid;
-  gap: var(--space-5);
+  gap: var(--space-4);
+}
+/* The live-region row is empty whenever the page isn't actively loading,
+   but as a grid child it still reserved a full gap on both sides -- the
+   real cause of the gap between "Welcome" and the stat-card row reading as
+   too large. Collapsing it out of flow when empty removes that without
+   touching the shared .status-region convention other pages rely on. */
+.admin-overview > .status-region:empty {
+  display: none;
 }
 .admin-stat-row {
   display: grid;
@@ -2684,8 +3486,9 @@
 .admin-stat-card {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-4);
+  gap: var(--space-4);
+  min-height: 156px;
+  padding: var(--space-6) var(--space-4);
   border: 1px solid var(--border);
   border-radius: var(--admin-radius, 14px);
   color: inherit;
@@ -2718,9 +3521,9 @@ a.admin-stat-card:hover {
     var(--elevation-1);
 }
 .admin-stat-icon {
-  width: 46px;
-  height: 46px;
-  flex: 0 0 46px;
+  width: 68px;
+  height: 68px;
+  flex: 0 0 68px;
   display: grid;
   place-items: center;
   border-radius: 50%;
@@ -2728,8 +3531,8 @@ a.admin-stat-card:hover {
   background: var(--action-quiet-surface);
 }
 .admin-stat-icon .admin-icon {
-  width: 21px;
-  height: 21px;
+  width: 30px;
+  height: 30px;
 }
 .admin-stat-icon.is-warning {
   color: var(--warning-700);
@@ -2758,7 +3561,7 @@ a.admin-stat-card:hover {
   color: rgb(255 255 255 / 82%);
 }
 .admin-stat-figure {
-  font-size: var(--text-2xl);
+  font-size: var(--text-3xl);
   font-weight: var(--weight-bold);
   font-variant-numeric: tabular-nums;
   line-height: 1.1;
@@ -2782,31 +3585,56 @@ a.admin-stat-card:hover {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
   gap: var(--space-5);
+  /* Each column sized to its own content. Recent Orders is a fixed set of
+     rows -- stretching it to match the side column only added blank space
+     below the table, which read as the panel "ending wrong" rather than
+     early. */
   align-items: start;
 }
 .admin-overview-side {
   display: grid;
-  gap: var(--space-4);
+  align-content: start;
+  gap: var(--space-3);
 }
 .admin-overview-stock-list {
   display: grid;
-  gap: var(--space-2);
+  gap: 0.2rem;
   padding: 0;
   margin: 0;
   list-style: none;
 }
+/* A named-area grid rather than flex, so the meta (threshold) line can
+   move to its own full-width row on mobile just by redeclaring the areas
+   in one place -- no JS, no reflow hacks, and the desktop arrangement
+   (meta tucked under the count, on the right) is just the first areas
+   definition rather than a separate rule to keep in sync. */
 .admin-overview-stock-list li {
-  display: flex;
+  display: grid;
+  grid-template-columns: 28px 1fr auto;
+  grid-template-areas:
+    "thumb name count"
+    "thumb name meta";
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding: var(--space-2);
+  column-gap: var(--space-2);
+  row-gap: 0;
+  padding: 0.2rem var(--space-2);
   border-radius: var(--radius-md);
 }
 .admin-overview-stock-list li:hover {
   background: var(--neutral-50);
 }
+.admin-overview-stock-thumb {
+  grid-area: thumb;
+}
+/* Compacted for this list specifically: the Overview needs Inventory
+   alerts short enough that Pending COD payments sits directly beneath it
+   without pushing the page into scroll. */
+.admin-overview-stock-list .product-thumbnail-list {
+  width: 28px;
+  height: 28px;
+}
 .admin-overview-stock-name {
+  grid-area: name;
   min-width: 0;
   display: grid;
 }
@@ -2817,16 +3645,20 @@ a.admin-stat-card:hover {
   text-decoration: none;
 }
 .admin-overview-stock-name small,
-.admin-overview-stock-count small {
+.admin-overview-stock-meta {
   color: var(--text-muted);
   font-size: var(--text-2xs);
 }
 .admin-overview-stock-count {
-  display: grid;
-  justify-items: end;
+  grid-area: count;
+  text-align: right;
   font-variant-numeric: tabular-nums;
   font-weight: var(--weight-semibold);
   white-space: nowrap;
+}
+.admin-overview-stock-meta {
+  grid-area: meta;
+  text-align: right;
 }
 .admin-overview-table th:last-child,
 .admin-overview-table td:last-child {
@@ -3111,24 +3943,6 @@ a.admin-stat-card:hover {
   max-width: 52ch;
   color: var(--text-muted);
 }
-.admin-user-identity {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-}
-.admin-user-identity .admin-avatar {
-  background: var(--action-quiet-surface);
-  color: var(--action);
-}
-.admin-user-identity-copy {
-  min-width: 0;
-  display: grid;
-  gap: 1px;
-}
-.admin-user-identity-copy small {
-  color: var(--text-muted);
-  font-size: var(--text-2xs);
-}
 .username-display {
   display: flex;
   align-items: center;
@@ -3256,7 +4070,8 @@ a.admin-stat-card:hover {
   .admin-topbar {
     padding-inline: var(--space-4);
   }
-  .admin-topbar h1 {
+  .admin-page-title {
+    padding: 0.25rem 0.7rem;
     font-size: var(--text-lg);
   }
   .user-menu-identity {
@@ -3267,6 +4082,147 @@ a.admin-stat-card:hover {
   }
 }
 
+/* ------------------------------------------------- Overview, mobile
+   Root causes fixed here, not papered over:
+   - .admin-stat-row's minmax(232px,1fr) genuinely cannot fit two columns
+     under ~480px of content width, so auto-fit was correctly collapsing
+     to one column by its own math -- the fix is a real column count for
+     this width, not another minmax tweak.
+   - The stat card itself was still the desktop icon-beside-text row at
+     2-column width: a 68px icon plus var(--text-3xl) figures left too
+     little room, so numbers were wrapping mid-digit. Rebuilt as a
+     compact column: small icon on top, label, then a figure that is
+     never allowed to wrap.
+   - .admin-overview-table carried min-width:640px and nowrap cells from
+     the original desktop-only design, so .table-wrap's overflow-x:auto
+     was faithfully giving a horizontally scrollable desktop table. It is
+     restructured into stacked rows here.
+   - .admin-overview-stock-list li is a named-area grid (see the base
+     rule above); mobile only needs to redeclare the areas so meta drops
+     to its own full-width row instead of squeezing under the count. */
+@media (max-width: 600px) {
+  .admin-stat-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-3);
+  }
+  .admin-stat-card {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.35rem;
+    min-height: 0;
+    padding: var(--space-3);
+  }
+  .admin-stat-card.is-primary {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    align-items: center;
+  }
+  .admin-stat-icon {
+    width: 32px;
+    height: 32px;
+    flex: 0 0 32px;
+  }
+  .admin-stat-icon .admin-icon {
+    width: 16px;
+    height: 16px;
+  }
+  .admin-stat-card.is-primary .admin-stat-icon {
+    width: 68px;
+    height: 68px;
+    flex: 0 0 68px;
+  }
+  .admin-stat-card.is-primary .admin-stat-icon .admin-icon {
+    width: 30px;
+    height: 30px;
+  }
+  .admin-stat-body {
+    width: 100%;
+  }
+  .admin-stat-title {
+    font-size: var(--text-2xs);
+  }
+  /* The one hard rule: "124" must render as "124", never wrapped across
+     lines. Small cards get a smaller figure to guarantee the room; the
+     full-width Revenue card keeps its normal size. */
+  .admin-stat-card:not(.is-primary) .admin-stat-figure {
+    font-size: 1.6rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+  .admin-stat-card:not(.is-primary) .admin-stat-detail {
+    display: none;
+  }
+  .admin-stat-card:not(.is-primary) .admin-stat-chevron {
+    display: none;
+  }
+  .admin-overview-table,
+  .admin-overview-table thead,
+  .admin-overview-table tbody,
+  .admin-overview-table tr,
+  .admin-overview-table td {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+  .admin-overview-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+  .admin-overview-table tr {
+    padding: var(--space-3) 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .admin-overview-table tr:first-child {
+    padding-top: 0;
+  }
+  .admin-overview-table td {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: 0.15rem 0;
+    border: 0;
+    white-space: normal;
+    text-align: left;
+  }
+  .admin-overview-table td::before {
+    content: attr(data-label);
+    flex: 0 0 auto;
+    color: var(--text-muted);
+    font-size: var(--text-2xs);
+    font-weight: var(--weight-semibold);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .admin-overview-stock-list li {
+    grid-template-columns: 28px 1fr auto;
+    grid-template-areas:
+      "thumb name count"
+      "meta meta meta";
+    row-gap: 0.15rem;
+    padding-block: 0.35rem;
+  }
+  .admin-overview-stock-name,
+  .admin-overview-stock-count {
+    min-width: 0;
+  }
+  .admin-overview-stock-name a {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    display: block;
+  }
+  .admin-overview-stock-meta {
+    text-align: left;
+  }
+}
+
 /* Categories, widened.
 
    The tree keeps its semantics -- nested lists, unlimited depth, the
@@ -3274,12 +4230,19 @@ a.admin-stat-card:hover {
    flow across the workspace as columns instead of stacking into one narrow
    rail. Depth still reads through indentation inside a branch. */
 .category-tree {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
-  gap: var(--space-4);
+  display: flex;
+  flex-wrap: nowrap;
   align-items: start;
+  gap: var(--space-4);
+  padding-bottom: var(--space-2);
+  overflow-x: auto;
+  /* Top-level categories are the thing to scan first, so they get one
+     scannable row instead of wrapping into a board that reads top-to-bottom
+     like the vertical list this replaces. Each card still holds its own
+     full nested subtree beneath it -- unlimited depth, unchanged. */
 }
 .category-tree > li {
+  flex: 0 0 320px;
   padding: var(--space-3);
   border: 1px solid var(--border);
   border-radius: var(--admin-radius, 14px);
@@ -3366,6 +4329,71 @@ a.admin-stat-card:hover {
   display: block;
   color: var(--text-muted);
   font-size: var(--text-xs);
+}
+.admin-id-chip {
+  width: fit-content;
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px var(--space-2);
+  border: 1px solid var(--plum-100);
+  border-radius: var(--radius-pill);
+  color: var(--action-quiet-text);
+  background: var(--plum-50);
+  box-shadow: 0 1px 3px rgb(94 42 76 / 10%);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-bold);
+  line-height: 1.35;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.admin-id-chip:hover {
+  color: var(--action);
+  border-color: var(--plum-200);
+  background: var(--plum-100);
+  text-decoration: none;
+}
+
+/* A small shared financial vocabulary. These decorate the value itself, never
+   its table cell, so desktop tables and mobile records retain their density. */
+.admin-data-chip {
+  width: fit-content;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.admin-data-chip.is-plum {
+  color: var(--action-quiet-text);
+  border-color: var(--plum-200);
+  background: var(--plum-50);
+}
+.admin-data-chip.is-success {
+  color: var(--success-600);
+  border-color: var(--success-border);
+  background: var(--success-surface);
+}
+.admin-data-chip.is-warning {
+  color: var(--warning-700);
+  border-color: var(--warning-border);
+  background: var(--warning-surface);
+}
+.admin-data-chip.is-danger {
+  color: var(--danger-700);
+  border-color: var(--danger-border);
+  background: var(--danger-surface);
+}
+.admin-data-chip.is-neutral {
+  color: var(--text-muted);
+  border-color: var(--border);
+  background: var(--surface-sunk);
 }
 .admin-orders-table .order-badge {
   margin-top: 0;
@@ -3502,4 +4530,4169 @@ a.admin-stat-card:hover {
 .admin-stat-title {
   margin: 0;
   font-family: var(--font-ui);
+}
+
+/* =====================================================================
+   Product editor.
+
+   A two-column desktop editor built from one card shape: white surface,
+   hairline border, soft elevation, and a header row of
+   [pale-plum icon tile] [title / subtitle]. Everything below reuses the
+   existing tokens -- no new palette, no new scale.
+   ===================================================================== */
+.product-editor-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 48fr) minmax(0, 52fr);
+  align-items: start;
+  gap: var(--space-4);
+}
+.product-editor-column {
+  min-width: 0;
+  display: grid;
+  align-content: start;
+  gap: var(--space-4);
+}
+/* The left column is the form element itself, so the header Save button can
+   go on submitting it by id. It must still lay its cards out as a column. */
+form.product-editor-column {
+  margin: 0;
+}
+/* On a new desktop product the form remains a real semantic wrapper. Its
+   subgrid lets the two existing cards occupy explicit parent tracks while
+   Media and the configuration launchers remain the right-column sibling. */
+@media (min-width: 1025px) {
+  .product-editor-grid.is-new-product > form.product-editor-column {
+    grid-column: 1 / -1;
+    grid-row: 1 / 3;
+    grid-template-columns: subgrid;
+    grid-template-rows: subgrid;
+    gap: inherit;
+    pointer-events: none;
+  }
+  .product-editor-grid.is-new-product .product-basics-card {
+    grid-column: 1;
+    grid-row: 1 / 3;
+    pointer-events: auto;
+  }
+  .product-editor-grid.is-new-product > .product-editor-column:not(form) {
+    grid-column: 2;
+    grid-row: 1;
+    position: relative;
+    z-index: 1;
+  }
+  .product-editor-grid.is-new-product .product-details-card {
+    grid-column: 2;
+    grid-row: 2;
+    padding: var(--space-4);
+    pointer-events: auto;
+  }
+  .product-editor-grid.is-new-product .product-details-card .editor-card-head {
+    margin-bottom: var(--space-3);
+  }
+  .product-editor-grid.is-new-product
+    .product-details-card
+    > .editor-card-body {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-2) var(--space-3);
+  }
+  .product-editor-grid.is-new-product
+    .product-details-card
+    > .editor-card-body
+    > .editor-card-body,
+  .product-editor-grid.is-new-product
+    .product-details-card
+    > .editor-card-body
+    > .form-field:last-child {
+    grid-column: 1 / -1;
+  }
+  .product-editor-grid.is-new-product .product-details-card textarea {
+    height: 76px;
+    min-height: 76px;
+  }
+  .product-editor-grid.is-new-product
+    .product-details-card
+    > .editor-card-body
+    > .editor-card-body
+    textarea {
+    height: 96px;
+    min-height: 96px;
+  }
+}
+
+/* ------------------------------------------------------------ the card */
+.editor-card {
+  min-width: 0;
+  padding: var(--space-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--elevation-1);
+}
+.editor-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+.editor-card-icon {
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-md);
+  color: var(--action-quiet-text);
+  background: var(--action-quiet-surface);
+  font-size: var(--text-sm);
+  line-height: 1;
+}
+.editor-card-icon svg {
+  width: 16px;
+  height: 16px;
+}
+.editor-card-heading {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.editor-card-heading h2,
+.editor-card-heading h3 {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-bold);
+  line-height: var(--leading-snug);
+}
+.editor-card-subtitle {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-regular);
+  line-height: var(--leading-snug);
+}
+.editor-card-body {
+  display: grid;
+  gap: var(--space-3);
+}
+/* .form-field carries a bottom margin for the older stacked forms. Inside a
+   card the grid gap already owns the rhythm, so the margin would double it. */
+.editor-card-body > .form-field,
+.editor-card-body .form-columns-2 > .form-field,
+.editor-card-body .form-columns-3 > .form-field {
+  margin-bottom: 0;
+}
+.editor-card-body > .editor-card-body {
+  gap: var(--space-1);
+}
+/* Field rows with a fixed column count, so "SKU | Base | Sale" stays three
+   across rather than reflowing at the mercy of content width. */
+.form-columns-2,
+.form-columns-3 {
+  display: grid;
+  align-items: start;
+  gap: var(--space-3) var(--space-4);
+}
+.form-columns-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.form-columns-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.form-columns-2 > .form-field,
+.form-columns-3 > .form-field {
+  margin-bottom: 0;
+}
+/* One control height for every field on a row, whatever the control is. */
+.editor-card .form-field > input,
+.editor-card .form-field > select,
+.form-columns-2 input,
+.form-columns-2 select,
+.form-columns-3 input,
+.form-columns-3 select {
+  min-height: 42px;
+}
+.editor-card .form-field {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+.editor-card .form-field > span {
+  color: var(--text);
+}
+.editor-card .form-field small,
+.editor-card .field-hint {
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-regular);
+  line-height: var(--leading-snug);
+}
+.editor-card .required-mark {
+  color: var(--danger-600);
+}
+.editor-card textarea {
+  min-height: 110px;
+  resize: none;
+}
+.editor-textarea-count {
+  justify-self: end;
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-regular);
+}
+
+/* --------------------------------------------------- the header card */
+.product-editor-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin-bottom: 0;
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--elevation-1);
+}
+.product-editor-identity {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.product-editor-identity-text {
+  min-width: 0;
+  display: grid;
+  gap: var(--space-1);
+}
+.product-editor-identity-text h2 {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: var(--text-xl);
+  font-weight: var(--weight-bold);
+  line-height: var(--leading-snug);
+  overflow-wrap: anywhere;
+}
+.product-editor-identity-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.product-editor-meta-note {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+}
+/* One row of equal-height, right-aligned actions -- the scattered look was
+   buttons of three different heights wrapping at their own sizes. */
+.product-editor-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1);
+}
+.product-editor-header-actions > button,
+.product-editor-header-actions > .button-link {
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-md);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+}
+.product-editor-header-actions > .product-editor-primary-action {
+  border: 1px solid transparent;
+  color: var(--action-text);
+  background: var(--action);
+}
+.product-editor-header-actions
+  > .product-editor-primary-action:hover:not(:disabled) {
+  background: var(--action-hover);
+}
+.product-editor-header-actions > .product-editor-soft-danger {
+  border: 1px solid var(--danger-border);
+  color: var(--danger-700);
+  background: var(--danger-surface);
+}
+.product-editor-header-actions
+  > .product-editor-soft-danger:hover:not(:disabled) {
+  border-color: var(--danger-600);
+  color: var(--danger-700);
+  background: var(--danger-border);
+}
+.product-editor-header-actions > .product-editor-back-action {
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  background: var(--surface);
+}
+.product-editor-header-actions > .product-editor-back-action:hover {
+  color: var(--text);
+  background: var(--neutral-100);
+}
+.product-editor-action-menu {
+  position: relative;
+  flex: 0 0 auto;
+}
+.product-editor-action-menu-trigger {
+  width: 36px;
+  min-width: 36px;
+  height: 36px;
+  min-height: 36px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text-muted);
+  background: var(--surface);
+}
+.product-editor-action-menu-trigger:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--neutral-100);
+}
+.product-editor-action-menu-trigger .admin-icon {
+  width: 18px;
+  height: 18px;
+}
+.product-editor-action-menu-panel {
+  position: absolute;
+  top: calc(100% + var(--space-1));
+  right: 0;
+  z-index: var(--z-popover);
+  width: max-content;
+  min-width: 188px;
+  max-width: calc(100vw - 2 * var(--space-4));
+  box-shadow: var(--elevation-2);
+}
+.product-editor-action-menu-entry {
+  display: contents;
+}
+.product-editor-action-menu-panel button {
+  min-height: 36px;
+  font-size: var(--text-xs);
+}
+.product-editor-action-menu-panel button .admin-icon {
+  width: 17px;
+  height: 17px;
+  flex: 0 0 17px;
+}
+.product-editor-action-menu-panel button.is-positive .admin-icon {
+  color: var(--success-600);
+}
+.product-editor-action-menu-panel button.is-warning {
+  color: var(--warning-700);
+}
+.product-editor-action-menu-panel button.is-warning:hover:not(:disabled),
+.product-editor-action-menu-panel button.is-warning:focus-visible {
+  background: var(--warning-surface);
+}
+.product-editor-action-menu-panel button.is-danger {
+  color: var(--danger-700);
+}
+.product-editor-action-menu-panel button.is-danger:hover:not(:disabled),
+.product-editor-action-menu-panel button.is-danger:focus-visible {
+  background: var(--danger-surface);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .product-editor-action-menu-panel {
+    animation: product-editor-action-menu-in var(--duration-fast)
+      var(--ease-standard);
+    transform-origin: top right;
+  }
+}
+@keyframes product-editor-action-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+}
+/* ------------------------------------------- compact launcher cards */
+.product-media-launcher,
+.product-config-launcher {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4);
+}
+/* Deliberately compact: an icon, a name, a count and one button. The
+   gallery, the upload area and the ordering list all live in the modal, so
+   this costs the editor a single row of height. */
+.product-media-launcher {
+  flex-wrap: nowrap;
+}
+.product-media-launcher-summary {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.product-media-launcher-text {
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+}
+.product-media-launcher-text h2 {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-bold);
+  line-height: 1.2;
+}
+.product-media-launcher-count {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+}
+.product-config-launchers {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+.product-config-launcher {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-3);
+}
+.product-config-launcher h2 {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: var(--text-md);
+  font-weight: var(--weight-bold);
+}
+.product-config-launcher-count {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-bold);
+}
+.product-config-launcher .quiet-action,
+.product-media-launcher .quiet-action {
+  min-height: 40px;
+}
+/* The pale-plum tinted action used by the launchers and Save as Draft. */
+.quiet-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  color: var(--action-quiet-text);
+  background: var(--action-quiet-surface);
+  border: 1px solid transparent;
+  font-weight: var(--weight-semibold);
+}
+.quiet-action:hover:not(:disabled) {
+  color: var(--action-quiet-text);
+  background: var(--plum-100);
+}
+.quiet-action-block {
+  width: 100%;
+  justify-content: space-between;
+}
+
+/* ==================================================== media modal
+   Tabs, a preview grid with per-card overlay controls, and a footer that
+   states the count. Replaces the "Active gallery order" list and the row
+   of five full-width buttons under every thumbnail. */
+.media-modal-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.media-modal-tabs {
+  display: inline-flex;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunk);
+}
+.media-modal-tab {
+  min-height: 36px;
+  padding: 0 var(--space-4);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  background: transparent;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+.media-modal-tab:hover:not(:disabled) {
+  color: var(--text);
+  background: transparent;
+}
+.media-modal-tab[aria-selected="true"] {
+  color: var(--text);
+  border-color: var(--border);
+  background: var(--surface);
+  box-shadow: var(--elevation-1);
+}
+.media-modal-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+.media-modal-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.media-modal-card {
+  position: relative;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  overflow: hidden;
+}
+.media-modal-card.is-primary {
+  border-color: var(--action);
+  box-shadow: 0 0 0 1px var(--action);
+}
+.media-modal-card figure {
+  margin: 0;
+}
+.media-modal-card img {
+  display: block;
+  width: 100%;
+  height: 110px;
+  object-fit: cover;
+}
+.media-modal-card-alt {
+  margin: 0;
+  padding: var(--space-2);
+  border-top: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+  line-height: var(--leading-snug);
+  overflow-wrap: anywhere;
+}
+/* Overlay controls. Translucent white so they read on any photograph, and
+   sized past the WCAG 2.2 target minimum, with 44px on touch widths. */
+.media-modal-card-overlay {
+  position: absolute;
+  inset: var(--space-2) var(--space-2) auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+  pointer-events: none;
+}
+.media-modal-card-overlay > * {
+  pointer-events: auto;
+}
+.media-modal-overlay-button {
+  min-width: 28px;
+  min-height: 28px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  background: rgb(255 255 255 / 88%);
+  font-size: var(--text-sm);
+  line-height: 1;
+}
+.media-modal-overlay-button:hover:not(:disabled) {
+  color: var(--text);
+  background: #fff;
+}
+.media-modal-primary-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-pill);
+  color: var(--action-text);
+  background: var(--action);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-bold);
+}
+.media-modal-menu-wrap {
+  position: relative;
+}
+.media-modal-menu {
+  position: absolute;
+  top: calc(100% + var(--space-1));
+  right: 0;
+  z-index: var(--z-popover);
+  min-width: 172px;
+  display: grid;
+  padding: var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: var(--elevation-2);
+}
+.media-modal-menu button {
+  min-height: 36px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  background: transparent;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  text-align: left;
+}
+.media-modal-menu button:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--surface-sunk);
+}
+.media-modal-menu button.danger-item {
+  color: var(--danger-700);
+}
+.media-modal-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+.media-modal-count {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+.media-modal-section {
+  display: grid;
+  gap: var(--space-3);
+}
+
+/* ------------------------------------------------- editor responsive */
+@media (max-width: 1024px) {
+  .product-editor-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 767px) {
+  .product-editor-header {
+    align-items: stretch;
+    flex-direction: column;
+    padding: var(--space-4);
+  }
+  .product-editor-header-actions {
+    justify-content: stretch;
+  }
+  .product-editor-header-actions > button,
+  .product-editor-header-actions > .button-link {
+    flex: 1 1 8.5rem;
+    min-height: 44px;
+  }
+  .product-editor-action-menu-trigger {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    min-height: 44px;
+  }
+  .product-editor-action-menu-panel button {
+    min-height: 44px;
+  }
+  .editor-card {
+    padding: var(--space-4);
+  }
+  .form-columns-3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .product-config-launchers {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .media-modal-toolbar {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .media-modal-tabs {
+    justify-content: stretch;
+  }
+  .media-modal-tab {
+    flex: 1;
+    min-height: 44px;
+  }
+  .media-modal-overlay-button,
+  .media-modal-primary-badge {
+    min-height: 44px;
+  }
+  .media-modal-overlay-button {
+    min-width: 44px;
+  }
+  .media-modal-card img {
+    height: 140px;
+  }
+}
+@media (max-width: 480px) {
+  .form-columns-2,
+  .form-columns-3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .media-modal-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* ================================================= mobile admin records
+   These tables keep their semantic markup and desktop presentation. On a
+   phone, each body row becomes the same compact, labelled record pattern used
+   by Overview Recent Orders. The opt-in classes keep the treatment away from
+   every other Admin table. */
+@media screen and (max-width: 767px) {
+  .admin-mobile-record-wrap {
+    width: 100%;
+    overflow-x: visible;
+    border-radius: 0;
+  }
+
+  .admin-mobile-record-table,
+  .admin-mobile-record-table thead,
+  .admin-mobile-record-table tbody {
+    display: block;
+    width: 100%;
+    min-width: 0 !important;
+  }
+
+  .admin-mobile-record-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .admin-mobile-record-table tbody tr {
+    width: 100%;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-2) var(--space-3);
+    padding: var(--space-3) 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .admin-mobile-record-table tbody tr:first-child {
+    padding-top: 0;
+  }
+
+  .admin-mobile-record-table tbody tr:last-child {
+    padding-bottom: 0;
+    border-bottom: 0;
+  }
+
+  .admin-mobile-record-table tbody td,
+  .admin-mobile-record-table tbody th {
+    min-width: 0;
+    display: grid;
+    align-content: start;
+    gap: 2px;
+    padding: 0 !important;
+    border: 0 !important;
+    background: transparent !important;
+    color: var(--text);
+    font-size: var(--text-sm);
+    text-align: left !important;
+    white-space: normal !important;
+    word-break: normal;
+  }
+
+  .admin-mobile-record-table tbody td::before,
+  .admin-mobile-record-table tbody th::before {
+    content: attr(data-label);
+    color: var(--text-muted);
+    font-size: var(--text-2xs);
+    font-weight: var(--weight-semibold);
+    line-height: var(--leading-snug);
+    letter-spacing: var(--tracking-wide);
+    text-transform: uppercase;
+  }
+
+  .admin-mobile-record-table .admin-mobile-record-primary {
+    grid-column: 1 / -1;
+  }
+
+  .admin-mobile-record-table a,
+  .admin-mobile-record-table time,
+  .admin-mobile-record-table strong,
+  .admin-mobile-record-table small,
+  .admin-mobile-record-table span {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .admin-mobile-record-table .admin-id-chip,
+  .admin-mobile-record-table .admin-data-chip {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  /* Orders: identity first, then paired date/total and status/payment rows. */
+  .admin-orders-table tbody td:nth-child(1) {
+    order: 1;
+  }
+  .admin-orders-table tbody td:nth-child(2) {
+    order: 2;
+  }
+  .admin-orders-table tbody td:nth-child(3) {
+    order: 3;
+  }
+  .admin-orders-table tbody td:nth-child(4) {
+    order: 4;
+  }
+  .admin-orders-table .admin-order-status-cell {
+    order: 5;
+  }
+  .admin-orders-table .admin-order-payment-cell {
+    order: 6;
+  }
+  .admin-order-payment-method {
+    color: var(--text-muted);
+    font-size: var(--text-xs);
+    overflow-wrap: anywhere;
+  }
+  .admin-orders-table .order-badge {
+    width: max-content;
+    margin-top: 1px;
+  }
+
+  /* The last financial figure is deliberately full-width and strongest. */
+  .admin-transactions-table .admin-transaction-amount,
+  .admin-revenue-table .admin-revenue-contribution {
+    padding-top: var(--space-1) !important;
+    border-top: 1px solid var(--border) !important;
+  }
+
+  /* Revenue row headers stay visible; only the column-header group is clipped. */
+  .admin-revenue-board .admin-mobile-record-table tbody th {
+    font-weight: var(--weight-semibold);
+  }
+  .admin-revenue-board .admin-revenue-table tbody tr.is-refund {
+    padding-inline: var(--space-2);
+    border-radius: var(--radius-md);
+    background: var(--danger-surface);
+  }
+  .admin-revenue-board .admin-revenue-table tbody tr.is-refund:hover {
+    background: var(--danger-surface);
+  }
+  .admin-revenue-table .revenue-method {
+    width: max-content;
+    max-width: 100%;
+  }
+
+  /* Users use the first grid row as a compact identity/action header. */
+  .admin-users-table .admin-user-identity {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    display: grid;
+    align-items: start;
+    gap: 1px;
+    padding-right: 56px !important;
+    white-space: normal !important;
+    word-break: normal;
+    overflow-wrap: anywhere;
+  }
+  .admin-users-table .admin-user-identity strong,
+  .admin-users-table .admin-user-identity small {
+    display: block;
+    white-space: normal;
+    word-break: normal;
+    overflow-wrap: anywhere;
+  }
+  .admin-users-table .admin-user-actions-cell {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: start;
+    justify-self: end;
+    z-index: 1;
+  }
+  .admin-users-table .admin-user-actions-cell::before {
+    display: none;
+  }
+  .admin-users-table .admin-menu-trigger {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .admin-users-table .admin-user-role-cell,
+  .admin-users-table .admin-user-status-cell {
+    align-content: start;
+  }
+  .admin-users-table .admin-user-reset-cell,
+  .admin-users-table .admin-user-created-cell {
+    padding-top: var(--space-1) !important;
+    border-top: 1px solid var(--border) !important;
+  }
+  .admin-users-table .email-delivery-status {
+    min-width: 0;
+    gap: 1px;
+    white-space: normal;
+    word-break: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* =====================================================================
+   Required-field marks.
+
+   A CSS pseudo-element, not markup. React Testing Library builds a
+   label accessible name from every text node inside it -- nested spans
+   included -- so an appended "*" would become part of the name and break
+   getByLabelText("Name"). ::after generates no text node, so the asterisk
+   is purely visual and the accessible name, `required` and `aria-required`
+   are all exactly as they were.
+   ===================================================================== */
+.form-field.is-required > span::after,
+.variant-field.is-required > .field-label::after,
+.field-label.is-required::after {
+  content: "*";
+  margin-left: 2px;
+  color: var(--danger-600);
+  font-weight: var(--weight-bold);
+}
+
+/* =====================================================================
+   New-product (create) state.
+
+   The create screen has no photograph, no status, no timestamp and no
+   counts. Left unhandled it reads as a broken version of the edit screen,
+   so each absent thing gets a deliberate placeholder of the same size and
+   the right column keeps its two launcher slots.
+   ===================================================================== */
+.product-editor-thumb-placeholder {
+  flex: 0 0 56px;
+  width: 56px;
+  height: 56px;
+  display: grid;
+  place-items: center;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  color: var(--action-quiet-text);
+  background: var(--action-quiet-surface);
+  font-size: var(--text-lg);
+  line-height: 1;
+}
+.product-config-launcher.is-launcher-empty {
+  border-style: dashed;
+  background: var(--page);
+  box-shadow: none;
+}
+.product-config-launcher.is-launcher-empty .editor-card-icon {
+  color: var(--text-muted);
+  background: var(--surface-sunk);
+}
+.product-config-launcher-empty {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+}
+
+/* =====================================================================
+   Options and Variants modals.
+
+   One shared visual language for both: a section head that states what
+   the group is, cards with a numbered identity and a compact icon action
+   cluster, a read-only meta strip, and a field grid. Type tiers are
+   title (h3) / card name / field label / helper. Colour is restrained:
+   plum only for the section head, the add button and state, neutrals for
+   everything else, red reserved for destructive.
+   ===================================================================== */
+.modal-editor {
+  display: grid;
+  gap: var(--space-4);
+}
+.modal-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
+.modal-section-head-text {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.modal-section-head-text h3 {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-bold);
+  line-height: var(--leading-snug);
+}
+.modal-section-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-regular);
+  line-height: var(--leading-snug);
+}
+.modal-section-head-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.modal-count-chip {
+  display: inline-block;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-pill);
+  color: var(--action-quiet-text);
+  background: var(--action-quiet-surface);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-bold);
+  white-space: nowrap;
+}
+/* The one primary action of each modal section. */
+.modal-add-button {
+  min-height: 40px;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  color: var(--action-text);
+  background: var(--action);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+}
+.modal-add-button:hover:not(:disabled) {
+  background: var(--action-hover);
+}
+.modal-add-button-quiet {
+  min-height: 36px;
+  color: var(--action-quiet-text);
+  background: var(--action-quiet-surface);
+  border-color: transparent;
+}
+.modal-add-button-quiet:hover:not(:disabled) {
+  background: var(--plum-100);
+}
+.modal-add-glyph {
+  font-size: var(--text-md);
+  line-height: 1;
+}
+
+/* Compact, always-visible icon actions. They carry the same accessible
+   names the old full-width text buttons did, so nothing is behind a menu
+   and nothing was renamed -- only the footprint changed. */
+.modal-icon-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.modal-icon-actions .icon-action,
+.modal-icon-actions .drag-handle {
+  min-width: 34px;
+  min-height: 34px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text-muted);
+  background: var(--surface);
+  font-size: var(--text-sm);
+}
+.modal-icon-actions .icon-action:hover:not(:disabled) {
+  color: var(--action-quiet-text);
+  background: var(--action-quiet-surface);
+  border-color: var(--action-quiet-surface);
+}
+.modal-icon-actions .icon-action-danger:hover:not(:disabled) {
+  color: var(--danger-700);
+  background: var(--danger-surface);
+  border-color: var(--danger-surface);
+}
+.modal-icon-actions .icon-action:disabled {
+  color: var(--disabled-text);
+  background: var(--disabled-surface);
+}
+
+.modal-state-chip {
+  display: inline-block;
+  padding: 1px var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--surface-sunk);
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-bold);
+  white-space: nowrap;
+}
+.modal-state-chip.is-active {
+  color: var(--success-600);
+  background: var(--success-surface);
+}
+.modal-state-chip.is-archived {
+  color: var(--text-muted);
+  background: var(--surface-sunk);
+}
+
+.modal-empty-state {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-1);
+  padding: var(--space-6) var(--space-4);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--page);
+  text-align: center;
+}
+.modal-empty-icon {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  margin-bottom: var(--space-1);
+  border-radius: var(--radius-md);
+  color: var(--action-quiet-text);
+  background: var(--action-quiet-surface);
+  font-size: var(--text-lg);
+  line-height: 1;
+}
+.modal-empty-state p {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+.modal-empty-state .modal-empty-hint {
+  max-width: 42ch;
+  color: var(--text-muted);
+  font-weight: var(--weight-regular);
+}
+
+.modal-notice {
+  margin: 0 0 var(--space-4);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--action);
+  border-radius: var(--radius-md);
+  background: var(--action-quiet-surface);
+  color: var(--action-quiet-text);
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+}
+.modal-status-note {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+.modal-card-list {
+  display: grid;
+  gap: var(--space-4);
+}
+.modal-disclosure {
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--page);
+}
+.modal-disclosure > summary {
+  cursor: pointer;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+.modal-disclosure-body {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+.modal-danger-zone {
+  margin-top: var(--space-5);
+  padding: var(--space-4);
+  border: 1px solid var(--danger-surface);
+  border-radius: var(--radius-lg);
+  background: var(--danger-surface);
+}
+.modal-danger-zone h3 {
+  margin: 0 0 2px;
+  font-size: var(--text-md);
+  font-weight: var(--weight-bold);
+}
+.modal-danger-zone .form-columns-3 {
+  margin: var(--space-3) 0;
+}
+
+/* ------------------------------------------------------------- cards */
+.dialog .option-card,
+.dialog .variant-card {
+  min-width: 0;
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--elevation-1);
+}
+.dialog .option-card.is-archived,
+.dialog .variant-card.is-archived {
+  background: var(--page);
+  box-shadow: none;
+}
+.option-card-head,
+.variant-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.option-card-identity,
+.variant-card-identity {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.option-card-identity-text,
+.variant-card-identity-text {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+.option-card-name,
+.variant-card-name {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: var(--text-md);
+  font-weight: var(--weight-bold);
+  line-height: var(--leading-snug);
+  overflow-wrap: anywhere;
+}
+
+/* -------------------------------------------------------- field tiers */
+.field-label {
+  display: block;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-snug);
+}
+.dialog .field-help {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-regular);
+  line-height: var(--leading-snug);
+}
+.dialog .option-type-field,
+.dialog .variant-field,
+.dialog .option-value-field,
+.dialog .option-adjustment-field {
+  min-width: 0;
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  font-weight: var(--weight-regular);
+}
+.dialog .option-type-field input,
+.dialog .variant-field input,
+.dialog .variant-field select,
+.dialog .option-value-field input,
+.dialog .option-adjustment-field input {
+  width: 100%;
+  min-height: 42px;
+  box-sizing: border-box;
+}
+
+/* ------------------------------------------------------ option values */
+.option-values-group {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--page);
+}
+.option-values-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.option-values-head-text {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.option-values-group h4 {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-bold);
+  line-height: var(--leading-snug);
+}
+.option-values-group h4 small {
+  color: var(--text-muted);
+  font-weight: var(--weight-regular);
+}
+.option-values-help,
+.option-values-note {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+  line-height: var(--leading-snug);
+}
+.dialog .option-value-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) auto auto;
+  align-items: end;
+  gap: var(--space-2) var(--space-3);
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+.dialog .option-value-row.is-archived {
+  background: var(--surface-sunk);
+}
+.dialog .option-value-row > .status-chip {
+  margin-bottom: var(--space-2);
+}
+
+/* ---------------------------------------------------------- variants */
+.variant-meta-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: var(--space-2) var(--space-4);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--page);
+}
+.variant-meta {
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+}
+.variant-meta-label {
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.variant-meta-value {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+}
+.variant-meta-value.manual-mode {
+  color: var(--action-quiet-text);
+}
+.variant-meta-value.automatic-mode {
+  color: var(--success-600);
+}
+.variant-field-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  align-items: start;
+  gap: var(--space-3) var(--space-4);
+}
+.dialog .compact-button {
+  min-height: 36px;
+  padding: 0 var(--space-3);
+  font-size: var(--text-xs);
+}
+.dialog .variant-option-selections {
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--page);
+}
+.dialog .variant-option-selections > legend {
+  padding: 0 var(--space-1);
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-bold);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.variant-selection-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--space-3) var(--space-4);
+}
+
+/* --------------------------------------------------------- Gate 3 polish */
+.product-options-dialog .option-card-head,
+.product-options-dialog .option-values-head {
+  align-items: center;
+}
+.product-options-dialog .option-card-meta {
+  gap: var(--space-1);
+}
+.product-options-dialog .option-value-actions {
+  align-items: center;
+}
+.product-options-dialog .modal-trash-action {
+  width: 34px;
+  min-width: 34px;
+  height: 34px;
+  min-height: 34px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+}
+.product-options-dialog .modal-trash-action:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.dialog.product-options-dialog label.option-value-field,
+.dialog.product-options-dialog label.option-adjustment-field,
+.dialog.product-variants-dialog label.variant-field {
+  margin-bottom: 0;
+}
+.product-variants-dialog .variant-price-control {
+  min-width: 0;
+  display: grid;
+  align-content: start;
+  gap: var(--space-1);
+}
+.product-variants-dialog .variant-reset-price {
+  width: fit-content;
+}
+
+@media (min-width: 768px) {
+  /* A legacy four-track .variant-card rule was squeezing each whole section
+     into a quarter-card column. The dialog-scoped card is one full-width
+     track; only its purpose-built inner grids create columns. */
+  .dialog.product-variants-dialog .variant-card {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+  }
+  .product-variants-dialog .variant-card-head {
+    align-items: center;
+  }
+  .product-variants-dialog .variant-meta-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-5);
+  }
+  .product-variants-dialog .variant-meta {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: baseline;
+    gap: var(--space-1);
+    white-space: nowrap;
+  }
+  .product-variants-dialog .variant-calculated-price,
+  .product-variants-dialog .variant-calculated-price output {
+    white-space: nowrap;
+  }
+  .product-variants-dialog .variant-option-selections {
+    width: 100%;
+  }
+  .product-variants-dialog .variant-field-grid {
+    width: 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-3);
+  }
+  .product-variants-dialog .variant-sku-field {
+    order: 1;
+  }
+  .product-variants-dialog .variant-price-control {
+    order: 2;
+  }
+  .product-variants-dialog .variant-sale-price-field {
+    order: 3;
+  }
+  .product-variants-dialog .variant-stock-field {
+    order: 4;
+  }
+  .product-variants-dialog .variant-gallery-field {
+    order: 5;
+  }
+}
+
+@media (min-width: 900px) {
+  .product-variants-dialog .variant-field-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 767px) {
+  .modal-section-head,
+  .option-values-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .modal-section-head-actions {
+    justify-content: space-between;
+  }
+  .dialog .option-value-row {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+  }
+  .dialog .option-value-row > .status-chip {
+    justify-self: start;
+    margin-bottom: 0;
+  }
+  .variant-card-head,
+  .option-card-head {
+    align-items: flex-start;
+  }
+  /* Thumb-sized targets once there is no pointer precision to rely on. */
+  .modal-icon-actions .icon-action,
+  .modal-icon-actions .drag-handle,
+  .modal-add-button,
+  .modal-add-button-quiet {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .modal-add-button,
+  .modal-add-button-quiet {
+    flex: 1;
+    justify-content: center;
+  }
+  .product-options-dialog .modal-trash-action {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    min-height: 44px;
+  }
+}
+
+/* =====================================================================
+   Categories â€” full page redesign.
+
+   Appended deliberately: every rule here is later in the cascade than the
+   earlier Categories blocks, so it re-points the same class names without
+   editing rules other screens (and the UI-8 drag-lock regression test) read
+   by their exact selector text.
+   ===================================================================== */
+
+/* --------------------------------------------------------------- hero */
+.taxonomy-editor {
+  display: grid;
+  gap: var(--space-5);
+}
+.category-hero {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--elevation-1);
+}
+.category-hero-badge {
+  flex: 0 0 56px;
+  width: 56px;
+  height: 56px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-lg);
+  color: var(--action);
+  background: var(--action-quiet-surface);
+}
+.category-hero-badge .admin-icon {
+  width: 28px;
+  height: 28px;
+}
+.category-hero-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  gap: var(--space-1);
+}
+.category-hero-text h2 {
+  margin: 0;
+  font-size: var(--text-2xl);
+  font-weight: var(--weight-bold);
+  letter-spacing: var(--tracking-tight);
+  line-height: var(--leading-tight);
+}
+.category-hero-text p {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+.category-hero-action {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: 0 var(--space-4);
+  border: 0;
+  border-radius: var(--radius-md);
+  color: var(--action-text);
+  background: var(--action);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+.category-hero-action:hover:not(:disabled) {
+  background: var(--action-hover);
+}
+.category-hero-action .admin-icon {
+  width: 18px;
+  height: 18px;
+}
+.category-empty-page {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+/* --------------------------------------------------------------- grid
+   Four across on desktop, then 2, then 1. Cards stretch to a shared row
+   height so their footers line up whatever the subcategory count. */
+.category-tree.category-grid {
+  display: grid;
+  /* auto-fill over a fixed column count: with a cover on every card, four
+     across only works on a wide monitor, and a hard `repeat(4)` squeezed
+     them at every width in between. The track floor is the narrowest width
+     at which a cover, a title row and a subcategory pill all still read. */
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  /* Natural card heights, as in the reference. Stretching them to a shared
+     row height left a band of dead white under the shorter cards. */
+  align-items: start;
+  gap: var(--space-5);
+  padding: 0;
+  margin: 0;
+  overflow: visible;
+  list-style: none;
+}
+.category-tree.category-grid > li {
+  flex: initial;
+  min-width: 0;
+}
+.category-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--elevation-1);
+}
+
+/* ---------------------------------------------------------- card head */
+.category-tree .tree-row {
+  position: relative;
+  display: grid;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.category-tree .tree-row-card {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-2);
+  padding: 0;
+  border-bottom: 0;
+}
+.category-tree .tree-row-card .category-name {
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--tracking-tight);
+  line-height: var(--leading-tight);
+}
+.category-item-count,
+.category-leaf-count {
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+}
+.category-tree .tree-row-card .category-item-count {
+  margin-top: 1px;
+}
+
+/* `position: relative` with NO z-index, deliberately.
+
+   A positioned element with an integer z-index creates a stacking context,
+   and `.category-row-actions` is an ANCESTOR of the row's menu. When this
+   rule carried `z-index: 1`, the menu panel's own
+   `z-index: var(--z-popover)` was resolved *inside* that context and
+   flattened to the container's level of 1; every later row's
+   `.category-row-actions` -- also at 1, and later in tree order -- then
+   painted over the open panel and swallowed clicks on Edit, Add
+   subcategory and Archive. Leaving z-index at `auto` keeps the panel free
+   to compete at --z-popover against the whole page. */
+.category-tree .tree-row > .category-row-content,
+.category-tree .tree-row > .category-leaf-count,
+.category-tree .tree-row > .category-row-actions {
+  position: relative;
+}
+.category-tree .category-row-actions {
+  max-width: none;
+  gap: 0;
+}
+
+/* -------------------------------------------------------------- cover
+   A fixed local photo per category (see CategoryCoverArt). The card owns
+   the frame and the ratio so every cover crops identically no matter what
+   the source photo's own proportions were. */
+.category-cover {
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  background: var(--neutral-100);
+}
+.category-cover img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
+
+/* --------------------------------------------------- subcategory rows
+   Lightweight rows inside the card, as in the reference: a hairline box, a
+   name on the left, a small count on the right, one consistent rhythm. No
+   lift on hover -- these are list items, not cards, and a moving row inside
+   a card reads as clutter. */
+.category-card > .tree-branch {
+  flex: 0 0 auto;
+  display: grid;
+  gap: var(--space-2);
+  padding-left: 0;
+  margin: 0;
+  list-style: none;
+}
+.category-card .tree-branch ul {
+  display: grid;
+  gap: var(--space-2);
+  padding-left: var(--space-3);
+  margin: var(--space-2) 0 0 var(--space-2);
+  border-left: 1px solid var(--border);
+  list-style: none;
+}
+.category-card .tree-branch ul.tree-branch-flat {
+  padding-left: var(--space-2);
+  margin-left: var(--space-1);
+}
+.category-tree .tree-row-leaf {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: var(--space-2);
+  min-height: 38px;
+  padding: 0 var(--space-1) 0 var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--neutral-50);
+  transition: background var(--duration-fast) var(--ease-standard);
+}
+.category-tree .tree-row-leaf:hover,
+.category-tree .tree-row-leaf:focus-within {
+  background: var(--neutral-100);
+}
+.category-tree .tree-row-leaf .category-row-content {
+  gap: 0;
+}
+.category-tree .tree-row-leaf .category-name {
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-regular);
+  line-height: var(--leading-snug);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The rail already says where a nested row sits, so the ancestor path is
+   redundant inside the card and is dropped at every depth. It stays in the
+   markup for the parent picker and for assistive tech. */
+.category-tree .tree-row-leaf .category-path {
+  display: none;
+}
+.category-tree .tree-row-leaf .category-leaf-count {
+  min-width: 22px;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+/* Same reasoning for the row's menu trigger: the reference shows a
+   subcategory row as name and count only. The control stays in the DOM and
+   stays reachable by keyboard -- focus-within reveals it -- it just is not
+   painted over every row at rest. */
+.category-tree .tree-row-leaf .category-menu-trigger {
+  opacity: 0;
+  transition: opacity var(--duration-fast) var(--ease-standard);
+}
+.category-tree .tree-row-leaf:hover .category-menu-trigger,
+.category-tree .tree-row-leaf:focus-within .category-menu-trigger,
+.category-tree .tree-row-leaf .category-menu-trigger[aria-expanded="true"] {
+  opacity: 1;
+}
+.category-card-empty {
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text-muted);
+  background: var(--neutral-50);
+  font-size: var(--text-xs);
+}
+
+/* -------------------------------------------------------- card footer */
+.category-card-footer {
+  margin-top: auto;
+  padding-top: var(--space-1);
+}
+.category-add-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  color: var(--action);
+  background: transparent;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+.category-add-link:hover:not(:disabled) {
+  color: var(--action-hover);
+  text-decoration: underline;
+}
+.category-add-link .admin-icon {
+  width: 15px;
+  height: 15px;
+}
+
+/* ---------------------------------------------------- overflow actions */
+.category-menu {
+  position: relative;
+}
+.category-menu-trigger {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  background: transparent;
+}
+.category-menu-trigger:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--neutral-100);
+}
+.category-menu-trigger .admin-icon {
+  width: 18px;
+  height: 18px;
+}
+.category-menu-panel[data-open="false"] {
+  display: none;
+}
+.category-menu-panel {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: var(--z-popover);
+  min-width: 168px;
+  display: grid;
+  padding: var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: var(--elevation-2);
+}
+.category-menu-panel button {
+  min-height: 34px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  background: transparent;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  text-align: left;
+}
+.category-menu-panel button:hover:not(:disabled) {
+  background: var(--action-quiet-surface);
+}
+.category-menu-panel .category-menu-danger {
+  color: var(--danger-600);
+}
+
+/* --------------------------------------------------- shared form parts
+   These are used by the Categories modal AND by BrandEditor, which mounts
+   `.category-form` and `.category-switch` of its own -- so they live in the
+   shared block, not in the page-scoped layer below. */
+.category-form .field-counter {
+  margin: calc(var(--space-2) * -1) 0 var(--space-4);
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.category-form .field-help {
+  margin: calc(var(--space-3) * -1) 0 var(--space-4);
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+}
+.category-status-field {
+  display: grid;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+.category-status-field .field-label {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+.category-status-control {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+.category-switch {
+  width: 42px;
+  height: 24px;
+  flex: 0 0 42px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--neutral-300);
+  transition: background var(--duration-fast) var(--ease-standard);
+}
+.category-switch[aria-checked="true"] {
+  background: var(--action);
+}
+.category-switch-knob {
+  display: block;
+  width: 18px;
+  height: 18px;
+  margin-left: 3px;
+  border-radius: 50%;
+  background: var(--neutral-0);
+  transition: transform var(--duration-fast) var(--ease-standard);
+}
+.category-switch[aria-checked="true"] .category-switch-knob {
+  transform: translateX(18px);
+}
+.category-status-field .field-help {
+  margin: 0;
+}
+
+/* ------------------------------------------------------------- modal
+   Scoped to `.category-dialog` and, via :has(), to the backdrop holding it,
+   so the entrance belongs to this dialog and no other Admin modal changes.
+   Restrained to match the reference: hairline borders, even field rhythm,
+   no tinted panels. */
+.dialog-backdrop:has(.category-dialog) {
+  animation: category-dialog-scrim var(--duration-base) var(--ease-standard);
+}
+.category-dialog {
+  width: min(440px, 100%);
+  animation: category-dialog-enter var(--duration-base) var(--ease-emphasized);
+}
+@keyframes category-dialog-scrim {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes category-dialog-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dialog-backdrop:has(.category-dialog),
+  .category-dialog {
+    animation: none;
+  }
+}
+.category-dialog .dialog-header {
+  padding: var(--space-4) var(--space-5);
+}
+.category-dialog .dialog-header h2 {
+  font-size: var(--text-md);
+}
+.category-dialog .dialog-body {
+  padding: var(--space-5);
+}
+/* One group per field: the label/control pair plus whatever counter or help
+   line belongs to it, so the rhythm lives between groups instead of being
+   hand-tuned with negative margins on every helper. */
+.category-dialog .category-field {
+  margin-bottom: var(--space-4);
+}
+.category-dialog .category-field .form-field {
+  margin-bottom: 0;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+.category-dialog .category-field .field-counter,
+.category-dialog .category-field .field-help {
+  margin: var(--space-1) 0 0;
+}
+.category-dialog .category-field .field-counter {
+  text-align: right;
+}
+.category-dialog .category-field input,
+.category-dialog .category-field select {
+  min-height: 40px;
+}
+.category-dialog .category-status-field {
+  gap: var(--space-2);
+  margin-bottom: 0;
+}
+.category-dialog .category-status-field .field-label {
+  font-size: var(--text-sm);
+}
+.category-dialog .category-form-actions {
+  justify-content: flex-end;
+  margin-top: var(--space-5);
+  padding-top: var(--space-4);
+}
+.category-dialog .category-form-actions button {
+  min-height: 40px;
+  padding: 0 var(--space-4);
+  font-size: var(--text-sm);
+}
+
+/* -------------------------------------------------- responsiveness
+   Desktop-band only in this chunk; the phone pass is a later one. */
+@media (max-width: 1024px) {
+  .category-workspace .category-hero {
+    flex-wrap: wrap;
+    padding: var(--space-5);
+  }
+  .category-workspace .category-hero-stats {
+    padding-right: 0;
+    border-right: 0;
+  }
+}
+
+/* =====================================================================
+   BRANDS (UI-8)
+   ---------------------------------------------------------------------
+   Appended, not merged into the blocks above: the Brands screen reuses
+   the shared hero, ⋮ menu, status-switch and dialog primitives declared
+   in the Categories section, so the two taxonomy screens are the same
+   system rather than two lookalikes. Only what Brands genuinely adds --
+   a filter bar, a six-across logo grid and a pager -- is declared here.
+   ===================================================================== */
+
+/* ---------------------------------------------------------- filter bar */
+.brand-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.brand-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4);
+}
+.brand-tab {
+  min-height: 36px;
+  padding: 0 0 var(--space-2);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--text-muted);
+  background: transparent;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+.brand-tab:hover:not(:disabled) {
+  color: var(--text);
+}
+.brand-tab[aria-selected="true"] {
+  color: var(--text);
+  border-bottom-color: var(--action);
+  font-weight: var(--weight-semibold);
+}
+.brand-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.brand-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.brand-search .admin-icon {
+  position: absolute;
+  left: var(--space-3);
+  width: 16px;
+  height: 16px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+.brand-search input {
+  width: 240px;
+  max-width: 100%;
+  min-height: 40px;
+  padding-left: calc(var(--space-3) * 2 + 16px);
+  margin: 0;
+}
+.brand-sort select {
+  min-height: 40px;
+  margin: 0;
+  font-size: var(--text-sm);
+}
+.brand-view-toggle {
+  display: flex;
+  gap: var(--space-1);
+}
+.brand-view-button {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text-muted);
+  background: var(--surface);
+}
+.brand-view-button .admin-icon {
+  width: 18px;
+  height: 18px;
+}
+.brand-view-button:hover:not(:disabled) {
+  color: var(--text);
+}
+.brand-view-button[aria-pressed="true"] {
+  color: var(--action);
+  border-color: var(--plum-200);
+  background: var(--action-quiet-surface);
+}
+
+/* ---------------------------------------------------------------- grid
+   Six across on desktop, then 4, 3, 2, 1. Cards stretch to a shared row
+   height so the status pills line up whatever the name wraps to. */
+.brand-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  align-items: stretch;
+  gap: var(--space-4);
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.brand-grid > .brand-card {
+  min-width: 0;
+  display: flex;
+}
+.brand-card-inner {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--elevation-1);
+  transition:
+    box-shadow var(--duration-base) var(--ease-standard),
+    border-color var(--duration-base) var(--ease-standard);
+}
+.brand-card-inner:hover,
+.brand-card-inner:focus-within {
+  border-color: var(--border-strong);
+  box-shadow: var(--elevation-2);
+}
+/* The row's menu trigger is the card's only control, so it stays quiet until
+   the card is hovered or focused -- the same rule the category rows follow. */
+.brand-card-actions .category-menu-trigger {
+  opacity: 0;
+  transition: opacity var(--duration-fast) var(--ease-standard);
+}
+.brand-card-inner:hover .category-menu-trigger,
+.brand-card-inner:focus-within .category-menu-trigger,
+.brand-card-actions .category-menu-trigger[aria-expanded="true"] {
+  opacity: 1;
+}
+.brand-card-actions {
+  max-width: none;
+  display: flex;
+  justify-content: flex-end;
+  gap: 0;
+}
+/* The mark sits in its own fixed-height band so a wide wordmark and a tall
+   monogram leave the name on the same baseline across a row. */
+.brand-card-mark {
+  height: 64px;
+  display: grid;
+  place-items: center;
+  padding: var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--neutral-50);
+}
+/* The wrapper fills the band and the image fits inside it with
+   object-fit: contain.
+
+   The previous shape -- an auto-width grid wrapper with `max-width: 100%`
+   on the image -- asked the image to size against a container that was
+   itself sized by the image. Most logos resolved that circularity from
+   their intrinsic width, but amika.svg (`width="100%"`, no height) and
+   murad.svg (viewBox only) collapsed to nothing and rendered as empty
+   tiles. A definite box removes the circularity for every asset in the
+   pack, whatever dimensions it declares. */
+.brand-card-mark .brand-logo-large {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  flex: 1 1 auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.brand-card-mark .brand-logo-large img {
+  /* Sized by its own box, capped by the band.
+
+     Two traps here, both hit on the way to this rule. First, the base
+     `.brand-logo img` clamps to 28x22 for the compact list mark, and max-*
+     beats width/height at any specificity -- so the cap has to be restated,
+     not just out-specified. Second, `max-width: 100%` only works because
+     the wrapper above now has a definite width; when the wrapper was
+     auto-width the percentage was circular and amika.svg and murad.svg
+     (which declare no usable intrinsic size) collapsed to empty tiles. */
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 44px;
+  object-fit: contain;
+}
+.brand-card-mark .brand-monogram {
+  width: 52px;
+  height: 52px;
+  flex-basis: 52px;
+  font-size: var(--text-base);
+}
+.brand-card-inner .brand-name {
+  overflow-wrap: anywhere;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-snug);
+}
+.brand-card-count {
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+}
+.brand-card-inner .brand-status {
+  align-self: flex-start;
+  margin-top: auto;
+}
+.brand-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentcolor;
+}
+
+/* ---------------------------------------------------------- list view */
+.brand-list-wrap {
+  padding: var(--space-2) var(--space-4);
+}
+.brand-identity {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.brand-identity .brand-logo {
+  flex: 0 0 56px;
+  width: 56px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  padding: var(--space-1);
+  border-radius: var(--radius-sm);
+  background: var(--neutral-50);
+}
+.brand-identity .brand-logo img {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 24px;
+  object-fit: contain;
+}
+.brand-identity .brand-monogram {
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+}
+.brand-identity .brand-name {
+  overflow-wrap: anywhere;
+  font-weight: var(--weight-semibold);
+}
+
+/* ------------------------------------------------- footer + pagination */
+.brand-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.brand-footer-count {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+.brand-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+.brand-page-button {
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text);
+  background: var(--surface);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+.brand-page-button:hover:not(:disabled) {
+  background: var(--action-quiet-surface);
+}
+.brand-page-button:disabled {
+  color: var(--text-muted);
+}
+.brand-page-button[aria-current="page"] {
+  color: var(--action-text);
+  border-color: var(--action);
+  background: var(--action);
+  font-weight: var(--weight-semibold);
+}
+
+/* --------------------------------------------------------------- modal
+   Scoped to `.brand-dialog`, which sits alongside `.category-dialog` on the
+   same element: Brands deliberately shares the compact dialog shell the
+   taxonomy screens already use, and adds only what a brand needs on top.
+   catalog_brands still has no logo column, so the logo area states and
+   explains the matched mark rather than pretending to be an upload. */
+.brand-dialog .brand-field {
+  margin-bottom: var(--space-4);
+}
+.brand-dialog .brand-field .form-field {
+  margin-bottom: 0;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+.brand-dialog .brand-field .field-counter,
+.brand-dialog .brand-field .field-help {
+  margin: var(--space-1) 0 0;
+}
+.brand-dialog .brand-field .field-counter {
+  text-align: right;
+}
+.brand-dialog .brand-field input:not([type="search"]),
+.brand-dialog .brand-field select {
+  min-height: 40px;
+}
+.brand-dialog .category-status-field {
+  margin-bottom: 0;
+}
+.brand-dialog .brand-form-actions {
+  justify-content: flex-end;
+  margin-top: var(--space-5);
+  padding-top: var(--space-4);
+}
+.brand-dialog .brand-form-actions button {
+  min-height: 40px;
+  padding: 0 var(--space-4);
+  font-size: var(--text-sm);
+}
+
+/* The preview and its explanation sit side by side: the mark is the thing
+   being described, so putting the sentence next to it rather than under a
+   full-width tile keeps the modal short. */
+.brand-logo-field {
+  display: grid;
+  gap: var(--space-2);
+}
+.brand-logo-field .field-label {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+.brand-logo-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.brand-logo-preview {
+  flex: 0 0 96px;
+  width: 96px;
+  height: 64px;
+  display: grid;
+  place-items: center;
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunk);
+}
+.brand-logo-preview .brand-logo-large {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.brand-logo-preview .brand-logo-large img {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 40px;
+  object-fit: contain;
+}
+.brand-logo-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  gap: var(--space-1);
+  justify-items: start;
+}
+.brand-logo-field .field-help {
+  margin: 0;
+}
+.brand-logo-slug {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+}
+.brand-logo-slug code {
+  color: var(--text);
+  font-family: var(--font-mono);
+}
+.brand-logo-browse {
+  min-height: 30px;
+  padding: 0;
+  border: 0;
+  color: var(--action);
+  background: transparent;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+.brand-logo-browse:hover:not(:disabled) {
+  color: var(--action-hover);
+  text-decoration: underline;
+}
+
+/* The pack browser. Read-only by design: a brand takes the logo whose slug
+   equals its own, so this shows what is available to match rather than
+   offering an assignment the schema cannot store. */
+.brand-logo-picker {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--neutral-50);
+}
+.brand-logo-search input {
+  width: 100%;
+  min-height: 34px;
+  margin: 0;
+  font-size: var(--text-xs);
+}
+.brand-logo-pack {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(88px, 1fr));
+  gap: var(--space-2);
+  max-height: 190px;
+  padding: 0;
+  margin: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.brand-logo-pack-item {
+  display: grid;
+  gap: var(--space-1);
+  justify-items: center;
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.brand-logo-pack-item.is-current {
+  border-color: var(--action);
+  background: var(--action-quiet-surface);
+}
+.brand-logo-pack-item img {
+  max-width: 100%;
+  max-height: 26px;
+  object-fit: contain;
+}
+.brand-logo-pack-item code {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------- responsiveness */
+.brand-workspace .category-hero-action {
+  min-height: 40px;
+}
+
+@media (max-width: 1400px) {
+  .brand-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+@media (max-width: 1100px) {
+  .brand-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 780px) {
+  .brand-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-3);
+  }
+  .brand-toolbar,
+  .brand-footer {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .brand-controls {
+    width: 100%;
+  }
+  .brand-search {
+    flex: 1 1 180px;
+  }
+  .brand-search input {
+    width: 100%;
+  }
+}
+@media (max-width: 520px) {
+  .brand-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .brand-logo-row {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .brand-logo-pack {
+    grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+    max-height: 150px;
+  }
+  .brand-logo-browse {
+    min-height: 44px;
+  }
+  .brand-card-inner {
+    padding: var(--space-2) var(--space-3) var(--space-3);
+  }
+  /* Comfortable thumb targets at phone widths. */
+  .brand-tab,
+  .brand-page-button {
+    min-height: 44px;
+  }
+  .brand-page-button {
+    min-width: 44px;
+  }
+  .brand-view-button {
+    width: 44px;
+    height: 44px;
+  }
+  .brand-search input,
+  .brand-sort select {
+    min-height: 44px;
+  }
+}
+
+/* =====================================================================
+   Revenue â€” full page redesign.
+
+   Appended deliberately, like the Categories and Brands blocks before it:
+   every rule here sits later in the cascade than the earlier Revenue rules
+   (~line 1431 and ~line 3158), so it re-points the same class names without
+   editing declarations that the revenue-chart and revenue-gate4 suites read
+   by their exact selector text.
+
+   Nothing here changes a figure. Every amount on this screen is still the
+   exact decimal string the server sent; the only client arithmetic remains
+   the bounded basis-point share behind the ring.
+
+   Two chart colours, as the reference asks: a dark plum and a light pink.
+   Neither carries meaning on its own -- each part is named, valued and
+   given a share in text beside it.
+   ===================================================================== */
+
+.admin-revenue-board {
+  display: grid;
+  gap: var(--space-5);
+  align-content: start;
+  /* Charts and tables are grid items; without this a wide table stretches
+     the whole track and the page scrolls sideways. */
+  min-width: 0;
+}
+.admin-revenue-board > * {
+  min-width: 0;
+}
+
+/* ------------------------------------------------------------ hero */
+.revenue-hero {
+  flex-wrap: wrap;
+}
+.revenue-hero-control {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+}
+/* The month selector as the hero's right-hand control: one compact bordered
+   group rather than a pill floating under the heading. */
+.revenue-hero .admin-revenue-months-compact {
+  gap: var(--space-1);
+  margin-bottom: 0;
+  padding: var(--space-1);
+  border: 1px solid var(--border-input);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: var(--elevation-1);
+}
+.revenue-hero .admin-revenue-month-step {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-sm);
+}
+.revenue-hero .admin-revenue-month-step:disabled {
+  color: var(--disabled-text);
+}
+.revenue-hero .admin-revenue-month-field input {
+  min-width: 11ch;
+  padding: 0 var(--space-1);
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+.admin-revenue-board .admin-revenue-period {
+  margin: calc(var(--space-4) * -1) 0 0;
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+}
+.admin-revenue-board .status-region {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+.admin-revenue-board .status-region p {
+  margin: 0;
+}
+.admin-revenue-board .status-region:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+
+/* ------------------------------------------------------- KPI cards
+   Four across, then two, then one. The icon tile is the pale-plum square
+   the hero badge uses, one step smaller. */
+.admin-revenue-board .admin-revenue-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-4);
+  margin: 0;
+}
+.admin-revenue-board .admin-revenue-card {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: var(--space-3);
+  min-height: 0;
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--elevation-1);
+}
+/* The primary card is the same white card as its siblings; Revenue is given
+   precedence by the figure's weight and colour, not by tinting the whole
+   tile, so the row stays calm. */
+.admin-revenue-board .admin-revenue-card-primary {
+  border-color: var(--border);
+  background: var(--surface);
+}
+.admin-revenue-card-icon {
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-md);
+  color: var(--action);
+  background: var(--action-quiet-surface);
+}
+.admin-revenue-card-icon .admin-icon {
+  width: 22px;
+  height: 22px;
+}
+.admin-revenue-card-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  gap: var(--space-1);
+}
+.admin-revenue-board .admin-revenue-card h3 {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-snug);
+}
+.admin-revenue-board .admin-revenue-figure {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-xl);
+  font-weight: var(--weight-bold);
+  letter-spacing: var(--tracking-tight);
+  line-height: var(--leading-tight);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.admin-revenue-board .admin-revenue-card-primary .admin-revenue-figure {
+  color: var(--action);
+}
+.admin-revenue-board .admin-revenue-card.is-received .admin-revenue-card-icon {
+  color: var(--success-600);
+  background: var(--success-surface);
+}
+.admin-revenue-board .admin-revenue-card.is-received .admin-revenue-figure {
+  color: var(--success-600);
+}
+.admin-revenue-board .admin-revenue-card.is-fee .admin-revenue-card-icon {
+  color: var(--warning-700);
+  background: var(--warning-surface);
+}
+.admin-revenue-board .admin-revenue-card.is-fee .admin-revenue-figure {
+  color: var(--warning-700);
+}
+.admin-revenue-card-note {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+  line-height: var(--leading-snug);
+}
+
+/* --------------------------------------------------------- panels */
+.revenue-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+  padding: var(--space-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--elevation-1);
+}
+.revenue-panel-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+.admin-revenue-board .revenue-panel h3,
+.admin-revenue-board .admin-revenue-chart h3 {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: var(--weight-bold);
+  letter-spacing: var(--tracking-tight);
+}
+.revenue-panel-link {
+  color: var(--action);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  text-decoration: none;
+}
+.revenue-panel-link:hover {
+  text-decoration: underline;
+}
+.revenue-panel-link::after {
+  content: " \2192";
+}
+
+/* Chart row: composition beside the method breakdown, equal height. The
+   ring is the narrower half so the table gets the width it needs. */
+.revenue-row {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+}
+.revenue-row-charts {
+  grid-template-columns: minmax(0, 4fr) minmax(0, 6fr);
+  align-items: stretch;
+}
+
+/* ----------------------------------------------------- composition
+   Stacked rather than side by side inside its own card: the card is now
+   the narrower half of the row, so a ring and a three-row legend abreast
+   would squeeze both. Deliberately not oversized -- the figures are the
+   point, and the ring is there to make their relationship legible. */
+.admin-revenue-board .admin-revenue-composition {
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  gap: var(--space-4);
+}
+.admin-revenue-board .admin-donut {
+  width: clamp(150px, 16vw, 184px);
+}
+.admin-revenue-board .admin-revenue-legend {
+  width: 100%;
+}
+/* Dark plum and light pink, per the reference. */
+.admin-revenue-board .admin-donut-revenue {
+  stroke: var(--plum-700);
+}
+.admin-revenue-board .admin-donut-delivery {
+  stroke: var(--plum-300);
+}
+.admin-revenue-board .admin-revenue-swatch.is-revenue {
+  background: var(--plum-700);
+  border-radius: var(--radius-pill);
+}
+.admin-revenue-board .admin-revenue-swatch.is-delivery {
+  background: var(--plum-300);
+  border-radius: var(--radius-pill);
+}
+/* Restrained rose: a reversal has to be distinguishable from the two plums
+   without turning the composition into an alarm. */
+.admin-revenue-board .admin-donut-refund {
+  stroke: var(--danger-600);
+}
+.admin-revenue-board .admin-revenue-swatch.is-refund {
+  background: var(--danger-600);
+  border-radius: var(--radius-pill);
+}
+.admin-revenue-board .admin-revenue-legend > div {
+  padding: var(--space-2) 0;
+}
+.admin-revenue-board .admin-revenue-legend dd {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+.admin-revenue-board .admin-revenue-share {
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+}
+.admin-revenue-board .admin-revenue-legend-primary .admin-revenue-amount {
+  font-weight: var(--weight-bold);
+}
+.admin-revenue-board .admin-revenue-legend-total dt {
+  color: var(--text-muted);
+}
+
+/* ---------------------------------------------------------- tables
+   Contained scrolling: the wrapper scrolls, never the page. */
+.revenue-panel .table-wrap {
+  margin: 0;
+  overflow-x: auto;
+}
+.revenue-panel .table-wrap:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+.revenue-panel .table-wrap > p {
+  margin: 0;
+  padding: var(--space-5) 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  text-align: center;
+}
+.admin-revenue-board .admin-revenue-breakdown-table,
+.admin-revenue-board .admin-revenue-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+.admin-revenue-board .admin-revenue-breakdown-table th,
+.admin-revenue-board .admin-revenue-table th,
+.admin-revenue-board .admin-revenue-breakdown-table td,
+.admin-revenue-board .admin-revenue-table td {
+  padding: var(--space-3);
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  white-space: nowrap;
+}
+.admin-revenue-board .admin-revenue-breakdown-table thead th,
+.admin-revenue-board .admin-revenue-table thead th {
+  padding-top: 0;
+  border-bottom: 1px solid var(--border-strong);
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--tracking-wide);
+  text-transform: uppercase;
+}
+.admin-revenue-board .admin-revenue-breakdown-table tbody tr:last-child th,
+.admin-revenue-board .admin-revenue-breakdown-table tbody tr:last-child td,
+.admin-revenue-board .admin-revenue-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.admin-revenue-board .admin-revenue-breakdown-table tbody tr:hover,
+.admin-revenue-board .admin-revenue-table tbody tr:hover {
+  background: var(--neutral-50);
+}
+.admin-revenue-board .admin-revenue-breakdown-table tbody th {
+  font-weight: var(--weight-semibold);
+}
+/* Figures right-align; the leading label column does not. */
+.admin-revenue-board .admin-revenue-money {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.admin-revenue-board .admin-revenue-breakdown-table thead th:not(:first-child),
+.admin-revenue-board .admin-revenue-table thead th:nth-child(n + 4) {
+  text-align: right;
+}
+.admin-revenue-board .admin-revenue-contribution {
+  color: var(--action);
+}
+/* A reversal row reads as one at a glance, and its negative contribution is
+   coloured to match -- the minus sign carries it for anyone who cannot see
+   the tint, and the row is labelled "Refund" beside the method. */
+.admin-revenue-board .admin-revenue-table tbody tr.is-refund {
+  background: var(--danger-surface);
+}
+.admin-revenue-board
+  .admin-revenue-table
+  tbody
+  tr.is-refund
+  .admin-revenue-contribution {
+  color: var(--danger-700);
+}
+.revenue-entry-type {
+  padding-left: var(--space-1);
+  color: var(--danger-700);
+  font-weight: var(--weight-bold);
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-wide);
+}
+.admin-revenue-board .admin-revenue-table a {
+  color: var(--action);
+  font-family: var(--font-mono);
+  font-weight: var(--weight-bold);
+  text-decoration: none;
+}
+.admin-revenue-board .admin-revenue-table a:hover:not(.admin-id-chip) {
+  text-decoration: underline;
+}
+.admin-revenue-board .admin-revenue-table .admin-id-chip:hover {
+  text-decoration: none;
+}
+.admin-revenue-board .admin-revenue-table time {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ------------------------------------------------- log indicators
+   A restrained pill with a coloured dot. Colour is never the only signal:
+   the method is always spelled out beside it. */
+.revenue-method {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 3px var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface-sunk);
+  color: var(--text);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+}
+.revenue-method-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  border-radius: var(--radius-pill);
+  background: var(--neutral-500);
+}
+.revenue-method.is-cod {
+  border-color: var(--border-strong);
+  background: var(--neutral-100);
+}
+.revenue-method.is-cod .revenue-method-dot {
+  background: var(--neutral-800);
+}
+.revenue-method.is-whish {
+  border-color: var(--plum-200);
+  background: var(--action-quiet-surface);
+  color: var(--action-quiet-text);
+}
+.revenue-method.is-whish .revenue-method-dot {
+  background: var(--action);
+}
+
+/* ------------------------------------------------------ pagination */
+.admin-revenue-board .revenue-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  margin: 0;
+  padding: var(--space-3) var(--space-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--elevation-1);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+.admin-revenue-board .revenue-pagination button {
+  min-height: 44px;
+}
+
+/* --------------------------------------------------------- error */
+.admin-revenue-board .admin-order-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  margin: 0;
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-lg);
+  background: var(--danger-surface);
+}
+.admin-revenue-board .admin-order-error p {
+  margin: 0;
+}
+.admin-revenue-board .admin-order-error button {
+  min-height: 44px;
+}
+
+/* ==================================================== laptop (1024) */
+@media (max-width: 1024px) {
+  .admin-revenue-board .admin-revenue-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .revenue-row-charts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .admin-revenue-board .admin-revenue-composition {
+    grid-template-columns: auto minmax(0, 1fr);
+    justify-items: stretch;
+    align-items: center;
+    gap: var(--space-6);
+  }
+}
+
+/* ==================================================== tablet (768) */
+@media (max-width: 768px) {
+  .admin-revenue-board {
+    gap: var(--space-4);
+  }
+  .revenue-hero {
+    align-items: flex-start;
+  }
+  .revenue-hero-control {
+    flex: 1 0 100%;
+  }
+  .revenue-hero .admin-revenue-months-compact {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .revenue-hero .admin-revenue-month-field {
+    flex: 1 1 auto;
+  }
+  .revenue-hero .admin-revenue-month-field input {
+    width: 100%;
+  }
+  .admin-revenue-board .admin-revenue-composition {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+  }
+}
+
+/* ===================================================== phone (480) */
+@media (max-width: 480px) {
+  .admin-revenue-board {
+    gap: var(--space-3);
+  }
+  .revenue-hero,
+  .revenue-panel {
+    padding: var(--space-4);
+  }
+  .admin-revenue-board .admin-revenue-summary {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+  }
+  .admin-revenue-board .admin-revenue-card {
+    padding: var(--space-3) var(--space-4);
+  }
+  .category-hero.revenue-hero .category-hero-badge {
+    flex-basis: 44px;
+    width: 44px;
+    height: 44px;
+  }
+  .revenue-hero .category-hero-text h2 {
+    font-size: var(--text-xl);
+  }
+  .admin-revenue-board .admin-revenue-figure {
+    font-size: var(--text-lg);
+  }
+  .admin-revenue-board .revenue-panel h3,
+  .admin-revenue-board .admin-revenue-chart h3 {
+    font-size: var(--text-md);
+  }
+  .admin-revenue-board .admin-donut {
+    width: clamp(140px, 46vw, 168px);
+  }
+  .admin-revenue-board .admin-revenue-breakdown-table th,
+  .admin-revenue-board .admin-revenue-table th,
+  .admin-revenue-board .admin-revenue-breakdown-table td,
+  .admin-revenue-board .admin-revenue-table td {
+    padding: var(--space-2);
+    font-size: var(--text-2xs);
+  }
+  .admin-revenue-board .revenue-pagination {
+    padding: var(--space-3);
+    justify-content: center;
+  }
+  .admin-revenue-board .revenue-pagination button {
+    flex: 1 1 auto;
+    min-width: 44px;
+  }
+}
+
+/* Revenue's visual foundation is declared after the shared mobile-record
+   block, so keep its wrapper from restoring horizontal table scrolling. */
+@media screen and (max-width: 767px) {
+  .admin-revenue-board .admin-mobile-record-wrap {
+    overflow-x: visible;
+  }
+}
+
+
+/* =====================================================================
+   Product Variants -- density pass.
+
+   The Variants modal carried the same field sizing as the rest of the
+   Admin (42px controls, --space-3/-4 rhythm) while showing far more per
+   card than any other editor, so two variations filled a screen. This
+   block re-points sizing only: no structure, no fields, no behaviour, no
+   pricing.
+
+   Every selector is scoped to .product-variants-dialog (or the editor's
+   own .variants-modal-editor), because the same base rules are shared
+   with Product Options, which is already at the target density and must
+   not move. Appended so it sits later in the cascade than the blocks it
+   re-points, without editing selectors other screens read.
+   ===================================================================== */
+
+/* Control tier. ~32px against the shared 42px, with padding to match --
+   the single change that does most of the compaction, since the card
+   holds up to six of these. */
+.dialog.product-variants-dialog .variant-field input,
+.dialog.product-variants-dialog .variant-field select {
+  min-height: 32px;
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+  border-width: 1px;
+}
+/* The select keeps room for its own arrow. */
+.dialog.product-variants-dialog .variant-field select {
+  padding-right: var(--space-5);
+}
+.dialog.product-variants-dialog .variant-field {
+  gap: 2px;
+}
+.dialog.product-variants-dialog .variant-field > .field-label {
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-snug);
+}
+.dialog.product-variants-dialog .variant-field .field-help {
+  margin-top: 1px;
+  line-height: var(--leading-snug);
+}
+
+/* Card shell and the rhythm between its sections. */
+.dialog.product-variants-dialog .variant-card {
+  gap: var(--space-2);
+  padding: var(--space-3);
+  margin-bottom: var(--space-2);
+}
+.product-variants-dialog .variant-card-head {
+  gap: var(--space-2);
+}
+.product-variants-dialog .variant-card-name {
+  font-size: var(--text-sm);
+}
+.product-variants-dialog .variant-card-meta {
+  gap: var(--space-1) var(--space-2);
+}
+.product-variants-dialog .variant-card-sku {
+  font-size: var(--text-2xs);
+}
+
+/* Metadata strip: a single compact line rather than a padded panel. */
+.product-variants-dialog .variant-meta-strip {
+  padding: var(--space-1) var(--space-2);
+  gap: var(--space-1) var(--space-3);
+  border-radius: var(--radius-sm);
+}
+.product-variants-dialog .variant-meta-value {
+  font-size: var(--text-xs);
+}
+
+/* Option selections: the heaviest of the three sections, and the one whose
+   height was mostly padding and legend space. */
+.dialog.product-variants-dialog .variant-option-selections {
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+}
+.dialog.product-variants-dialog .variant-option-selections > legend {
+  padding: 0;
+  font-size: 0.6875rem;
+}
+.product-variants-dialog .variant-selection-grid {
+  gap: var(--space-2) var(--space-3);
+}
+
+/* Field grid and the price sub-control. */
+.product-variants-dialog .variant-field-grid {
+  gap: var(--space-2) var(--space-3);
+}
+.product-variants-dialog .variant-price-control {
+  gap: 2px;
+}
+
+/* Buttons. Archive and Reset lose their bulk; the toolbar's Add variation
+   comes down a step but stays the clear primary action. */
+.product-variants-dialog .variant-card-head .icon-action,
+.product-variants-dialog .variant-card-head button,
+.dialog.product-variants-dialog .compact-button {
+  min-height: 28px;
+  padding: 0 var(--space-2);
+  font-size: var(--text-2xs);
+}
+.variants-modal-editor .modal-add-button {
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  font-size: var(--text-xs);
+}
+.variants-modal-editor .modal-section-head {
+  padding-bottom: var(--space-2);
+}
+
+@media (min-width: 768px) {
+  .product-variants-dialog .variant-field-grid {
+    gap: var(--space-2) var(--space-3);
+  }
+  .product-variants-dialog .variant-meta-strip {
+    gap: var(--space-1) var(--space-4);
+  }
+}
+
+/* Mobile keeps the approved single-column layout and takes the density
+   pass back out of the touch targets: pointer precision is what paid for
+   32px, and there is none here. Controls return to 44px, and the buttons
+   that the desktop rules above shrank are restored ahead of the existing
+   44px block so nothing lands under thumb size. */
+@media (max-width: 767px) {
+  .dialog.product-variants-dialog .variant-field input,
+  .dialog.product-variants-dialog .variant-field select {
+    min-height: 44px;
+    padding: var(--space-2) var(--space-3);
+  }
+  .dialog.product-variants-dialog .variant-field select {
+    padding-right: var(--space-6);
+  }
+  .product-variants-dialog .variant-card-head .icon-action,
+  .product-variants-dialog .variant-card-head button,
+  .dialog.product-variants-dialog .compact-button,
+  .variants-modal-editor .modal-add-button {
+    min-height: 44px;
+    padding: 0 var(--space-3);
+    font-size: var(--text-xs);
+  }
+}
+
+/* =====================================================================
+   Brand logo controls.
+
+   Appended so these sit later in the cascade than the read-only preview
+   block they extend. The preview, the pack browser and the surrounding
+   brand-field rhythm are unchanged -- this adds the upload affordance and
+   the actions row beside them.
+   ===================================================================== */
+
+.brand-logo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+/* The file input IS the control: keeping a real <input type="file"> inside
+   the label preserves native keyboard activation and the accessible name,
+   rather than a button that forwards a click to a hidden input. The input
+   itself is taken out of flow but stays focusable, so the ring lands on the
+   label the user can actually see. */
+.brand-logo-upload {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 34px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  background: var(--surface);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+  cursor: pointer;
+}
+.brand-logo-upload input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.brand-logo-upload .admin-icon {
+  width: 14px;
+  height: 14px;
+}
+.brand-logo-upload:hover:not(:has(input:disabled)) {
+  border-color: var(--action);
+  color: var(--action);
+}
+.brand-logo-upload:has(input:focus-visible) {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.brand-logo-upload:has(input:disabled) {
+  color: var(--disabled-text);
+  cursor: not-allowed;
+}
+.brand-logo-remove {
+  min-height: 34px;
+  padding: 0 var(--space-2);
+  border: 0;
+  color: var(--danger-600);
+  background: transparent;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+.brand-logo-remove:hover:not(:disabled) {
+  text-decoration: underline;
+}
+.brand-logo-remove:disabled {
+  color: var(--disabled-text);
+}
+.brand-logo-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+}
+/* A long validation sentence must wrap inside the meta column rather than
+   widening the row and pushing the preview off the modal. */
+.brand-logo-meta .field-error {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 600px) {
+  /* Stacked, and every control back to a thumb-sized target. The preview
+     keeps its aspect but stops reserving a fixed 96px track beside text
+     that now has the full width. */
+  .brand-logo-actions {
+    width: 100%;
+  }
+  .brand-logo-upload,
+  .brand-logo-remove {
+    flex: 1 1 auto;
+    justify-content: center;
+    min-height: 44px;
+  }
+  .brand-logo-remove {
+    text-align: center;
+  }
+  .brand-logo-browse {
+    min-height: 44px;
+  }
+}
+
+/* ------------------------------------------------- brand logo alignment
+   The logo section is one media row: a fixed preview tile, and a single
+   content column whose every line -- explanation, actions, format hint,
+   validation, pack link -- starts on the same left edge.
+
+   Two things were breaking that. The row centred the preview against a
+   content column two or three times its height, so nothing lined up at the
+   top; and the pack link sat outside the row entirely, starting back at the
+   field's own margin rather than the column's. Both are corrected here
+   rather than by restyling the pieces, which were individually fine.
+
+   Later in the cascade than the original block on purpose. */
+.brand-logo-row {
+  align-items: flex-start;
+}
+/* The tile is a fixed rectangle, not a flex item that grows to the copy. */
+.brand-logo-preview {
+  flex: 0 0 96px;
+  height: 64px;
+}
+/* 4px between lines of copy; the pairs that need air get it explicitly
+   below, so the rhythm is stated rather than averaged. */
+.brand-logo-meta {
+  gap: var(--space-1);
+  align-content: start;
+}
+/* The actions separate from the sentence that explains them... */
+.brand-logo-actions {
+  margin-top: var(--space-1);
+}
+/* ...and the format hint sits tight underneath, reading as a note on the
+   button rather than a new paragraph. */
+.brand-logo-hint {
+  margin-top: -2px;
+}
+.brand-logo-browse {
+  margin-top: var(--space-1);
+  /* Aligned with the copy above it, so the link is part of the column
+     rather than a control floating beneath the row. */
+  align-self: start;
+  min-height: 0;
+  text-align: left;
+}
+/* The pack browser stays full width beneath the whole row -- it is a panel,
+   not part of the content column. */
+.brand-logo-picker {
+  margin-top: var(--space-1);
+}
+
+@media (max-width: 600px) {
+  /* Stacked: the tile keeps its size and sits above the column rather than
+     squeezing the copy into a narrow track beside it. */
+  .brand-logo-row {
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+  .brand-logo-meta {
+    width: 100%;
+  }
+  .brand-logo-browse {
+    /* Back to a thumb-sized target, but still left-aligned with the copy
+       rather than stretched across the column like the buttons above it. */
+    align-self: start;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+  }
+}
+
+/* =====================================================================
+   Order detail — surface pass.
+
+   The page was correct but flat: three unshaded boxes on the page ground,
+   a plain-text tracking id, statuses spelled out as sentences, and a
+   totals block that read as one more list. Everything below is surface and
+   hierarchy; no row moved, no value changed, and every colour comes from
+   the chip vocabulary the rest of the console already speaks
+   (.admin-id-chip, .admin-data-chip, .order-badge).
+
+   Appended so it sits later in the cascade than the original block at the
+   top of this file, without editing selectors the Orders list reads.
+   ===================================================================== */
+
+/* ------------------------------------------------------------- heading */
+.admin-order-heading > div {
+  min-width: 0;
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+}
+/* The way out of the page and the name of the page sit on one line, on a
+   shared centre. They wrap independently, so a narrow phone drops the title
+   under the Back control rather than squeezing either of them. */
+.admin-order-heading-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+.admin-order-heading h2 {
+  margin: 0;
+}
+/* The timestamp is provenance, not a heading: quiet, and sitting directly
+   under the id it belongs to. */
+.admin-order-placed {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+.admin-order-heading-badges {
+  margin-top: 0;
+}
+
+/* --------------------------------------------------------------- cards
+   White surfaces lifted off the page ground by one elevation step and a
+   hairline. The plum is a short fade from the top edge only -- enough to
+   give the card a light source and tie it to the console's accent, well
+   short of tinting a whole panel. */
+.admin-order-summary-grid {
+  gap: var(--space-3);
+  margin: var(--space-4) 0 var(--space-5);
+  align-items: start;
+}
+.admin-order-card,
+.admin-order-items,
+.admin-order-totals,
+.admin-order-history-panel {
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background:
+    linear-gradient(180deg, var(--plum-50) 0, transparent 72px),
+    var(--surface);
+  box-shadow: var(--elevation-1);
+}
+.admin-order-card {
+  display: grid;
+  align-content: start;
+  gap: var(--space-3);
+}
+.admin-order-card h3,
+.admin-order-items h3,
+.admin-order-history-panel h3 {
+  margin: 0;
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-bold);
+  line-height: var(--leading-snug);
+}
+.admin-order-card dl {
+  display: grid;
+  gap: 0;
+  margin: 0;
+}
+/* A hairline between rows rather than around them: the eye tracks a label
+   to its value across a ruled line without the page acquiring four more
+   boxes. */
+.admin-order-card dl > div,
+.admin-order-totals dl > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) 0;
+  margin: 0;
+}
+.admin-order-card dl > div + div,
+.admin-order-totals dl > div + div {
+  border-top: 1px solid var(--border);
+}
+.admin-order-card dt,
+.admin-order-totals dt {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+.admin-order-card dd,
+.admin-order-totals dd {
+  min-width: 0;
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  text-align: right;
+}
+.admin-order-payment-value > span:first-child {
+  color: var(--text-muted);
+  font-weight: var(--weight-regular);
+}
+/* The figure the row exists for. Tabular digits so a total lines up with
+   the subtotal above it, and enough size to end the card on its own note. */
+.admin-order-figure-row {
+  padding-top: var(--space-3);
+}
+.admin-order-figure {
+  color: var(--text);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-bold);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: var(--tracking-tight);
+}
+
+/* ------------------------------------------------------- customer card
+   No chips here on purpose: this block is identity, not state, and a badge
+   would compete with the Order card's real statuses for nothing. */
+.admin-order-identity {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-snug);
+}
+.admin-order-contact {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-relaxed);
+}
+.admin-order-address {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+}
+
+/* --------------------------------------------------------------- items
+   The base .panel table already gives a soft header and ruled rows; what
+   was missing was a shell to sit them in and digits that line up. */
+.admin-order-items {
+  display: grid;
+  gap: var(--space-3);
+  margin-bottom: var(--space-5);
+}
+.admin-order-items .table-wrap {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+.admin-order-items-table {
+  width: 100%;
+}
+.admin-order-items-table th:not(:first-child),
+.admin-order-items-table td:not(:first-child) {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+.admin-order-items-table td:first-child {
+  min-width: 14rem;
+}
+.admin-order-items-table td strong {
+  display: block;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-snug);
+}
+/* The variant line and the set contents are what the product resolved to,
+   so they sit under the name as secondary detail rather than beside it. */
+.admin-order-items-table .block-muted {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+  line-height: var(--leading-snug);
+}
+.admin-order-items-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+/* ------------------------------------------------------------- totals */
+.admin-order-totals {
+  width: min(360px, 100%);
+  margin: 0 0 var(--space-5) auto;
+}
+.admin-order-totals .total {
+  padding-top: var(--space-3);
+  border-top-width: 2px;
+}
+.admin-order-totals .total dt {
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-bold);
+}
+/* One step larger than the lines it settles, so the eye lands on it last. */
+.admin-order-total-chip {
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-bold);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 900px) {
+  /* Re-stated here because the original single-column rule is earlier in
+     the file than the grid settings above. */
+  .admin-order-summary-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 600px) {
+  .admin-order-card,
+  .admin-order-items,
+  .admin-order-totals {
+    padding: var(--space-3);
+  }
+  /* Label above value once the row cannot hold both without crowding, so a
+     long chip wraps down instead of squeezing its label to nothing. */
+  .admin-order-card dl > div,
+  .admin-order-totals dl > div {
+    align-items: flex-start;
+    justify-content: flex-start;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+  .admin-order-card dd,
+  .admin-order-totals dd {
+    justify-content: flex-start;
+    text-align: left;
+  }
+  .admin-order-totals {
+    width: 100%;
+    margin-left: 0;
+  }
+}
+
+/* ================================================== admin back navigation
+   One control for "return to the section I came from", wherever it appears:
+   Order detail, Transaction detail, the Product editor breadcrumb, and the
+   Overview return button. It is deliberately quiet -- a light plum pill
+   that reads as a way out of the page rather than an action on it, so it
+   never competes with Save, Refund or Deny sitting a row below.
+
+   Scoped to this one class rather than to link text, so an ordinary inline
+   link that happens to say "back" is untouched.
+
+   Appended so it sits later in the cascade than the `.secondary` button
+   rules the Overview control used to borrow. */
+.admin-back-link {
+  width: fit-content;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 32px;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--plum-100);
+  border-radius: var(--radius-pill);
+  color: var(--action-quiet-text);
+  background: var(--plum-50);
+  font-family: var(--font-ui);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  line-height: 1.35;
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease;
+}
+/* The chevron ships pointing right, so the shared icon turns it once here
+   rather than each caller shipping its own arrow glyph. */
+.admin-back-link-icon {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  transform: rotate(180deg);
+}
+/* Deliberately slight: one step deeper on the fill and the hairline, no
+   lift, no colour jump. The control should acknowledge the pointer, not
+   announce itself. */
+.admin-back-link:hover {
+  border-color: var(--plum-200);
+  background: var(--plum-100);
+  color: var(--action);
+  text-decoration: none;
+}
+.admin-back-link:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .admin-back-link {
+    transition: none;
+  }
+}
+@media (max-width: 600px) {
+  /* Thumb-sized once there is no pointer precision to rely on. The pill
+     keeps its own width -- it is a single short label, and stretching it
+     across the page would make it read as a primary action. */
+  .admin-back-link {
+    min-height: 44px;
+    padding-inline: var(--space-4);
+  }
+}
+
+/* ------------------------------------------------- order detail history
+   The last flat block on the page. It now wears the same shell as the
+   summary cards and the Items panel -- same surface, hairline, radius,
+   elevation and plum top-fade -- so the page ends on the treatment it
+   started with. */
+.admin-order-history-panel {
+  display: grid;
+  gap: var(--space-3);
+  margin-bottom: var(--space-5);
+}
+/* `gap` is replaced by padding plus a divider on each entry after the
+   first. A gap leaves the rule floating in empty space between rows and
+   stopping short of the text it separates; padded rows give one continuous
+   line that meets both entries and runs the full width of the list. */
+.admin-order-history {
+  display: grid;
+  gap: 0;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.admin-order-history-entry {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+  margin: 0;
+}
+.admin-order-history-entry + .admin-order-history-entry {
+  border-top: 1px solid var(--border);
+}
+.admin-order-history-entry:first-child {
+  padding-top: 0;
+}
+.admin-order-history-entry:last-child {
+  padding-bottom: 0;
+}
+/* One 8px dot, aligned to the cap height of the sentence beside it rather
+   than to the row box, so it reads as a marker on the line and not as a
+   bullet floating above it. */
+.admin-order-history-mark {
+  width: 8px;
+  height: 8px;
+  margin-top: 6px;
+  border: 1px solid var(--history-mark-border, var(--plum-200));
+  border-radius: var(--radius-pill);
+  background: var(--history-mark, var(--plum-300));
+}
+.admin-order-history-entry.is-success {
+  --history-mark: var(--success-600);
+  --history-mark-border: var(--success-border);
+}
+.admin-order-history-entry.is-warning {
+  --history-mark: var(--warning-700);
+  --history-mark-border: var(--warning-border);
+}
+.admin-order-history-entry.is-danger {
+  --history-mark: var(--danger-600);
+  --history-mark-border: var(--danger-border);
+}
+.admin-order-history-entry.is-neutral {
+  --history-mark: var(--neutral-400);
+  --history-mark-border: var(--border);
+}
+.admin-order-history-body {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.admin-order-history-event {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+  overflow-wrap: anywhere;
+}
+.admin-order-history-event strong {
+  font-weight: var(--weight-semibold);
+}
+/* Provenance, so it stays quiet under the event it dates. */
+.admin-order-history-time {
+  display: block;
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+  line-height: var(--leading-snug);
+}
+.admin-order-history-reason {
+  margin: var(--space-1) 0 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: var(--leading-snug);
+}
+.admin-order-history-empty {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+/* ------------------------------------------- order detail action rhythm
+   Confirm, Mark Paid, Refund and Deny share one row, so they share one
+   height, one padding and one shape. Scoped to this row on purpose: the
+   console's other destructive buttons -- Delete Brand, Delete Product --
+   are unaffected.
+
+   Pills rather than the standard --radius-md: at 32px a rounded rectangle
+   reads as a shrunken form control, where a pill reads as a deliberate
+   compact action. */
+.admin-order-actions {
+  align-items: center;
+  gap: var(--space-2);
+}
+.admin-order-actions button {
+  min-height: 32px;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  line-height: 1.35;
+  white-space: nowrap;
+}
+/* Confirm and Deny sit side by side. The `margin-left: auto` that used to
+   push Deny to the far edge is what separated them -- it isolated the
+   destructive action rather than grouping it with the ones it belongs
+   beside. */
+.admin-order-actions .danger {
+  margin-left: 0;
+}
+/* Confirm stays the system's primary: --action is already --plum-700 on
+   white, the strongest plum the token set defines. The border is declared
+   so it shares the pill's exact geometry with Deny, which needs one. */
+.admin-order-actions button:not(.secondary):not(.danger) {
+  border-color: var(--action);
+}
+/* Mark Paid and Refund share the row, so they take the same pill and a
+   quiet plum hairline -- without one they read as floating tinted labels
+   beside two bordered buttons. */
+.admin-order-actions button.secondary {
+  border-color: var(--plum-200);
+}
+/* Deny, richer than the shared quiet variant but still not a solid slab:
+   the surface steps up from --danger-surface to --danger-border, and the
+   border and text step down to --danger-600/700. Every value is an existing
+   token, so no second red enters the system. */
+.admin-order-actions button.button-danger-quiet {
+  border-color: var(--danger-600);
+  color: var(--danger-700);
+  background: var(--danger-border);
+}
+.admin-order-actions button.button-danger-quiet:where(:hover:not(:disabled)) {
+  border-color: var(--danger-700);
+  color: var(--danger-700);
+  background: var(--danger-border);
+}
+.admin-order-actions button:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+/* Deny keeps its own danger ring rather than the plum one. */
+.admin-order-actions button.button-danger-quiet:focus-visible {
+  outline-color: var(--danger-600);
+}
+.admin-order-actions button:disabled {
+  opacity: 0.65;
+}
+
+@media (max-width: 600px) {
+  .admin-order-history-panel {
+    padding: var(--space-3);
+  }
+  /* Thumb-sized once there is no pointer precision, but paired two to a row
+     rather than four full-width slabs -- the target grows, the bulk does
+     not. */
+  .admin-order-actions button {
+    min-height: 44px;
+    flex: 1 1 calc(50% - var(--space-2));
+    padding-inline: var(--space-3);
+  }
+}
+
+/* ===================================================== users — surface pass
+   Desktop only. Every rule below sits inside min-width:768px because the
+   approved mobile record layout lives in a max-width:767px block earlier in
+   this file, and an unscoped rule appended here would outrank it at equal
+   specificity and flatten the phone view.
+   ===================================================================== */
+@media screen and (min-width: 768px) {
+  /* ---------------------------------------------- the divider hitch fix
+
+     Root cause, not a cover-up: the User column's <td> carries
+     .admin-user-identity, whose base `display: grid` stops the element from
+     being a `table-cell`. It is laid out as an independent block box, so it
+     no longer shares the row's cell box model. Its own border-bottom is
+     positioned and rounded separately from the five real cells beside it.
+     That mismatch at the first column boundary is the break in the line.
+
+     The cell goes back to being a cell, and its three lines stack as blocks
+     inside it -- which is also the hierarchy this column wanted. */
+  .admin-users-table .admin-user-identity {
+    display: table-cell;
+    vertical-align: middle;
+    gap: 0;
+  }
+  .admin-users-table .admin-user-identity > strong {
+    display: block;
+    color: var(--text);
+    font-size: var(--text-sm);
+    font-weight: var(--weight-semibold);
+    line-height: var(--leading-snug);
+  }
+  .admin-users-table .admin-user-identity > small {
+    display: block;
+    margin-top: 1px;
+    color: var(--text-muted);
+    font-size: var(--text-2xs);
+    line-height: var(--leading-snug);
+  }
+
+  /* With all six cells real again, `collapse` resolves the row edge to a
+     single painted border instead of six abutting segments that each round
+     to device pixels on their own -- which is what leaves hairline seams at
+     column boundaries on fractional-DPI displays. It also makes a double
+     border structurally impossible. */
+  .admin-users-table {
+    border-collapse: collapse;
+    width: 100%;
+  }
+
+  /* ------------------------------------------------------ the surface
+     One polished panel, not one card per row: the same white surface,
+     hairline, radius, elevation and short plum top-fade the Order Detail
+     cards use. The wrap keeps its own scroll behaviour. */
+  .admin-order-card,
+  .admin-order-items,
+  .admin-order-totals,
+  .admin-order-history-panel,
+  .admin-users-table-wrap {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background:
+      linear-gradient(180deg, var(--plum-50) 0, transparent 72px),
+      var(--surface);
+    box-shadow: var(--elevation-1);
+  }
+  /* The header sits on the fade rather than its own grey slab, so the top of
+     the panel reads as one surface. The hairline under it is what separates
+     it from the rows. */
+  .admin-users-table thead th {
+    padding: var(--space-3);
+    border-bottom: 1px solid var(--border);
+    background: transparent;
+    color: var(--text-muted);
+    font-size: var(--text-2xs);
+    font-weight: var(--weight-bold);
+    letter-spacing: 0.06em;
+  }
+  .admin-users-table tbody td {
+    padding: var(--space-3);
+    vertical-align: middle;
+  }
+  /* Secondary columns recede so the name and the two chips carry the row. */
+  .admin-users-table .admin-user-created-cell {
+    color: var(--text-muted);
+    font-size: var(--text-xs);
+    white-space: nowrap;
+  }
+  .admin-users-table .admin-user-reset-cell {
+    font-size: var(--text-xs);
+  }
+  .admin-users-table .admin-user-role-cell,
+  .admin-users-table .admin-user-status-cell {
+    white-space: nowrap;
+  }
+  .admin-users-table .admin-user-actions-cell {
+    width: 1%;
+    text-align: right;
+    white-space: nowrap;
+  }
+  /* Hover is the row-level affordance the base .panel rule already provides;
+     it just needs to not fight the plum fade at the top of the panel. */
+  .admin-users-table tbody tr:hover td {
+    background: var(--plum-50);
+  }
+
+  /* -------------------------------------------------------- top actions
+     Matched to the compact pill rhythm the Order Detail action row uses, so
+     the two pages read as one console. Logic, labels and handlers are
+     untouched. */
+  .admin-order-actions button,
+  .users-heading-row .action-list button {
+    min-height: 32px;
+    padding: var(--space-1) var(--space-3);
+    border: 1px solid transparent;
+    border-radius: var(--radius-pill);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-semibold);
+    line-height: 1.35;
+    white-space: nowrap;
+  }
+  .users-heading-row .action-list button.secondary {
+    border-color: var(--plum-200);
+  }
+  .users-heading-row .action-list button:not(.secondary) {
+    border-color: var(--action);
+  }
+  .users-heading-row .action-list button:focus-visible {
+    outline: 3px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+}
+
+/* ------------------------------------------------ confirm-dialog reason
+   The optional free-text reason ConfirmActionDialog can render (Cancel
+   Order, currently the only caller). Compact rather than the dialog's
+   110px default -- this is a short note, not a form field -- and spaced
+   like the rest of the message stack above it. */
+.admin-confirm-reason {
+  display: block;
+  margin-top: var(--space-3);
+}
+.admin-confirm-reason > span {
+  display: block;
+  margin-bottom: var(--space-1);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+.admin-confirm-reason textarea {
+  min-height: 64px;
+  margin-bottom: 0;
 }

@@ -46,7 +46,22 @@ export default function StorefrontOrderConfirmationPage() {
         className="storefront-confirmation-shell storefront-confirmation-page"
       >
         <header>
-          <span className="storefront-state-mark" aria-hidden="true" />
+          {/* Replaces the decorative .storefront-state-mark that used to sit
+              here: a 42x3px pink bar which, being a block box inside a
+              centre-aligned header, did not centre and hung off the left as
+              an unlabelled dash. Decorative and hidden from assistive tech --
+              the success is stated in the text beneath it, so the mark is
+              never the only thing carrying the news. */}
+          <svg
+            className="storefront-success-check"
+            viewBox="0 0 52 52"
+            role="presentation"
+            aria-hidden="true"
+            focusable="false"
+          >
+            <circle cx="26" cy="26" r="24" />
+            <path d="M15 27.5 22.5 35 37.5 19" />
+          </svg>
           <p>Order placed successfully</p>
           <h1>Thank you for your Order.</h1>
           <p>Your Cash on Delivery Order has been received.</p>
@@ -137,9 +152,28 @@ export default function StorefrontOrderConfirmationPage() {
             </div>
           </dl>
         </section>
-        <Link className="storefront-primary-action" to="/shop">
-          Continue Shopping
-        </Link>
+        <section
+          className="storefront-checkout-card"
+          aria-labelledby="next-steps-title"
+        >
+          <h2 id="next-steps-title">What happens next</h2>
+          {/* Confirmed facts only. No contact promise and no delivery
+              estimate: neither is something this page is in a position to
+              commit the shop to. */}
+          <ul className="storefront-confirmation-next">
+            <li>Keep your Tracking ID to check your Order status.</li>
+            <li>You can track your Order at any time from Track Order.</li>
+            <li>Payment will be collected on delivery.</li>
+          </ul>
+        </section>
+        <div className="storefront-confirmation-actions">
+          <Link className="storefront-primary-action" to="/track-order">
+            Track Order
+          </Link>
+          <Link className="storefront-secondary-action" to="/shop">
+            Continue Shopping
+          </Link>
+        </div>
       </main>
     </>
   );

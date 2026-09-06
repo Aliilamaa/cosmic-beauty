@@ -103,6 +103,7 @@ describe("Orders Gate 3 — labels and badges", () => {
     expect(orderStatusLabel("out_for_delivery")).toBe("Out for delivery");
     expect(orderStatusLabel("placed")).toBe("Placed");
     expect(orderStatusLabel("denied")).toBe("Denied");
+    expect(orderStatusLabel("cancelled")).toBe("Cancelled");
     expect(paymentStatusLabel("pending")).toBe("Pending");
     expect(paymentStatusLabel("paid")).toBe("Paid");
     expect(deliveryAreaLabel("outside_beirut")).toBe("Outside Beirut");
@@ -180,21 +181,60 @@ describe("Orders Gate 3 — Order detail", () => {
       expect(cell).toHaveAttribute("scope", "col");
   });
 
-  it("gives Admin a single primary transition plus destructive Deny", async () => {
+  it("gives Admin the single primary transition, with no Cancel outside Confirmed", async () => {
+    // Fixture Order is out_for_delivery: Cancel Order is retired here (it is
+    // reachable only from confirmed), so the only action is Mark Delivered.
     renderDetail("admin");
-    const deny = await screen.findByRole("button", { name: "Deny" });
-    expect(deny).toHaveClass("danger");
     expect(
-      screen.getByRole("button", { name: "Mark Delivered" })
+      await screen.findByRole("button", { name: "Mark Delivered" })
     ).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Cancel Order" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Deny" })).toBeNull();
     expect(screen.queryByRole("button", { name: /Refund/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /Whish/i })).toBeNull();
   });
 
-  it("gives Staff an intentional read-only presentation", async () => {
+  it("offers Cancel Order from Confirmed, to both Admin and Staff", async () => {
+    for (const role of ["admin", "staff"]) {
+      const view = renderDetail(role, {
+        ...detail,
+        order: { ...order, status: "confirmed" },
+      });
+      const cancel = await screen.findByRole("button", {
+        name: "Cancel Order",
+      });
+      expect(cancel).toHaveClass("danger");
+      expect(
+        screen.getByRole("button", { name: /Out for delivery/i })
+      ).toBeEnabled();
+      expect(screen.queryByRole("button", { name: "Deny" })).toBeNull();
+      view.unmount();
+    }
+  });
+
+  it("gives Staff fulfilment but never Mark Paid or Refund", async () => {
+    // Fixture Order is out_for_delivery: Staff should see the same single
+    // fulfilment transition Admin gets, and nothing money-related.
     renderDetail("staff");
-    expect(await screen.findByText(/Read-only access/i)).toBeInTheDocument();
-    for (const name of ["Deny", "Mark Delivered", "Mark Paid", "Confirm"])
+    expect(
+      await screen.findByRole("button", { name: "Mark Delivered" })
+    ).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Mark Paid" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Refund/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Deny" })).toBeNull();
+    expect(screen.queryByText(/Read-only access/i)).toBeNull();
+  });
+
+  it("tells Staff plainly when a terminal Order has nothing left to do", async () => {
+    // Delivered, unpaid: Staff has no fulfilment step and no money action.
+    renderDetail("staff", {
+      ...detail,
+      order: { ...order, status: "delivered" },
+    });
+    expect(
+      await screen.findByText(/No further action is available/i)
+    ).toBeInTheDocument();
+    for (const name of ["Deny", "Cancel Order", "Mark Delivered", "Mark Paid", "Confirm"])
       expect(screen.queryByRole("button", { name })).toBeNull();
   });
 
@@ -264,7 +304,9 @@ describe("Orders Gate 3 — COD Refund action", () => {
 
   it("never offers Refund to Staff", async () => {
     renderDetail("staff", paidOrder());
-    expect(await screen.findByText(/Read-only access/i)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/No further action is available/i)
+    ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Refund/i })).toBeNull();
   });
 
@@ -366,24 +408,28 @@ describe("Orders Gate 3 — COD Refund action", () => {
   });
 });
 
-describe("Orders Gate 3 — Deny dialog pending behavior", () => {
+describe("Orders Gate 3 — Cancel Order dialog pending behavior", () => {
+  const confirmedOrder = { ...detail, order: { ...order, status: "confirmed" } };
+
   beforeEach(() => {
     vi.clearAllMocks();
     ordersApi.updateOrderPayment.mockResolvedValue({ order });
   });
 
-  it("keeps the dialog open and disables controls while Deny is in flight", async () => {
+  it("keeps the dialog open and disables controls while Cancel is in flight", async () => {
     const user = userEvent.setup();
     let release;
     ordersApi.updateOrderStatus.mockImplementation(
       () => new Promise((resolve) => (release = () => resolve({ order })))
     );
-    renderDetail("admin");
-    await user.click(await screen.findByRole("button", { name: "Deny" }));
-    const dialog = screen.getByRole("dialog");
-    expect(dialog).toHaveTextContent(/return its reserved stock/i);
+    renderDetail("admin", confirmedOrder);
     await user.click(
-      within(dialog).getByRole("button", { name: "Deny Order" })
+      await screen.findByRole("button", { name: "Cancel Order" })
+    );
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent(/returns its stock to inventory/i);
+    await user.click(
+      within(dialog).getByRole("button", { name: "Cancel Order" })
     );
 
     await waitFor(() =>
@@ -391,7 +437,7 @@ describe("Orders Gate 3 — Deny dialog pending behavior", () => {
     );
     const pendingDialog = screen.getByRole("dialog");
     expect(
-      within(pendingDialog).getByRole("button", { name: "Denying…" })
+      within(pendingDialog).getByRole("button", { name: "Cancelling…" })
     ).toBeDisabled();
     expect(
       within(pendingDialog).getByRole("button", { name: "Cancel" })
@@ -402,19 +448,25 @@ describe("Orders Gate 3 — Deny dialog pending behavior", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(ordersApi.updateOrderStatus).toHaveBeenCalledWith(order.id, {
       expectedVersion: 3,
-      status: "denied",
+      status: "cancelled",
     });
   });
 
-  it("surfaces a Deny failure as an accessible alert and closes the dialog", async () => {
+  it("surfaces a Cancel failure as an accessible alert and closes the dialog", async () => {
     const user = userEvent.setup();
     const failure = Object.assign(new Error("The Order changed."), {
       code: "ORDER_CONFLICT",
     });
     ordersApi.updateOrderStatus.mockRejectedValue(failure);
-    renderDetail("admin");
-    await user.click(await screen.findByRole("button", { name: "Deny" }));
-    await user.click(screen.getByRole("button", { name: "Deny Order" }));
+    renderDetail("admin", confirmedOrder);
+    await user.click(
+      await screen.findByRole("button", { name: "Cancel Order" })
+    );
+    await user.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Cancel Order",
+      })
+    );
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(/This Order changed/i);
     await waitFor(() => expect(alert).toHaveFocus(), { timeout: 3000 });

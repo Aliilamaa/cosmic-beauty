@@ -111,12 +111,12 @@ describe("Revenue Gate 4 — rapid pagination stale requests", () => {
     );
     await waitFor(() =>
       expect(screen.getByRole("status")).toHaveTextContent(
-        "August 2026: showing 51–75 of 80 contributing payments."
+        "August 2026: showing 21–30 of 80 contributing payments."
       )
     );
     expect(screen.queryByText("CB-PAGE2000000000000000")).toBeNull();
     expect(screen.getByText("CB-PAGE3000000000000000")).toBeInTheDocument();
-    expect(screen.getByText("Page 3 of 4")).toBeInTheDocument();
+    expect(screen.getByText("Page 3 of 8")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
@@ -151,9 +151,9 @@ describe("Revenue Gate 4 — rapid pagination stale requests", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(screen.getByText("CB-PAGE3000000000000000")).toBeInTheDocument();
-    expect(screen.getByText("Page 3 of 4")).toBeInTheDocument();
+    expect(screen.getByText("Page 3 of 8")).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent(
-      "August 2026: showing 51–75 of 80 contributing payments."
+      "August 2026: showing 21–30 of 80 contributing payments."
     );
     expect(document.activeElement).toBe(activeBefore);
   });

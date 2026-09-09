@@ -1,7 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import StorefrontProductCard from "./StorefrontProductCard.jsx";
 
-export default function DiscoveryCarousel({ products }) {
+/**
+ * Generic scroll-snap carousel: track ref, prev/next buttons, arrow-key
+ * support, pause-on-hover/focus, prefers-reduced-motion handling. Used for
+ * both the "Discover something new" product row (autoplay) and the "Shop by
+ * category" row (autoplay={false}) -- the item markup is supplied by the
+ * caller via `renderItem` so this file stays content-agnostic.
+ */
+export default function DiscoveryCarousel({
+  items,
+  renderItem,
+  getKey = (item) => item.id ?? item.slug,
+  heading,
+  headingId,
+  trackAriaLabel,
+  trackClassName = "storefront-carousel-track",
+  sectionClassName = "storefront-section storefront-discovery",
+  prevLabel = "Previous items",
+  nextLabel = "Next items",
+  autoplay = true,
+  autoplayInterval = 7000,
+}) {
   const trackRef = useRef(null);
   const [paused, setPaused] = useState(false);
   const [reducedMotion, setReducedMotion] = useState(false);
@@ -38,16 +57,17 @@ export default function DiscoveryCarousel({ products }) {
   }, []);
 
   useEffect(() => {
-    if (paused || reducedMotion || products.length < 2) return undefined;
-    const interval = window.setInterval(() => move(1), 7000);
+    if (!autoplay || paused || reducedMotion || items.length < 2)
+      return undefined;
+    const interval = window.setInterval(() => move(1), autoplayInterval);
     return () => window.clearInterval(interval);
-  }, [move, paused, products.length, reducedMotion]);
+  }, [autoplay, autoplayInterval, move, paused, items.length, reducedMotion]);
 
-  if (!products.length) return null;
+  if (!items.length) return null;
   return (
     <section
-      className="storefront-section storefront-discovery"
-      aria-labelledby="discovery-heading"
+      className={sectionClassName}
+      aria-labelledby={headingId}
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
       onFocusCapture={() => setPaused(true)}
@@ -57,29 +77,21 @@ export default function DiscoveryCarousel({ products }) {
       }}
     >
       <div className="storefront-section-heading storefront-carousel-heading">
-        <h2 id="discovery-heading">DISCOVER SOMETHING NEW</h2>
+        <h2 id={headingId}>{heading}</h2>
         <div className="storefront-carousel-actions">
-          <button
-            type="button"
-            aria-label="Previous products"
-            onClick={() => move(-1)}
-          >
+          <button type="button" aria-label={prevLabel} onClick={() => move(-1)}>
             ←
           </button>
-          <button
-            type="button"
-            aria-label="Next products"
-            onClick={() => move(1)}
-          >
+          <button type="button" aria-label={nextLabel} onClick={() => move(1)}>
             →
           </button>
         </div>
       </div>
       <div
         ref={trackRef}
-        className="storefront-carousel-track"
+        className={trackClassName}
         role="region"
-        aria-label="Discover products carousel"
+        aria-label={trackAriaLabel}
         tabIndex="0"
         onKeyDown={(event) => {
           if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
@@ -91,8 +103,10 @@ export default function DiscoveryCarousel({ products }) {
         onPointerUp={() => setPaused(false)}
         onPointerCancel={() => setPaused(false)}
       >
-        {products.map((product) => (
-          <StorefrontProductCard key={product.slug} product={product} />
+        {items.map((item) => (
+          <div className="storefront-carousel-item" key={getKey(item)}>
+            {renderItem(item)}
+          </div>
         ))}
       </div>
     </section>

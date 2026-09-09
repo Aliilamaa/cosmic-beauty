@@ -100,76 +100,100 @@ export default function StorefrontLandingPage() {
 
         {!loading && !error ? (
           <>
-            <section
-              className="storefront-section"
-              aria-labelledby="categories-heading"
-            >
-              <div className="storefront-section-heading">
-                <h2 id="categories-heading">SHOP BY CATEGORY</h2>
-              </div>
-              {categories.length ? (
-                <div className="storefront-category-grid">
-                  {categories.map((category) => (
-                    <Link
-                      key={category.slug}
-                      className="storefront-category-card"
-                      to={`/shop?category=${category.slug}`}
-                    >
-                      <span className="storefront-category-image">
-                        {category.representativeImage ? (
-                          <img
-                            src={storefrontApi.storefrontImageUrl(
-                              category.representativeImage.id,
-                              "thumbnail",
-                              category.representativeImage.version
-                            )}
-                            alt=""
-                            width="300"
-                            height="360"
-                            loading="lazy"
-                          />
-                        ) : (
-                          <span
-                            className="storefront-image-placeholder"
-                            aria-hidden="true"
-                          >
-                            {category.name.slice(0, 1)}
-                          </span>
-                        )}
-                      </span>
-                      <span>{category.name.toUpperCase()}</span>
-                    </Link>
-                  ))}
+            {categories.length ? (
+              <DiscoveryCarousel
+                items={categories}
+                getKey={(category) => category.slug}
+                heading="SHOP BY CATEGORY"
+                headingId="categories-heading"
+                trackAriaLabel="Shop by category carousel"
+                trackClassName="storefront-carousel-track storefront-category-track"
+                prevLabel="Previous categories"
+                nextLabel="Next categories"
+                autoplay={false}
+                renderItem={(category) => (
+                  <Link
+                    className="storefront-category-card"
+                    to={`/shop?category=${category.slug}`}
+                  >
+                    <span className="storefront-category-image">
+                      {category.representativeImage ? (
+                        <img
+                          src={storefrontApi.storefrontImageUrl(
+                            category.representativeImage.id,
+                            "thumbnail",
+                            category.representativeImage.version
+                          )}
+                          alt=""
+                          width="300"
+                          height="360"
+                          loading="lazy"
+                        />
+                      ) : (
+                        <span
+                          className="storefront-image-placeholder"
+                          aria-hidden="true"
+                        >
+                          {category.name.slice(0, 1)}
+                        </span>
+                      )}
+                    </span>
+                    <span>{category.name.toUpperCase()}</span>
+                  </Link>
+                )}
+              />
+            ) : (
+              <section
+                className="storefront-section"
+                aria-labelledby="categories-heading"
+              >
+                <div className="storefront-section-heading">
+                  <h2 id="categories-heading">SHOP BY CATEGORY</h2>
                 </div>
-              ) : (
                 <p className="storefront-empty">Categories are coming soon.</p>
-              )}
-            </section>
+              </section>
+            )}
 
-            <section
-              className="storefront-section"
-              aria-labelledby="featured-heading"
-            >
-              <div className="storefront-section-heading">
-                <h2 id="featured-heading">FEATURED PRODUCTS</h2>
-              </div>
-              {landing.featuredProducts.length ? (
-                <div className="storefront-product-grid">
-                  {landing.featuredProducts.map((product) => (
-                    <StorefrontProductCard
-                      key={product.slug}
-                      product={product}
-                    />
-                  ))}
+            {landing.featuredProducts.length ? (
+              <DiscoveryCarousel
+                items={landing.featuredProducts}
+                getKey={(product) => product.slug}
+                heading="FEATURED PRODUCTS"
+                headingId="featured-heading"
+                trackAriaLabel="Featured products carousel"
+                prevLabel="Previous featured products"
+                nextLabel="Next featured products"
+                autoplay={false}
+                renderItem={(product) => (
+                  <StorefrontProductCard product={product} />
+                )}
+              />
+            ) : (
+              <section
+                className="storefront-section"
+                aria-labelledby="featured-heading"
+              >
+                <div className="storefront-section-heading">
+                  <h2 id="featured-heading">FEATURED PRODUCTS</h2>
                 </div>
-              ) : (
                 <p className="storefront-empty">
                   Featured products are coming soon.
                 </p>
-              )}
-            </section>
+              </section>
+            )}
 
-            <DiscoveryCarousel products={landing.discoveryProducts} />
+            <DiscoveryCarousel
+              items={landing.discoveryProducts}
+              getKey={(product) => product.slug}
+              heading="DISCOVER SOMETHING NEW"
+              headingId="discovery-heading"
+              trackAriaLabel="Discover products carousel"
+              prevLabel="Previous products"
+              nextLabel="Next products"
+              renderItem={(product) => (
+                <StorefrontProductCard product={product} />
+              )}
+            />
 
             <section
               className="storefront-brands"

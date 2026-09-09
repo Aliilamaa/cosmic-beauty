@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import AdminIcon from "../components/AdminIcon.jsx";
 import * as transactionsApi from "../services/adminTransactionsApi.js";
+import { formatDisplayOrderNumber } from "../utils/orderDisplay.js";
 import { centsStringToDollars } from "../utils/money.js";
 import { paymentMethodLabel } from "../utils/orderLabels.js";
 
@@ -142,7 +143,9 @@ export default function AdminTransactionDetailPage() {
           className="admin-id-chip"
           to={`/admin/orders/${transaction.orderId}`}
         >
-          {transaction.trackingId}
+          {transaction.displayOrderNumber
+            ? formatDisplayOrderNumber(transaction.displayOrderNumber)
+            : transaction.trackingId}
         </Link>
       </section>
       {transaction.externalReference ? (

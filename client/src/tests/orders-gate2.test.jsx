@@ -118,7 +118,7 @@ describe("Orders list and detail", () => {
         status: "placed",
         paymentStatus: "pending",
         page: 1,
-        limit: 25,
+        limit: 10,
       })
     );
     await user.click(screen.getByRole("button", { name: "Next" }));

@@ -1,4 +1,4 @@
-import { Outlet, Route, Routes } from "react-router-dom";
+import { Outlet, Route, Routes, useParams } from "react-router-dom";
 import "./App.css";
 import AdminOnlyRoute from "./components/AdminOnlyRoute.jsx";
 import ProtectedRoute from "./components/ProtectedRoute.jsx";
@@ -15,7 +15,6 @@ import PasswordSetupPage from "./pages/PasswordSetupPage.jsx";
 import ForgotPasswordPage from "./pages/ForgotPasswordPage.jsx";
 import StoreDetailsPage from "./pages/StoreDetailsPage.jsx";
 import AdminProductsPage from "./pages/AdminProductsPage.jsx";
-import AdminProductEditorPage from "./pages/AdminProductEditorPage.jsx";
 import AdminCategoriesPage from "./pages/AdminCategoriesPage.jsx";
 import AdminBrandsPage from "./pages/AdminBrandsPage.jsx";
 import AdminInventoryPage from "./pages/AdminInventoryPage.jsx";
@@ -43,6 +42,23 @@ function AdminAuthBoundary() {
       <Outlet />
     </AuthProvider>
   );
+}
+
+/* One route (`products/*`) instead of two siblings (`products` and
+   `products/:id`) so navigating between "/admin/products" and
+   "/admin/products/new" re-renders the same AdminProductsPage instance
+   rather than remounting it -- two separate <Route> elements would give
+   React Router a different route id to key the outlet on, discarding the
+   list's filters/pagination/scroll state on every open of the New Product
+   drawer. A real product id still hands off to the full Edit Product route. */
+function AdminProductsRoute() {
+  const params = useParams();
+  const rest = params["*"] || "";
+  // The drawer is now the canonical Product Editor presentation for both
+  // "new" and any real product id -- the list is always the mounted page,
+  // and it never remounts across "", "new" or "<id>" since it is always the
+  // same element from this same route.
+  return <AdminProductsPage drawerProductId={rest || null} />;
 }
 
 function App() {
@@ -117,8 +133,7 @@ function App() {
               <Route index element={<AdminOverviewPage />} />
               <Route path="orders" element={<AdminOrdersPage />} />
               <Route path="orders/:id" element={<AdminOrderDetailPage />} />
-              <Route path="products" element={<AdminProductsPage />} />
-              <Route path="products/:id" element={<AdminProductEditorPage />} />
+              <Route path="products/*" element={<AdminProductsRoute />} />
               <Route path="categories" element={<AdminCategoriesPage />} />
               <Route path="brands" element={<AdminBrandsPage />} />
               <Route path="inventory" element={<AdminInventoryPage />} />

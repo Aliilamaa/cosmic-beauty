@@ -45,7 +45,7 @@ button:where(:hover:not(:disabled)) {
   background: var(--action-hover);
 }
 button:disabled {
-  cursor: not-allowed;
+  cursor: default;
   opacity: 0.55;
 }
 
@@ -64,7 +64,7 @@ select:disabled,
 textarea:disabled {
   color: var(--disabled-text);
   background: var(--disabled-surface);
-  cursor: not-allowed;
+  cursor: default;
 }
 
 table {

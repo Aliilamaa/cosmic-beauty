@@ -226,15 +226,17 @@ describe("Admin notification bell", () => {
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   });
 
-  it("polls once a minute and discards a superseded response", async () => {
+  it("polls on its fallback interval and discards a superseded response", async () => {
     vi.useFakeTimers();
     renderBell();
     await vi.waitFor(() =>
       expect(notificationsApi.listNotifications).toHaveBeenCalledTimes(1)
     );
-    await vi.advanceTimersByTimeAsync(60_000);
+    // The realtime WS push is the primary trigger now; this poll is only the
+    // fallback for when the socket never connects, hence the longer interval.
+    await vi.advanceTimersByTimeAsync(300_000);
     expect(notificationsApi.listNotifications).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(300_000);
     expect(notificationsApi.listNotifications).toHaveBeenCalledTimes(3);
   });
 

@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
+import AdminProductEditorPage from "./AdminProductEditorPage.jsx";
 import CatalogFilters from "../components/CatalogFilters.jsx";
 import CatalogStatusBadge from "../components/CatalogStatusBadge.jsx";
 import ProductThumbnail from "../components/ProductThumbnail.jsx";
+import { useRealtime } from "../hooks/useRealtime.js";
 import {
   listBrands,
   listCategories,
   listProducts,
 } from "../services/catalogApi.js";
 
-const PAGE_SIZE = 25;
+const PAGE_SIZE = 10;
 
 /* Session-only: restores pagination, non-search filters and scroll position
    when returning from the Product Editor via Back to Products, without
@@ -47,7 +49,7 @@ function priceSummary(product) {
     : `${dollars(minimum)}–${dollars(maximum)}`;
 }
 
-export default function AdminProductsPage() {
+export default function AdminProductsPage({ drawerProductId = null }) {
   const location = useLocation(),
     navigate = useNavigate(),
     [notice] = useState(() => location.state?.message || ""),
@@ -68,9 +70,26 @@ export default function AdminProductsPage() {
     [pagination, setPagination] = useState({ page: 1, totalPages: 1 }),
     [loading, setLoading] = useState(true),
     [error, setError] = useState(""),
+    [refreshToken, setRefreshToken] = useState(0),
     requestSequence = useRef(0),
     restoredScrollRef = useRef(restoredState?.scrollY ?? null),
-    scrollPositionRef = useRef(0);
+    scrollPositionRef = useRef(0),
+    // Set right before a WS-triggered refresh and read (then cleared) at the
+    // start of the fetch effect, so that refetch skips the loading flash a
+    // filter/page change or the initial load still shows.
+    silentRefresh = useRef(false),
+    { subscribe } = useRealtime();
+
+  // The event carries no product data -- it only means "this list may be
+  // stale", so it bumps the same trigger a filter change already uses.
+  useEffect(
+    () =>
+      subscribe("product.updated", () => {
+        silentRefresh.current = true;
+        setRefreshToken((count) => count + 1);
+      }),
+    [subscribe]
+  );
 
   useEffect(() => {
     function trackScroll() {
@@ -117,31 +136,35 @@ export default function AdminProductsPage() {
 
   useEffect(() => {
     const sequence = ++requestSequence.current,
-      timer = setTimeout(() => {
-        setLoading(true);
-        void listProducts({ ...filters, page, pageSize: PAGE_SIZE }).then(
-          (response) => {
-            if (sequence !== requestSequence.current) return;
-            setProducts(response.products);
-            setPagination(
-              response.pagination || {
-                page,
-                totalPages: 1,
-                totalCount: response.products.length,
-              }
-            );
-            setError("");
-            setLoading(false);
-          },
-          (requestError) => {
-            if (sequence !== requestSequence.current) return;
-            setError(requestError.message);
-            setLoading(false);
+      silent = silentRefresh.current;
+    silentRefresh.current = false;
+    const timer = setTimeout(() => {
+      if (!silent) setLoading(true);
+      void listProducts({ ...filters, page, pageSize: PAGE_SIZE }).then(
+        (response) => {
+          if (sequence !== requestSequence.current) return;
+          setProducts(response.products);
+          const nextPagination = response.pagination || {
+            page,
+            totalPages: 1,
+            totalCount: response.products.length,
+          };
+          setPagination(nextPagination);
+          if (nextPagination.totalPages && page > nextPagination.totalPages) {
+            setPage(nextPagination.totalPages);
           }
-        );
-      }, 200);
+          setError("");
+          setLoading(false);
+        },
+        (requestError) => {
+          if (sequence !== requestSequence.current) return;
+          setError(requestError.message);
+          setLoading(false);
+        }
+      );
+    }, 200);
     return () => clearTimeout(timer);
-  }, [filters, page]);
+  }, [filters, page, refreshToken]);
 
   function changeFilter(key, value) {
     setFilters((current) => ({ ...current, [key]: value }));
@@ -149,7 +172,7 @@ export default function AdminProductsPage() {
   }
 
   return (
-    <section className="panel">
+    <section className="panel admin-wide">
       <div className="section-heading">
         <div>
           <h2>Products</h2>
@@ -187,7 +210,7 @@ export default function AdminProductsPage() {
         </p>
       ) : null}
       <div className="table-wrap" aria-busy={loading}>
-        <table>
+        <table className="admin-products-table">
           <thead>
             <tr>
               <th>Product</th>
@@ -268,6 +291,13 @@ export default function AdminProductsPage() {
           Next
         </button>
       </nav>
+      {drawerProductId ? (
+        <AdminProductEditorPage
+          productId={drawerProductId}
+          mode="drawer"
+          onClose={() => navigate("/admin/products")}
+        />
+      ) : null}
     </section>
   );
 }

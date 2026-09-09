@@ -7,6 +7,7 @@ import CatalogFilters from "../components/CatalogFilters.jsx";
 import InventoryAdjustmentDialog from "../components/InventoryAdjustmentDialog.jsx";
 import InventoryHistoryDialog from "../components/InventoryHistoryDialog.jsx";
 import ProductThumbnail from "../components/ProductThumbnail.jsx";
+import { useRealtime } from "../hooks/useRealtime.js";
 import { ToastContext } from "../hooks/useToast.js";
 import {
   mutationErrorToast,
@@ -21,7 +22,7 @@ import {
   updateLowStockThreshold,
 } from "../services/inventoryApi.js";
 
-const PAGE_SIZE = 25;
+const PAGE_SIZE = 10;
 const MAXIMUM_THRESHOLD = 2_147_483_647;
 const URL_STOCK_STATES = new Set(["low_stock", "sold_out"]);
 
@@ -68,6 +69,7 @@ export default function AdminInventoryPage() {
     (options) => toast?.showToast?.({ announce: false, ...options }),
     [toast]
   );
+  const { subscribe } = useRealtime();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const urlStockState = searchParams.get("stockState");
@@ -131,9 +133,10 @@ export default function AdminInventoryPage() {
       sequence = ++requestSequence.current,
       preserve,
       announce = true,
+      silent = false,
     } = {}) => {
       const preserveRows = preserve ?? loadedRef.current;
-      setLoading(true);
+      if (!silent) setLoading(true);
       if (announce)
         setAnnouncement(
           preserveRows ? "Loading inventory results…" : "Loading inventory…"
@@ -195,6 +198,17 @@ export default function AdminInventoryPage() {
       }, 200);
     return () => clearTimeout(timer);
   }, [load]);
+
+  // The event carries no inventory data -- it only means "reload quietly",
+  // reusing the same preserve-rows path a background refresh already takes,
+  // and skipping the loading flag entirely so nothing visibly flashes.
+  useEffect(
+    () =>
+      subscribe("inventory.updated", () => {
+        void load({ preserve: true, announce: false, silent: true });
+      }),
+    [subscribe, load]
+  );
 
   function updateRow(variantId, updater) {
     setItems((current) =>
@@ -591,7 +605,7 @@ export default function AdminInventoryPage() {
   const hasFilters = Boolean(search.trim() || stockState);
 
   return (
-    <section className="panel inventory-page" aria-labelledby="inventory-title">
+    <section className="panel inventory-page admin-wide" aria-labelledby="inventory-title">
       <BackToOverviewLink />
       <h2 ref={headingRef} id="inventory-title" tabIndex="-1">
         Inventory

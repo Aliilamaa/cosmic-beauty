@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { useCart } from "../context/CartContext.jsx";
 import { useScrollLock } from "../hooks/useScrollLock.js";
@@ -20,6 +21,23 @@ import {
 const money = (value) =>
   Number.isSafeInteger(value) ? `USD ${centsToDollars(value)}` : "—";
 
+/**
+ * Root cause of the intermittently invisible/unreachable "Proceed to
+ * Checkout" footer: this drawer used to render inline inside
+ * StorefrontHeader, itself inside `.storefront-page`, and `.storefront-page`
+ * sets `overflow-x: clip`. A `position: fixed` element painted inside an
+ * ancestor with a non-visible overflow gets its paint clipped to that
+ * ancestor's box in every major engine, even though fixed positioning is
+ * supposed to be relative to the viewport -- so whenever the underlying page
+ * was shorter than the viewport (a short product page, an empty state), the
+ * fixed cart layer was clipped to that shorter box and the footer -- pinned
+ * to the *viewport* bottom -- fell outside the clipped region entirely. This
+ * reproduced on desktop as much as mobile, which is why the earlier 100dvh
+ * fix (a real but different issue) didn't fully resolve it. Portalling to
+ * document.body removes the drawer from `.storefront-page`'s subtree so no
+ * ancestor overflow can clip it, matching the same fix already applied to
+ * AdminDrawer/AdminModal for the identical class of bug.
+ */
 export default function CartDrawer({ open, onClose, triggerRef }) {
   const {
     items,
@@ -143,8 +161,14 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
       .slice(0, 3);
   }, [items, recommendations]);
   if (!open) return null;
-  return (
-    <div className="storefront-cart-drawer-layer">
+  return createPortal(
+    /* `storefront-page` is repeated here (not just on the layout's root
+       div) because it is the scoping selector for every storefront colour
+       token (--action, --nav-surface, --storefront-plum, ...) as well as
+       every `.storefront-page h2`-style descendant rule -- without it, a
+       portalled subtree outside the real `.storefront-page` element would
+       silently fall back to the admin theme's neutral tokens. */
+    <div className="storefront-page storefront-cart-drawer-layer">
       {/* Hidden from assistive technology: it duplicated the accessible name
           of the drawer's own close button, so the cart exposed two controls
           called "Close cart". The visible one is the discoverable route out;
@@ -154,6 +178,10 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
         className="storefront-cart-drawer-backdrop"
         aria-hidden="true"
         tabIndex={-1}
+        /* Same fix as StorefrontMenuDrawer's backdrop: a native button still
+           takes focus on click even with tabIndex={-1}, which an
+           aria-hidden element must never do. */
+        onMouseDown={(event) => event.preventDefault()}
         onClick={requestClose}
       />
       <aside
@@ -414,6 +442,7 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
           </footer>
         ) : null}
       </aside>
-    </div>
+    </div>,
+    document.body
   );
 }

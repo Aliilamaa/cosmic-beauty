@@ -120,7 +120,7 @@ describe("Admin Revenue", () => {
     expect(revenueApi.getMonthlyRevenue).toHaveBeenCalledTimes(1);
     const [request] = revenueApi.getMonthlyRevenue.mock.calls[0];
     expect(request.month).toBeUndefined();
-    expect(request).toMatchObject({ page: 1, limit: 25 });
+    expect(request).toMatchObject({ page: 1, limit: 10 });
 
     // The server's authoritative month is displayed without being fed back in
     // as a second request.
@@ -184,7 +184,7 @@ describe("Admin Revenue", () => {
     await user.click(screen.getByRole("button", { name: "Next page" }));
     await waitFor(() =>
       expect(revenueApi.getMonthlyRevenue).toHaveBeenLastCalledWith(
-        expect.objectContaining({ page: 2, limit: 25 })
+        expect.objectContaining({ page: 2, limit: 10 })
       )
     );
 
@@ -194,7 +194,7 @@ describe("Admin Revenue", () => {
       expect(revenueApi.getMonthlyRevenue).toHaveBeenLastCalledWith({
         month: "2026-05",
         page: 1,
-        limit: 25,
+        limit: 10,
       })
     );
   });
@@ -424,9 +424,9 @@ describe("Admin Revenue", () => {
     await screen.findByText("CB-0123456789ABCDEFGHJK");
 
     expect(screen.getByRole("status")).toHaveTextContent(
-      "August 2026: showing 1–25 of 60 contributing payments."
+      "August 2026: showing 1–10 of 60 contributing payments."
     );
-    expect(screen.getByText("Page 1 of 3")).toBeInTheDocument();
+    expect(screen.getByText("Page 1 of 6")).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Previous page" })
     ).toBeDisabled();
@@ -434,7 +434,7 @@ describe("Admin Revenue", () => {
     await user.click(screen.getByRole("button", { name: "Next page" }));
     await waitFor(() =>
       expect(revenueApi.getMonthlyRevenue).toHaveBeenLastCalledWith(
-        expect.objectContaining({ page: 2, limit: 25 })
+        expect.objectContaining({ page: 2, limit: 10 })
       )
     );
   });

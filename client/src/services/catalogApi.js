@@ -143,8 +143,6 @@ export const transitionProduct = (id, action, version, edits = undefined) =>
     method: "POST",
     body: { version, ...(edits === undefined ? {} : { edits }) },
   });
-export const getSimilarProducts = (id) =>
-  apiRequest(`/api/admin/catalog/products/${id}/similar`);
 export function uploadProductImage(id, { file, altText, expectedVersion }) {
   const body = new FormData();
   body.append("image", file);

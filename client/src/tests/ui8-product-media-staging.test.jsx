@@ -13,7 +13,6 @@ import {
 import {
   createProduct,
   getProduct,
-  getSimilarProducts,
   listBrands,
   listCategories,
   uploadProductImage,
@@ -25,7 +24,6 @@ vi.mock("../services/catalogApi.js", () => ({
   listBrands: vi.fn(async () => ({ brands: [] })),
   getProduct: vi.fn(),
   getProductActivationIssues: vi.fn(async () => ({ issues: [] })),
-  getSimilarProducts: vi.fn(async () => ({ products: [] })),
   createProduct: vi.fn(),
   updateProduct: vi.fn(),
   saveQuickFacts: vi.fn(),
@@ -122,7 +120,6 @@ beforeEach(() => {
   uploadProductImage.mockReset();
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({ product: createdProduct() });
 });
 

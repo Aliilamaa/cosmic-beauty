@@ -408,6 +408,10 @@
   position: fixed;
   inset: 0;
   z-index: var(--z-drawer);
+  /* Same fix as .storefront-cart-drawer-layer: this node also carries
+     `.storefront-page` for its colour tokens, which otherwise paints this
+     full-viewport fixed layer an opaque white behind the scrim. */
+  background: transparent;
 }
 .storefront-menu-backdrop {
   position: absolute;
@@ -668,7 +672,7 @@
 .storefront-primary-action:disabled {
   background: var(--action);
   opacity: 0.55;
-  cursor: not-allowed;
+  cursor: default;
 }
 /* The hero stays one overlaid image at every width -- a stacked block was
    the phone treatment and it is not wanted on desktop. Below the tablet
@@ -698,7 +702,7 @@
   }
 }
 .storefront-section {
-  width: min(var(--width-content), 100%);
+  width: min(var(--width-shell), 100%);
   margin-inline: auto;
   padding: clamp(2rem, 3.5vw, 3.5rem) var(--gutter);
 }
@@ -725,12 +729,19 @@
   transform: translateX(-50%);
   background: var(--action);
 }
-.storefront-category-grid,
+/* Featured Products (Landing) and Related Products (Product page) -- a
+   plain grid, bounded per-card so a wide viewport adds columns instead of
+   inflating each card. auto-fill (not auto-fit) so a short last row stays
+   left-aligned rather than each remaining card stretching to fill the row. */
 .storefront-product-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(200px, 240px));
+  justify-content: center;
   gap: clamp(0.8rem, 1.8vw, 1.5rem);
 }
+/* Shop by Category carousel card -- a fixed, bounded width (not 1fr), so
+   the carousel shows more compact cards side by side rather than a few
+   giant ones. Sized via storefront-carousel-track's grid-auto-columns. */
 .storefront-category-card {
   overflow: hidden;
   display: grid;
@@ -771,6 +782,17 @@
 }
 .storefront-product-card {
   min-width: 0;
+  /* The carousel track is a single-row grid, so its items (.storefront-
+     carousel-item) already stretch to the row's tallest neighbour -- but a
+     block-level child does not inherit that stretched height on its own, so
+     the visible card still sized itself off its own content and cards with a
+     longer title or an on-sale strike-through price ended up taller than
+     their neighbours, reading as uneven bottom edges. Filling the stretched
+     parent, combined with .storefront-product-copy's flex:1 and
+     .storefront-card-action's margin-top:auto below, is what actually
+     equalizes the cards and bottom-aligns the price/CTA -- without inflating
+     the row's height beyond whatever its tallest card already needs. */
+  height: 100%;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -910,7 +932,7 @@
   color: white;
   background: var(--storefront-plum);
   opacity: 0.7;
-  cursor: not-allowed;
+  cursor: default;
 }
 .storefront-carousel-heading {
   display: flex;
@@ -943,7 +965,13 @@
   overflow-x: auto;
   padding: 0.25rem 0.15rem 1rem;
   scroll-snap-type: x mandatory;
-  scrollbar-width: thin;
+  /* Scrolling stays fully functional (mouse, touch, trackpad, keyboard) --
+     only the visible scrollbar track/line is hidden. */
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.storefront-carousel-track::-webkit-scrollbar {
+  display: none;
 }
 .storefront-carousel-track:focus-visible {
   outline: 3px solid var(--focus-ring);
@@ -1082,7 +1110,7 @@
   font-size: var(--text-2xs);
 }
 .storefront-shop {
-  width: min(var(--width-content), 100%);
+  width: min(var(--width-shell), 100%);
   margin-inline: auto;
   padding: clamp(2.5rem, 5vw, 5rem) clamp(1rem, 3.5vw, 3rem) 6rem;
 }
@@ -1237,9 +1265,13 @@
    because these declarations were later in the cascade than the shared
    .storefront-sr-only utility at equal specificity and would have put the
    min-height, padding and rule line back on a supposedly hidden element. */
+/* auto-fill (not a fixed repeat(4, ...)) so a wider shell adds columns --
+   more compact cards side by side -- instead of leaving dead margins on
+   either side of a grid that never grows past four. Each card still never
+   exceeds 280px, so a wide viewport can never inflate one. */
 .storefront-shop-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(220px, 280px));
+  grid-template-columns: repeat(auto-fill, minmax(220px, 280px));
   justify-content: center;
   gap: clamp(0.8rem, 1.4vw, 1.15rem);
 }
@@ -1397,7 +1429,7 @@
 }
 
 .storefront-product-shell {
-  width: min(var(--width-content), 100%);
+  width: min(var(--width-shell), 100%);
   margin: 0 auto;
   padding: 1.8rem clamp(1rem, 3vw, 2.5rem) 3rem;
 }
@@ -1415,11 +1447,17 @@
   font-size: 1.45rem;
   line-height: 1;
 }
+/* Capped independently of .storefront-product-shell's wide outer cap: the
+   shell uses the full 1920px width for breathing room, but the gallery and
+   description read better at a bounded composition width -- extra space at
+   1920px becomes side whitespace, not a bigger photo or longer text lines. */
 .storefront-product-detail {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(340px, 1fr);
   align-items: start;
   gap: clamp(2rem, 5vw, 4.5rem);
+  max-width: 1280px;
+  margin-inline: auto;
 }
 .storefront-product-media-column {
   min-width: 0;
@@ -1467,7 +1505,11 @@
   gap: 0.7rem;
   overflow-x: auto;
   padding: 0.9rem 0.1rem 0.25rem;
-  scrollbar-width: thin;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.storefront-product-thumbnails::-webkit-scrollbar {
+  display: none;
 }
 .storefront-product-thumbnails button {
   flex: 0 0 68px;
@@ -1803,6 +1845,11 @@
     overflow-x: auto;
     padding: 0.15rem 0.1rem 0.8rem;
     scroll-snap-type: x mandatory;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .storefront-related-products .storefront-product-grid::-webkit-scrollbar {
+    display: none;
   }
   .storefront-related-products .storefront-product-card {
     scroll-snap-align: start;
@@ -1867,10 +1914,44 @@
   font: 700 0.66rem/1.15rem var(--font-ui);
   text-align: center;
 }
+/* This node carries BOTH `storefront-page` and this class. It needs the
+   first one only as the scoping selector for the storefront colour tokens
+   (--action, --storefront-ink, ...) -- but that class was written for a
+   *page* root, and three of its page-level declarations are actively wrong
+   on a full-viewport overlay. Each is neutralised explicitly below rather
+   than by dropping the class, which would silently fall back to the admin
+   palette. */
 .storefront-cart-drawer-layer {
   position: fixed;
   inset: 0;
   z-index: var(--z-drawer);
+  /* 1. HEIGHT. `inset: 0` already sets top AND bottom, which for a fixed
+     element resolves the height against the initial containing block -- the
+     viewport -- and guarantees the box's bottom edge IS the viewport's
+     bottom edge. Adding an explicit `height` on top of that over-constrains
+     the box (top + bottom + height all non-auto), and the CSS box model
+     resolves that by IGNORING `bottom` and letting the height win. So the
+     viewport-unit height was overriding the one sizing rule that was
+     already correct, and any browser where that unit resolves taller than
+     the visible area (the classic mobile `vh` > visible-viewport case, with
+     no scroll available to reach the overflow because the page is locked)
+     pushes the drawer's footer below the fold. The fix is to delete the
+     height and let `inset: 0` do its job -- not to try another unit. */
+
+  /* 2. OVERFLOW. `.storefront-page` sets `overflow-x: clip`, and a fixed
+     drawer painted inside an ancestor with a non-visible overflow gets its
+     paint clipped to that ancestor's box. That is the ORIGINAL bug this
+     drawer was portalled out of `.storefront-page` to escape (see the note
+     in CartDrawer.jsx) -- and putting the same class back on the portal
+     root quietly reinstated it one level higher. An overlay layer must
+     never clip its own contents. */
+  overflow: visible;
+
+  /* 3. BACKGROUND. `.storefront-page` paints an opaque `#fff`, which on a
+     full-viewport fixed layer above the real page showed as a solid white
+     sheet -- the storefront appearing to vanish behind the drawer. The
+     layer must stay see-through; only the backdrop dims. */
+  background: transparent;
 }
 .storefront-cart-drawer-backdrop {
   position: absolute;
@@ -1894,12 +1975,26 @@
   position: absolute;
   inset: 0 0 0 auto;
   width: min(430px, 92vw);
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  /* Height comes from `inset`'s top + bottom, for the same reason as the
+     layer above -- an explicit height here would over-constrain the box and
+     override it. `max-height` is a bound rather than a size, so it does not
+     over-constrain: it just guarantees the drawer can never grow past the
+     layer no matter how tall the items + recommendations list gets, which
+     is what would push the footer (last in visual order) off the bottom.
+     overflow: hidden is the backstop -- only .storefront-cart-drawer-scroll
+     is ever allowed to scroll. */
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   color: var(--storefront-ink);
   background: #fffdfb;
   box-shadow: -18px 0 55px rgb(35 15 29 / 24%);
   animation: storefront-cart-enter 0.2s ease-out;
+}
+.storefront-cart-drawer > header,
+.storefront-cart-drawer > footer {
+  flex: 0 0 auto;
 }
 @keyframes storefront-cart-enter {
   from {
@@ -1944,6 +2039,12 @@
   background: var(--surface-sunk);
 }
 .storefront-cart-drawer-scroll {
+  /* flex: 1 1 auto with min-height: 0 is what actually lets this shrink
+     below its content's height inside the flex column above -- min-height's
+     initial value is auto (= content size) on a flex item, which is exactly
+     what let this region push header and footer apart to fit everything
+     instead of scrolling internally. */
+  flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   padding: 0 1.2rem 1.25rem;
@@ -2119,7 +2220,12 @@
   background: var(--action);
 }
 .storefront-cart-drawer > footer {
-  padding: 1rem 1.25rem 1.25rem;
+  /* Raised into its own stacking position with an opaque background so the
+     scrolling body above can never paint over it, and last-in-flex-order so
+     it always keeps its natural height while the body absorbs the shrink. */
+  position: relative;
+  z-index: 1;
+  padding: 1rem 1.25rem calc(1.25rem + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid #dfd3d9;
   background: #fff;
   box-shadow: 0 -10px 25px rgb(40 16 31 / 5%);
@@ -2151,7 +2257,7 @@
 }
 .storefront-cart-page,
 .storefront-checkout-shell {
-  width: min(1180px, calc(100% - 2rem));
+  width: min(var(--width-shell), calc(100% - 2 * var(--gutter)));
   margin: 0 auto;
   padding: 3rem 0 5rem;
 }
@@ -2177,11 +2283,17 @@
   gap: 1rem;
   text-align: center;
 }
+/* Capped independently of .storefront-cart-page's wide outer cap -- the
+   image (120px) and summary (330px) columns are already fixed-width, so
+   without this the only thing a wide viewport could stretch is the item
+   copy column, which would make titles/descriptions span very long lines. */
 .storefront-cart-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 330px;
   gap: 2rem;
   align-items: start;
+  max-width: 1040px;
+  margin-inline: auto;
 }
 .storefront-cart-lines {
   display: grid;
@@ -2272,52 +2384,75 @@
 }
 .storefront-checkout-title {
   justify-content: flex-start;
+  margin-bottom: 1rem;
 }
 .storefront-checkout-title h1 {
   margin: auto;
 }
+/* Capped independently of .storefront-checkout-shell's wide outer cap, same
+   principle as the product/cart pages -- the wider shell composes FORM +
+   ORDER SUMMARY with more surrounding whitespace, it does not stretch every
+   input. */
 .storefront-checkout-shell form {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 390px;
-  gap: 2rem;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 1.5rem;
   align-items: start;
+  max-width: 1080px;
+  margin-inline: auto;
+}
+/* Checkout gets less top/bottom breathing room than Cart -- it is a form to
+   finish, not a page to browse, and the goal is fitting more of it inside
+   the viewport without a double scroll. */
+.storefront-checkout-shell {
+  padding: 1.75rem 0 2.5rem;
 }
 .storefront-checkout-main {
   display: grid;
-  gap: 1rem;
+  gap: 0.75rem;
 }
 .storefront-checkout-card {
   margin: 0;
-  padding: 1.35rem;
+  padding: 1rem 1.1rem;
   border: 1px solid #e5dfe4;
   border-radius: 14px;
   background: #fff;
 }
 .storefront-checkout-card h2,
 .storefront-checkout-card legend {
-  margin: 0 0 1rem;
+  margin: 0 0 0.75rem;
   padding: 0;
   font: 700 1rem/1.3 var(--font-ui);
 }
 .storefront-checkout-card label:not(.storefront-choice) {
   display: grid;
-  gap: 0.35rem;
-  margin-top: 0.8rem;
+  gap: 0.3rem;
+  margin-top: 0.6rem;
   font-weight: 600;
+}
+.storefront-field-label .required {
+  color: var(--danger);
 }
 .storefront-checkout-card input:not([type="radio"]),
 .storefront-checkout-card textarea {
   min-height: 44px;
   width: 100%;
-  padding: 0.65rem 0.75rem;
+  padding: 0.5rem 0.65rem;
   border: 1px solid #cec4ca;
   border-radius: 7px;
   background: #fff;
   font: inherit;
 }
+/* Address gets a compact multiline field (enough for a normal Lebanese
+   address, no huge empty block); Notes is smaller still since it is
+   optional and should not dominate the page. Neither carries a manual
+   resize handle. */
 .storefront-checkout-card textarea {
-  min-height: 88px;
-  resize: vertical;
+  min-height: 60px;
+  resize: none;
+}
+.storefront-field-notes textarea {
+  min-height: 44px;
 }
 .storefront-phone-input {
   display: grid;
@@ -2335,27 +2470,29 @@
   border: 0 !important;
   border-radius: 0 !important;
 }
+/* No outer card -- border/radius/background removed per the original
+   request. The label itself is still the full-width click target (min-height
+   44px, generous inline padding), and the checked state is carried by the
+   radio's own filled/empty shape plus a weight change on the text, not by a
+   border or background that no longer exists. */
 .storefront-choice {
   display: flex;
   gap: 0.8rem;
-  /* The indicator shrinks; the target does not. The row stays a full-width
-     label with 1rem of padding, so the whole option remains clickable well
-     above 44x44 -- only the circle itself gets smaller. */
   align-items: center;
   min-height: 44px;
-  padding: 1rem;
-  margin-top: 0.7rem;
-  border: 1px solid #ded5da;
-  border-radius: 8px;
+  padding: 0.6rem 0.25rem;
+  margin-top: 0.4rem;
+  border: 0;
+  border-radius: 0;
   cursor: pointer;
-  transition:
-    border-color 160ms ease,
-    background 160ms ease;
+  transition: background 160ms ease;
 }
-.storefront-choice:hover,
-.storefront-choice:has(input:checked) {
-  border-color: #98607f;
+.storefront-choice:hover {
   background: #fbf3f7;
+}
+.storefront-choice:has(input:checked) strong {
+  color: var(--action);
+  font-weight: 800;
 }
 .storefront-choice input[type="radio"] {
   width: 16px;
@@ -2395,10 +2532,24 @@
   display: grid;
   gap: 0.3rem;
 }
-.storefront-checkout-items article > button {
+/* Compact and visually secondary, but still a real 44px touch target on
+   mobile -- the icon itself stays small (18px) and the button's box
+   provides the rest of the tap area. */
+.storefront-checkout-item-remove {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  display: grid;
+  place-items: center;
+  padding: 0;
   border: 0;
+  border-radius: var(--radius-md, 8px);
+  color: #948a90;
   background: none;
-  font-size: 1.2rem;
+}
+.storefront-checkout-item-remove:hover:not(:disabled) {
+  color: #8a1833;
+  background: #fbf3f7;
 }
 .storefront-checkout-items .storefront-quantity-control {
   width: max-content;
@@ -2450,11 +2601,6 @@
 .storefront-checkout-fields .storefront-field-error {
   margin: 0.25rem 0 0;
 }
-/* Optional, so it may start shorter than the required address -- without
-   losing the resize grip or clipping what is already typed. */
-.storefront-field-notes textarea {
-  min-height: 72px;
-}
 /* Delivery options pair up on the same breakpoint as the fields. Only the
    track count changes: the label is still the target, the radio is still the
    control, and equal-height cells keep the two cards level when one carries
@@ -2476,8 +2622,11 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+.storefront-checkout-summary {
+  padding: 1.1rem;
+}
 .storefront-checkout-summary dl {
-  margin: 1.2rem 0 0;
+  margin: 0.9rem 0 0;
 }
 .storefront-checkout-payment {
   margin: 1rem 0 0;
@@ -2522,7 +2671,7 @@
   color: #756870;
 }
 .storefront-choice:has(input:disabled) {
-  cursor: not-allowed;
+  cursor: default;
 }
 .storefront-choice-unavailable {
   background: #faf7f9;
@@ -3149,7 +3298,7 @@
 }
 
 .storefront-custom-set-choice:has(input:disabled) {
-  cursor: not-allowed;
+  cursor: default;
   opacity: 0.55;
 }
 

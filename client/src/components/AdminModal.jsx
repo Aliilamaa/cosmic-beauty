@@ -1,5 +1,7 @@
 import { useId, useRef } from "react";
+import { createPortal } from "react-dom";
 import { useDialogBehaviour } from "../hooks/useDialogBehaviour.js";
+import { useScrollLock } from "../hooks/useScrollLock.js";
 
 /**
  * The shared centred Admin dialog shell: backdrop dismissal, Escape, a Tab
@@ -33,8 +35,9 @@ export default function AdminModal({
     onClose,
     disabled: busy,
   });
+  useScrollLock(true);
 
-  return (
+  return createPortal(
     <div
       className="dialog-backdrop"
       role="presentation"
@@ -71,6 +74,7 @@ export default function AdminModal({
         ) : null}
         <div className="dialog-body">{children}</div>
       </section>
-    </div>
+    </div>,
+    document.body
   );
 }

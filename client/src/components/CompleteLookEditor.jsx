@@ -14,9 +14,63 @@ function setMappedRef(map, key, node) {
   else map.current.delete(key);
 }
 
+const MAX_CANDIDATES = 10;
+
+/* At most 10 requested, via targeted queries against the existing listing
+   endpoint (which already supports categoryId/brandId/pageSize -- Products
+   and Inventory both rely on the same filters) -- never the full catalog
+   sliced down. Category first, brand fills any remainder, and an unfiltered
+   page is the fallback when neither is set. A non-empty search instead runs
+   as its own single capped query, since at that point the admin is looking
+   for a specific product rather than browsing relevance-ranked defaults. */
+async function fetchCompleteLookCandidates({ categoryId, brandId, search }) {
+  const trimmedSearch = search.trim();
+  if (trimmedSearch) {
+    const response = await listProducts({
+      search: trimmedSearch,
+      page: 1,
+      pageSize: MAX_CANDIDATES,
+    });
+    return response.products;
+  }
+  const seen = new Set(),
+    results = [];
+  function addAll(list) {
+    for (const item of list) {
+      if (results.length >= MAX_CANDIDATES) return;
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      results.push(item);
+    }
+  }
+  if (categoryId) {
+    const byCategory = await listProducts({
+      categoryId,
+      page: 1,
+      pageSize: MAX_CANDIDATES,
+    });
+    addAll(byCategory.products);
+  }
+  if (results.length < MAX_CANDIDATES && brandId) {
+    const byBrand = await listProducts({
+      brandId,
+      page: 1,
+      pageSize: MAX_CANDIDATES,
+    });
+    addAll(byBrand.products);
+  }
+  if (results.length === 0) {
+    const fallback = await listProducts({ page: 1, pageSize: MAX_CANDIDATES });
+    addAll(fallback.products);
+  }
+  return results;
+}
+
 const CompleteLookEditor = forwardRef(function CompleteLookEditor(
   {
     product,
+    categoryId,
+    brandId,
     onSave,
     selected: controlledSelected,
     setSelected: setControlledSelected,
@@ -68,10 +122,10 @@ const CompleteLookEditor = forwardRef(function CompleteLookEditor(
   useEffect(() => {
     const sequence = ++requestSequence.current;
     const timer = setTimeout(() => {
-      void listProducts({ search, page: 1, pageSize: 100 }).then(
-        (response) => {
+      void fetchCompleteLookCandidates({ categoryId, brandId, search }).then(
+        (products) => {
           if (sequence !== requestSequence.current) return;
-          const eligible = response.products.filter(
+          const eligible = products.filter(
             (item) =>
               item.id !== product.id &&
               String(item.status).toLowerCase() !== "archived"
@@ -101,7 +155,7 @@ const CompleteLookEditor = forwardRef(function CompleteLookEditor(
       );
     }, 200);
     return () => clearTimeout(timer);
-  }, [product.id, retryVersion, search]);
+  }, [product.id, categoryId, brandId, retryVersion, search]);
 
   useEffect(() => {
     const pending = pendingFocusRef.current;

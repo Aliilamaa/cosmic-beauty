@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { useScrollLock } from "../hooks/useScrollLock.js";
 import {
@@ -98,8 +99,15 @@ export default function StorefrontMenuDrawer({
   if (!open) return null;
   const roots = rootsWithChildren(categories);
 
-  return (
-    <div className="storefront-menu-layer">
+  /* Portalled for the same reason CartDrawer now is: rendered inline this
+     was a position:fixed layer inside `.storefront-page` (overflow-x: clip),
+     which clips fixed descendants to the page's own box in every major
+     engine whenever the page is shorter than the viewport. */
+  return createPortal(
+    /* `storefront-page` repeated here for the same reason as CartDrawer's
+       portal: it is the scoping selector for every storefront colour token
+       and `.storefront-page`-descendant rule. */
+    <div className="storefront-page storefront-menu-layer">
       {/* Hidden from assistive technology and from the tab order: it echoed
           the accessible name of the drawer's own close button, so the drawer
           announced two identical "Close navigation menu" controls. Escape and
@@ -109,6 +117,14 @@ export default function StorefrontMenuDrawer({
         type="button"
         aria-hidden="true"
         tabIndex={-1}
+        /* A native <button> still takes focus on mouse click even with
+           tabIndex={-1} -- that is only removed from the Tab sequence.
+           An aria-hidden element must never become the focused element,
+           which is exactly what "Blocked aria-hidden on an element because
+           its descendant retained focus" reports. preventDefault on
+           mousedown stops the click-to-focus step without affecting the
+           click itself, so `close` still fires normally. */
+        onMouseDown={(event) => event.preventDefault()}
         onClick={close}
       />
       <aside
@@ -233,6 +249,7 @@ export default function StorefrontMenuDrawer({
           ) : null}
         </nav>
       </aside>
-    </div>
+    </div>,
+    document.body
   );
 }

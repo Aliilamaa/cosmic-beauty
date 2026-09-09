@@ -211,7 +211,7 @@ describe("Inventory list", () => {
     await user.click(screen.getByRole("button", { name: "Next" }));
     await waitFor(() =>
       expect(listInventory).toHaveBeenLastCalledWith(
-        expect.objectContaining({ page: 2, pageSize: 25 })
+        expect.objectContaining({ page: 2, pageSize: 10 })
       )
     );
     expect(await screen.findByText("SKU: SYN-PAGE-2")).toBeInTheDocument();

@@ -312,7 +312,12 @@ export default function StorefrontCheckoutPage() {
               <h2>Customer</h2>
               <div className="storefront-field">
                 <label>
-                  Full Name <span>*</span>
+                  <span className="storefront-field-label">
+                    Full Name{" "}
+                    <span className="required" aria-hidden="true">
+                      *
+                    </span>
+                  </span>
                   <input
                     name="name"
                     autoComplete="name"
@@ -339,7 +344,12 @@ export default function StorefrontCheckoutPage() {
               </div>
               <div className="storefront-field">
                 <label>
-                  WhatsApp Number <span>*</span>
+                  <span className="storefront-field-label">
+                    WhatsApp Number{" "}
+                    <span className="required" aria-hidden="true">
+                      *
+                    </span>
+                  </span>
                   <div className="storefront-phone-input">
                     <span>+961</span>
                     <input
@@ -370,7 +380,12 @@ export default function StorefrontCheckoutPage() {
               </div>
               <div className="storefront-field">
                 <label>
-                  Email <span>*</span>
+                  <span className="storefront-field-label">
+                    Email{" "}
+                    <span className="required" aria-hidden="true">
+                      *
+                    </span>
+                  </span>
                   <input
                     type="email"
                     name="email"
@@ -398,7 +413,12 @@ export default function StorefrontCheckoutPage() {
               </div>
               <div className="storefront-field">
                 <label>
-                  Area/Region <span>*</span>
+                  <span className="storefront-field-label">
+                    Area/Region{" "}
+                    <span className="required" aria-hidden="true">
+                      *
+                    </span>
+                  </span>
                   <input
                     name="address-level1"
                     autoComplete="address-level1"
@@ -426,7 +446,12 @@ export default function StorefrontCheckoutPage() {
                   alongside a short field. */}
               <div className="storefront-field storefront-field-wide">
                 <label>
-                  Delivery Address <span>*</span>
+                  <span className="storefront-field-label">
+                    Delivery Address{" "}
+                    <span className="required" aria-hidden="true">
+                      *
+                    </span>
+                  </span>
                   <textarea
                     name="street-address"
                     autoComplete="street-address"
@@ -453,7 +478,9 @@ export default function StorefrontCheckoutPage() {
               </div>
               <div className="storefront-field storefront-field-wide storefront-field-notes">
                 <label>
-                  Delivery Notes{" "}
+                  <span className="storefront-field-label">
+                    Delivery Notes
+                  </span>
                   <textarea
                     name="delivery-notes"
                     value={customer.notes}
@@ -466,7 +493,10 @@ export default function StorefrontCheckoutPage() {
             </section>
             <fieldset className="storefront-checkout-card">
               <legend>
-                Delivery Area <span>*</span>
+                Delivery Area{" "}
+                <span className="required" aria-hidden="true">
+                  *
+                </span>
               </legend>
               {/* Two tracks on desktop, one below it. The options themselves are
                   untouched: real radios, one name, one selection. */}
@@ -493,9 +523,15 @@ export default function StorefrontCheckoutPage() {
                     />
                     <span>
                       {/* Decorative only: the option is named by its own label,
-                          which comes from the configured delivery data. */}
+                          which comes from the configured delivery data.
+                          Outside Beirut gets a truck, not the same bike
+                          Inside Beirut uses -- the two must never share an
+                          icon. */}
                       <strong>
-                        <span aria-hidden="true">🏍️</span> {option.label}
+                        <span aria-hidden="true">
+                          {option.id === "outside_beirut" ? "🚚" : "🏍️"}
+                        </span>{" "}
+                        {option.label}
                       </strong>
                       {Number.isSafeInteger(option.feeCents) ? (
                         <small>{money(option.feeCents)} delivery</small>
@@ -610,11 +646,25 @@ export default function StorefrontCheckoutPage() {
                     </div>
                     <button
                       type="button"
-                      aria-label="Remove item"
+                      className="storefront-checkout-item-remove"
+                      aria-label={`Remove ${row?.product?.name || "item"}`}
                       disabled={placing}
                       onClick={() => removeItem(key)}
                     >
-                      ×
+                      <svg
+                        viewBox="0 0 24 24"
+                        width="18"
+                        height="18"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.8"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M4 7h16M9 7V4h6v3M6.5 7l1 14h9l1-14" />
+                        <path d="M10 11v6M14 11v6" />
+                      </svg>
                     </button>
                   </article>
                 );

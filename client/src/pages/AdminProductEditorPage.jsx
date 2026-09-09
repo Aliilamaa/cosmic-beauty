@@ -7,6 +7,7 @@ import {
   useNavigate,
   useParams,
 } from "react-router-dom";
+import AdminDrawer from "../components/AdminDrawer.jsx";
 import AdminModal from "../components/AdminModal.jsx";
 import AdminIcon from "../components/AdminIcon.jsx";
 import CatalogStatusBadge from "../components/CatalogStatusBadge.jsx";
@@ -41,7 +42,6 @@ import {
   deleteProductVariant,
   getProduct,
   getProductActivationIssues,
-  getSimilarProducts,
   listBrands,
   listCategories,
   removeAllProductVariants,
@@ -57,6 +57,7 @@ import {
 import { emptyProduct } from "../utils/catalogForm.js";
 import { isVersionConflict } from "../services/api.js";
 import { AuthContext } from "../hooks/useAuth.js";
+import { useRealtime } from "../hooks/useRealtime.js";
 import { ToastContext } from "../hooks/useToast.js";
 import { mutationErrorToast } from "../utils/mutationFeedback.js";
 
@@ -460,8 +461,14 @@ function ProductEditorActionMenu({
   );
 }
 
-export default function AdminProductEditorPage() {
-  const { id } = useParams(),
+export default function AdminProductEditorPage({
+  productId: productIdProp,
+  mode = "route",
+  onClose,
+}) {
+  const params = useParams(),
+    id = productIdProp ?? params.id,
+    isDrawer = mode === "drawer",
     isNew = id === "new",
     navigate = useNavigate(),
     auth = useContext(AuthContext),
@@ -469,6 +476,8 @@ export default function AdminProductEditorPage() {
     /* Read through the context rather than useToast() so this page still
        renders without a provider, matching the other Admin surfaces. */
     toast = useContext(ToastContext),
+    { subscribe } = useRealtime(),
+    [remoteUpdateNotice, setRemoteUpdateNotice] = useState(false),
     [product, setProduct] = useState(null),
     [form, setForm] = useState(emptyProduct),
     [categories, setCategories] = useState([]),
@@ -487,7 +496,6 @@ export default function AdminProductEditorPage() {
        manager would die exactly when the product came into existence,
        taking the merchant's files with it. Held here it simply persists. */
     [stagedImages, setStagedImages] = useState([]),
-    [similar, setSimilar] = useState([]),
     [error, setError] = useState(""),
     [errorDetails, setErrorDetails] = useState(null),
     [activationErrors, setActivationErrors] = useState([]),
@@ -616,17 +624,13 @@ export default function AdminProductEditorPage() {
     setCategories(categoryData.categories);
     setBrands(brandData.brands);
     if (!isNew) {
-      const [productData, similarData] = await Promise.all([
-        getProduct(id),
-        getSimilarProducts(id),
-      ]);
+      const productData = await getProduct(id);
       if (imageSuccessMessage) {
         const token = productImageAnnouncementTokenRef.current + 1;
         productImageAnnouncementTokenRef.current = token;
         setProductImageAnnouncement({ token, message: imageSuccessMessage });
       }
       applyProduct(productData.product, preserveEdits);
-      setSimilar(similarData.products);
     }
     if (!keepConflict) {
       setConflict(false);
@@ -641,7 +645,7 @@ export default function AdminProductEditorPage() {
     void Promise.all([
       listCategories(),
       listBrands(),
-      ...(isNew ? [] : [getProduct(id), getSimilarProducts(id)]),
+      ...(isNew ? [] : [getProduct(id)]),
     ]).then(
       (results) => {
         if (!active) return;
@@ -649,7 +653,6 @@ export default function AdminProductEditorPage() {
         setBrands(results[1].brands);
         if (!isNew) {
           applyProduct(results[2].product);
-          setSimilar(results[3].products);
         }
         setInitialLoading(false);
       },
@@ -663,6 +666,18 @@ export default function AdminProductEditorPage() {
       active = false;
     };
   }, [id, isNew, initialLoadRevision]);
+
+  // A push for THIS product never overwrites the open form -- Gate 2 left
+  // this page unwired for exactly that reason. Instead it raises a small
+  // notice; reloadPreservingEdits() (used below) is the one, already-tested
+  // path that reloads a product without discarding unsaved edits, so this
+  // reuses it rather than adding a second merge strategy.
+  useEffect(() => {
+    if (isNew) return undefined;
+    return subscribe("product.updated", (event) => {
+      if (event.entityId === id) setRemoteUpdateNotice(true);
+    });
+  }, [subscribe, id, isNew]);
 
   useEffect(() => {
     const updateVisibility = () => setShowBackToTop(window.scrollY > 480);
@@ -1407,6 +1422,7 @@ export default function AdminProductEditorPage() {
   }
 
   async function reloadPreservingEdits() {
+    setRemoteUpdateNotice(false);
     const restoreCompleteLookFocus = conflictOrigin === "complete-look",
       restoreImageFocus = conflictOrigin?.type === "image",
       restoreScopedFocus = restoreCompleteLookFocus || restoreImageFocus,
@@ -1541,9 +1557,22 @@ export default function AdminProductEditorPage() {
          has to know about them. */
       hasUnsavedStagedWork(stagedImages);
 
-  if (!isNew && !product)
-    return (
-      <section className="panel">
+  /* Drawer-only: X, Escape, backdrop and Cancel all route through here.
+     Same guard message as DirtyRouteBlocker's route-level check below, so
+     the two surfaces never disagree about what "unsaved" means. */
+  function handleDrawerClose() {
+    if (
+      hasDirtyChanges &&
+      !window.confirm("You have unsaved changes. Leave without saving?")
+    )
+      return;
+    bypassNavigationRef.current = true;
+    onClose?.();
+  }
+
+  if (!isNew && !product) {
+    const loadingContent = (
+      <>
         {initialLoading ? <p>Loading product and images…</p> : null}
         {!initialLoading && error ? (
           <>
@@ -1561,101 +1590,112 @@ export default function AdminProductEditorPage() {
             </button>
           </>
         ) : null}
-      </section>
+      </>
     );
+    return isDrawer ? (
+      <AdminDrawer
+        title="Edit product"
+        className="is-wide product-editor-drawer"
+        onClose={handleDrawerClose}
+      >
+        <section className="panel">{loadingContent}</section>
+      </AdminDrawer>
+    ) : (
+      <section className="panel">{loadingContent}</section>
+    );
+  }
 
-  return (
-    <div className="editor-stack">
+  const saveButton = (
+    <button
+      type="submit"
+      form="product-basics-form"
+      className="product-editor-primary-action"
+      disabled={basicsSaving || !hasDirtyChanges}
+      aria-busy={basicsSaving}
+    >
+      {basicsSaving ? "Saving…" : "Save"}
+    </button>
+  );
+
+  const editorBody = (
+    <>
       <UnsavedChangesGuard
         active={hasDirtyChanges}
         bypassRef={bypassNavigationRef}
       />
-      <Link className="admin-back-link" to="/admin/products">
-        <AdminIcon name="chevron" className="admin-back-link-icon" />
-        Back to products
-      </Link>
-      <div className="product-editor-header">
-        <div className="product-editor-identity">
-          {/* Before the product exists there is nothing to photograph, so the
-              thumbnail slot holds a neutral pale-plum tile of the same size
-              rather than collapsing and pulling the header out of line. */}
-          {product ? (
-            <ProductThumbnail
-              image={product.images?.find((image) => !image.archivedAt)}
-              productName={product.name}
-              size="header"
-              lazy={false}
-            />
-          ) : (
-            <span
-              className="product-editor-thumb-placeholder"
-              role="img"
-              aria-label="No product image yet"
-            >
-              <span aria-hidden="true">✦</span>
-            </span>
-          )}
-          <div className="product-editor-identity-text">
-            <h2>{isNew ? "New product" : product.name}</h2>
-            <div className="product-editor-identity-meta">
-              {product ? (
-                <CatalogStatusBadge status={product.status} />
-              ) : (
-                <span className="status-badge status-draft">Draft</span>
-              )}
-              {product?.updatedAt ? (
-                <p className="product-editor-meta-note">
-                  Last updated{" "}
-                  {new Date(product.updatedAt).toLocaleString(undefined, {
-                    dateStyle: "medium",
-                    timeStyle: "short",
-                  })}
-                </p>
-              ) : null}
-              {product ? null : (
-                <p className="product-editor-meta-note">
-                  Not saved yet — Save creates the draft.
-                </p>
-              )}
+      {isDrawer ? null : (
+        <Link className="admin-back-link" to="/admin/products">
+          <AdminIcon name="chevron" className="admin-back-link-icon" />
+          Back to products
+        </Link>
+      )}
+      {isDrawer ? null : (
+        <div className="product-editor-header">
+          <div className="product-editor-identity">
+            {/* Before the product exists there is nothing to photograph, so the
+                thumbnail slot holds a neutral pale-plum tile of the same size
+                rather than collapsing and pulling the header out of line. */}
+            {product ? (
+              <ProductThumbnail
+                image={product.images?.find((image) => !image.archivedAt)}
+                productName={product.name}
+                size="header"
+                lazy={false}
+              />
+            ) : (
+              <span
+                className="product-editor-thumb-placeholder"
+                role="img"
+                aria-label="No product image yet"
+              >
+                <span aria-hidden="true">✦</span>
+              </span>
+            )}
+            <div className="product-editor-identity-text">
+              <h2>{isNew ? "New product" : product.name}</h2>
+              <div className="product-editor-identity-meta">
+                {product ? (
+                  <CatalogStatusBadge status={product.status} />
+                ) : (
+                  <span className="status-badge status-draft">Draft</span>
+                )}
+                {product ? null : (
+                  <p className="product-editor-meta-note">
+                    Not saved yet — Save creates the draft.
+                  </p>
+                )}
+              </div>
             </div>
           </div>
-        </div>
-        <div className="product-editor-header-actions">
-          <button
-            type="submit"
-            form="product-basics-form"
-            className="product-editor-primary-action"
-            disabled={basicsSaving || !hasDirtyChanges}
-            aria-busy={basicsSaving}
-          >
-            {basicsSaving ? "Saving…" : "Save"}
-          </button>
-          {product ? (
-            <>
+          <div className="product-editor-header-actions">
+            {saveButton}
+            {product ? (
+              <>
+                <Link
+                  className="button-link secondary product-editor-back-action"
+                  to="/admin/products"
+                >
+                  Back to Products →
+                </Link>
+                <ProductEditorActionMenu
+                  product={product}
+                  user={user}
+                  basicsSaving={basicsSaving}
+                  onLifecycle={setPendingAction}
+                  onDelete={() => setPendingDelete({ kind: "product" })}
+                />
+              </>
+            ) : (
               <Link
                 className="button-link secondary product-editor-back-action"
                 to="/admin/products"
               >
                 Back to Products →
               </Link>
-              <ProductEditorActionMenu
-                product={product}
-                user={user}
-                basicsSaving={basicsSaving}
-                onLifecycle={setPendingAction}
-                onDelete={() => setPendingDelete({ kind: "product" })}
-              />
-            </>
-          ) : (
-            <Link
-              className="button-link secondary product-editor-back-action"
-              to="/admin/products"
-            >
-              Back to Products →
-            </Link>
-          )}
+            )}
+          </div>
         </div>
-      </div>
+      )}
       <div
         className="status-region"
         role="status"
@@ -1673,6 +1713,17 @@ export default function AdminProductEditorPage() {
           </p>
         ) : null}
       </div>
+      {remoteUpdateNotice ? (
+        <div className="warning-message" role="status">
+          <p>
+            This product was updated elsewhere. Refreshing keeps your unsaved
+            edits.
+          </p>
+          <button className="secondary" onClick={reloadPreservingEdits}>
+            Refresh latest data
+          </button>
+        </div>
+      ) : null}
       {error ? (
         <div className="form-error" role="alert">
           <p>{error}</p>
@@ -1701,6 +1752,7 @@ export default function AdminProductEditorPage() {
         <AdminModal
           title="Manage product media"
           size="wide"
+          className="dialog-media"
           busy={basicsSaving}
           onClose={() => void closeMediaModal()}
         >
@@ -1744,7 +1796,11 @@ export default function AdminProductEditorPage() {
           cards participate in the desktop grid individually so Description
           and details can span beneath both columns without duplicating the
           form or any of its state. */}
-      <div className={`product-editor-grid${isNew ? " is-new-product" : ""}`}>
+      <div
+        className={`product-editor-grid${
+          isNew && !isDrawer ? " is-new-product" : ""
+        }`}
+      >
         <ProductBasicsForm
           key={`basics-${editorRevision}`}
           form={form}
@@ -1772,9 +1828,18 @@ export default function AdminProductEditorPage() {
             aria-labelledby="product-media-heading"
           >
             <div className="product-media-launcher-summary">
-              <span className="editor-card-icon" aria-hidden="true">
-                ▦
-              </span>
+              {product ? (
+                <ProductThumbnail
+                  image={product.images?.find((image) => !image.archivedAt)}
+                  productName={product.name}
+                  size="list"
+                  lazy={false}
+                />
+              ) : (
+                <span className="editor-card-icon" aria-hidden="true">
+                  ▦
+                </span>
+              )}
               <div className="product-media-launcher-text">
                 <h2 id="product-media-heading">Product media</h2>
                 <p className="product-media-launcher-count">
@@ -2152,26 +2217,11 @@ export default function AdminProductEditorPage() {
                 ref={completeLookEditorRef}
                 key={`look-${editorRevision}`}
                 product={product}
+                categoryId={form.categoryId}
+                brandId={form.brandId}
                 selected={completeLook}
                 setSelected={setCompleteLook}
               />
-              <section className="panel">
-                <h2>Similar Products preview</h2>
-                <p>
-                  Automatic ranking returns at most six products. Stock is not
-                  considered.
-                </p>
-                <ol>
-                  {similar.map((item) => (
-                    <li key={item.id}>
-                      {item.name} — {item.brandName} / {item.categoryName}
-                    </li>
-                  ))}
-                </ol>
-                {similar.length === 0 ? (
-                  <p>No active similar products yet.</p>
-                ) : null}
-              </section>
             </>
           ) : null}
         </div>
@@ -2243,6 +2293,76 @@ export default function AdminProductEditorPage() {
           onCancel={() => setPendingDelete(null)}
         />
       ) : null}
-    </div>
+    </>
   );
+
+  if (isDrawer) {
+    const drawerPrimaryImage = product?.images?.find(
+      (image) => !image.archivedAt
+    );
+    return (
+      <AdminDrawer
+        title={
+          isNew ? (
+            "New product"
+          ) : (
+            <span className="product-editor-drawer-title">
+              {/* Reuses the same non-archived-image lookup as the full-page
+                  header's own thumbnail slot -- no separate fetch or state.
+                  aria-hidden because this image is decorative here: the
+                  dialog's accessible name (via aria-labelledby) must stay
+                  just the product name, not the thumbnail's alt text too. */}
+              {drawerPrimaryImage ? (
+                <span className="product-editor-drawer-thumb" aria-hidden="true">
+                  <ProductThumbnail
+                    image={drawerPrimaryImage}
+                    productName={product.name}
+                    size="list"
+                    lazy={false}
+                  />
+                </span>
+              ) : null}
+              <span className="product-editor-drawer-title-text">
+                {product.name}
+              </span>
+            </span>
+          )
+        }
+        className="is-wide product-editor-drawer"
+        busy={basicsSaving}
+        onClose={handleDrawerClose}
+        headerActions={
+          product ? (
+            <>
+              <CatalogStatusBadge status={product.status} />
+              <ProductEditorActionMenu
+                product={product}
+                user={user}
+                basicsSaving={basicsSaving}
+                onLifecycle={setPendingAction}
+                onDelete={() => setPendingDelete({ kind: "product" })}
+              />
+            </>
+          ) : null
+        }
+        footer={
+          <>
+            <button
+              type="button"
+              className="secondary"
+              disabled={basicsSaving}
+              onClick={handleDrawerClose}
+            >
+              Cancel
+            </button>
+            {saveButton}
+          </>
+        }
+      >
+        <div className="editor-stack">{editorBody}</div>
+      </AdminDrawer>
+    );
+  }
+
+  return <div className="editor-stack">{editorBody}</div>;
 }

@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { useRealtime } from "../hooks/useRealtime.js";
 import * as transactionsApi from "../services/adminTransactionsApi.js";
+import { formatDisplayOrderNumber } from "../utils/orderDisplay.js";
 import { centsStringToDollars } from "../utils/money.js";
 import { paymentMethodLabel } from "../utils/orderLabels.js";
 
-const LIMIT = 25;
+const LIMIT = 10;
 // Ledger money is bigint, returned as exact decimal strings. Formatting it
 // without Number() keeps values above Number.MAX_SAFE_INTEGER exact instead of
 // rendering blank.
@@ -49,6 +51,14 @@ export default function AdminTransactionsPage() {
   const hasFilters = Object.values(filters).some(Boolean);
   const invalidDateRange = Boolean(
     filters.from && filters.to && filters.from > filters.to
+  );
+  const { subscribe } = useRealtime();
+
+  // Admin-only event -- Staff never receive it, the server filters it, this
+  // page just reacts when it happens to arrive.
+  useEffect(
+    () => subscribe("transaction.created", () => setRetry((count) => count + 1)),
+    [subscribe]
   );
 
   useEffect(() => {
@@ -114,7 +124,7 @@ export default function AdminTransactionsPage() {
 
   return (
     <section
-      className="panel admin-transactions-page"
+      className="panel admin-transactions-page admin-wide"
       aria-labelledby="transactions-title"
     >
       <div className="section-heading">
@@ -267,7 +277,11 @@ export default function AdminTransactionsPage() {
                         className="admin-id-chip"
                         to={`/admin/transactions/${transaction.id}`}
                       >
-                        {transaction.trackingId}
+                        {transaction.displayOrderNumber
+                          ? formatDisplayOrderNumber(
+                              transaction.displayOrderNumber
+                            )
+                          : transaction.trackingId}
                       </Link>
                     </td>
                     <td data-label="Type">

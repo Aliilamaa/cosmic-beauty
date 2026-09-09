@@ -261,6 +261,11 @@ button.button-danger-quiet:disabled {
   padding: var(--space-4) var(--space-5);
   border-bottom: 1px solid var(--border);
 }
+/* One hairline, not two, when the actions row follows immediately. */
+.dialog-header:has(+ .dialog-header-actions) {
+  border-bottom: 0;
+  padding-bottom: var(--space-2);
+}
 .dialog-header h2 {
   margin: 0;
   font-size: var(--text-lg);
@@ -284,11 +289,38 @@ button.button-danger-quiet:disabled {
   color: var(--text);
   background: var(--neutral-100);
 }
+/* AdminDrawer only (AdminModal never passes headerActions): status badge +
+   lifecycle menu, right-aligned directly under the title/close row rather
+   than the footer, which stays reserved for Save/Cancel. A plain block, not
+   part of .dialog-header, so AdminModal's shared header layout is untouched. */
+.dialog-header-actions {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-5);
+  border-bottom: 1px solid var(--border);
+}
 .dialog-body {
   flex: 1;
   min-height: 0;
   padding: var(--space-5);
   overflow: auto;
+}
+/* Sits outside .dialog-body (a flex sibling, not a scroll-area child), so
+   primary actions stay reachable without scrolling to the bottom of a long
+   form. Optional -- only AdminDrawer renders it, and only when a `footer`
+   is passed. */
+.dialog-footer {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+  border-top: 1px solid var(--border);
+  background: var(--surface);
 }
 /* The footer every modal ends on: a hairline above it is enough to read as
    its own region without a second panel or heavier border. */
@@ -331,12 +363,14 @@ button.button-danger-quiet:disabled {
 
 /* --------------------------------------------------------- admin drawer
    AdminDrawer's shell: same backdrop convention as .dialog-backdrop, a
-   panel anchored to the right edge instead of centred. Foundation only --
-   nothing mounts this yet. */
+   panel anchored to the right edge instead of centred. --z-drawer (300),
+   not --z-modal -- a sub-modal opened from inside a drawer (--z-modal, 400)
+   must stack above it, which plain z-index now guarantees regardless of
+   DOM position since both are portalled to document.body. */
 .admin-drawer-backdrop {
   position: fixed;
   inset: 0;
-  z-index: var(--z-modal);
+  z-index: var(--z-drawer);
   display: flex;
   justify-content: flex-end;
   background: var(--scrim);
@@ -349,6 +383,37 @@ button.button-danger-quiet:disabled {
   overflow: hidden;
   background: var(--surface);
   box-shadow: var(--elevation-3);
+}
+/* Wide mode: the Product drawer. A custom property (rather than a second
+   fixed width rule) so the notifications drawer's plain .admin-drawer width
+   above is untouched -- it never sets --drawer-width. */
+.admin-drawer.is-wide {
+  --drawer-width: 720px;
+  width: min(var(--drawer-width), 100%);
+}
+@media (max-width: 1100px) {
+  .admin-drawer.is-wide {
+    --drawer-width: 92vw;
+  }
+}
+@media (max-width: 768px) {
+  /* Never full-screen -- a visible sliver of the Products list stays behind
+     it, and the panel stops growing past a comfortable form width on a
+     tablet-width phone. */
+  .admin-drawer.is-wide {
+    --drawer-width: min(92vw, 420px);
+  }
+  .admin-drawer.is-wide .dialog-close {
+    width: 44px;
+    height: 44px;
+  }
+  .admin-drawer.is-wide .dialog-footer {
+    flex-wrap: wrap;
+  }
+  .admin-drawer.is-wide .dialog-footer > button {
+    flex: 1 1 auto;
+    min-height: 44px;
+  }
 }
 
 /* Subtle opening motion for every modal and drawer -- quick, not bouncy,

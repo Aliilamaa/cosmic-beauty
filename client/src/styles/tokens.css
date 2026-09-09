@@ -144,6 +144,16 @@
   --width-reading: 760px;
   --gutter: clamp(1rem, 3.5vw, 3rem);
 
+  /* Large-screen shell caps (UI polish batch 1): data tables and the
+     storefront shell scale through 1920px instead of stopping at 1440.
+     Fluid gutters do the actual work at every width in between; these are
+     ceilings for ultrawide displays only. --width-content/--width-form stay
+     narrow on purpose so prose and form inputs never stretch. */
+  --width-data: 1920px;
+  --width-shell: 1920px;
+  --width-form: 1120px;
+  --gutter-admin: clamp(0.75rem, 2.2vw, 2.5rem);
+
   /* --------------------------------------------------------- breakpoints
      The canonical widths, replacing 14 values that had accumulated across
      the two stylesheets (360, 375, 420, 520, 600, 680, 681, 720, 760, 767,

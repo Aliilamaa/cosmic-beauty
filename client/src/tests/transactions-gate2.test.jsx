@@ -75,7 +75,7 @@ describe("Admin Transactions", () => {
     expect(screen.getByText("Loading Transactions…")).toBeInTheDocument();
     expect(await screen.findByText(transaction.trackingId)).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent(
-      "Showing 1–25 of 26 Transactions."
+      "Showing 1–10 of 26 Transactions."
     );
     expect(
       screen.getByRole("columnheader", { name: "Amount received" })
@@ -90,7 +90,7 @@ describe("Admin Transactions", () => {
     await user.click(screen.getByRole("button", { name: "Next page" }));
     await waitFor(() =>
       expect(transactionsApi.listTransactions).toHaveBeenLastCalledWith(
-        expect.objectContaining({ page: 2, limit: 25 })
+        expect.objectContaining({ page: 2, limit: 10 })
       )
     );
   });
@@ -140,7 +140,7 @@ describe("Admin Transactions", () => {
         from,
         to,
         page: 1,
-        limit: 25,
+        limit: 10,
       })
     );
     expect(

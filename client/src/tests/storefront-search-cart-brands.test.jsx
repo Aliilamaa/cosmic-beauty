@@ -556,37 +556,38 @@ describe("checkout delivery options", () => {
     expect(inside).not.toBeChecked();
   });
 
-  it("puts a decorative motorcycle beside both configured labels", async () => {
+  it("gives each delivery option its own decorative icon -- Outside Beirut a truck, never the Inside Beirut bike", async () => {
     renderCheckout();
     // Wait for the configured options, not the pre-load fallback.
     await screen.findByText(/USD 2.00 delivery/);
     const inside = screen.getByRole("radio", { name: /Inside Beirut/ });
     const outside = screen.getByRole("radio", { name: /Outside Beirut/ });
-    for (const [radio, label] of [
-      [inside, "Inside Beirut"],
-      [outside, "Outside Beirut"],
-    ]) {
-      const row = radio.closest("label");
-      expect(row).toHaveTextContent("🏍️");
-      expect(row).toHaveTextContent(label);
-      // Decorative: the option is still named by its own configured label.
+    const insideRow = inside.closest("label");
+    const outsideRow = outside.closest("label");
+    expect(insideRow).toHaveTextContent("🏍️");
+    expect(insideRow).not.toHaveTextContent("🚚");
+    expect(outsideRow).toHaveTextContent("🚚");
+    expect(outsideRow).not.toHaveTextContent("🏍️");
+    // Decorative: the option is still named by its own configured label.
+    for (const row of [insideRow, outsideRow])
       expect(row.querySelector('[aria-hidden="true"]')).not.toBeNull();
-    }
     // Fees are untouched.
-    expect(inside.closest("label")).toHaveTextContent("USD 2.00 delivery");
+    expect(insideRow).toHaveTextContent("USD 2.00 delivery");
   });
 
-  it("shrinks the indicator without shrinking the target", () => {
+  it("shrinks the indicator without shrinking the target, and drops the outer card", () => {
     const indicator = rule(
       STOREFRONT,
       '.storefront-choice input[type="radio"]'
     );
     expect(indicator).toMatch(/width:\s*16px/);
     expect(indicator).toMatch(/height:\s*16px/);
-    // The row itself stays comfortably above the 44px standard.
+    // The row itself stays comfortably above the 44px standard, with the
+    // outer border/background card removed -- the label is still the full
+    // click target, the checked state no longer depends on either.
     const row = rule(STOREFRONT, ".storefront-choice");
     expect(row).toMatch(/min-height:\s*44px/);
-    expect(row).toMatch(/padding:\s*1rem/);
+    expect(row).toMatch(/border:\s*0;/);
   });
 });
 
@@ -706,17 +707,16 @@ describe("checkout layout and quantity alignment", () => {
     expect(rule(STOREFRONT, ".storefront-field-wide")).toMatch(
       /grid-column:\s*1 \/ -1/
     );
-    // Both stay resizable textareas that never truncate what is typed.
+    // Both stay textareas that never truncate what is typed, just compact
+    // ones -- no manual resize handle, per the remediation.
     expect(screen.getByLabelText(/Delivery Address/).tagName).toBe("TEXTAREA");
-    // Matched as a whole block, because that selector also appears in an
-    // earlier grouped rule carrying the shared field geometry rather than
-    // these two textarea-only declarations. The required address keeps its
-    // comfortable height; only the optional note starts shorter.
     expect(STOREFRONT).toMatch(
-      /\.storefront-checkout-card textarea \{[^}]*min-height:\s*88px;[^}]*resize:\s*vertical;/
+      /\.storefront-checkout-card textarea \{[^}]*min-height:\s*60px;[^}]*resize:\s*none;/
     );
+    // Notes starts smaller still, since it is optional and should not
+    // dominate the page.
     expect(rule(STOREFRONT, ".storefront-field-notes textarea")).toMatch(
-      /min-height:\s*72px/
+      /min-height:\s*44px/
     );
   });
 
@@ -1043,7 +1043,7 @@ describe("lighter storefront plum", () => {
       rule(STOREFRONT, ".storefront-primary-action:active:not(:disabled)")
     ).toMatch(/background:\s*var\(--action-active\)/);
     expect(rule(STOREFRONT, ".storefront-primary-action:disabled")).toMatch(
-      /cursor:\s*not-allowed/
+      /cursor:\s*default/
     );
   });
 

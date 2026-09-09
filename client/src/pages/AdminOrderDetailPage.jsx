@@ -4,8 +4,10 @@ import AdminIcon from "../components/AdminIcon.jsx";
 import ConfirmActionDialog from "../components/ConfirmActionDialog.jsx";
 import OrderStatusBadge from "../components/OrderStatusBadge.jsx";
 import { useAuth } from "../hooks/useAuth.js";
+import { useRealtime } from "../hooks/useRealtime.js";
 import { ToastContext } from "../hooks/useToast.js";
 import * as ordersApi from "../services/adminOrdersApi.js";
+import { formatDisplayOrderNumber } from "../utils/orderDisplay.js";
 import { centsToDollars } from "../utils/money.js";
 import {
   mutationErrorToast,
@@ -88,6 +90,7 @@ function historyLabel(event) {
 export default function AdminOrderDetailPage() {
   const { id } = useParams();
   const { user } = useAuth();
+  const { subscribe } = useRealtime();
   /* Read through the context rather than useToast(): the hook throws when no
      ToastProvider is mounted. The inline status region below is what actually
      announces every outcome, so the toast is a courtesy on top of it and a
@@ -130,6 +133,17 @@ export default function AdminOrderDetailPage() {
       request.current += 1;
     };
   }, [load]);
+
+  // A push for this specific Order (matched by entityId) reloads it; the
+  // event itself carries no data. A push for a different Order is ignored --
+  // this page never refetches on someone else's update.
+  useEffect(
+    () =>
+      subscribe("order.updated", (event) => {
+        if (event.entityId === id) void load();
+      }),
+    [subscribe, id, load]
+  );
 
   useEffect(() => {
     if (!error) return undefined;
@@ -256,12 +270,19 @@ export default function AdminOrderDetailPage() {
                 and the id itself is right underneath as a real, selectable
                 chip. */}
             <h2 id="order-title" aria-label={`Order ${order.trackingId}`}>
-              Order
+              Order{" "}
+              {order.displayOrderNumber
+                ? formatDisplayOrderNumber(order.displayOrderNumber)
+                : ""}
             </h2>
           </div>
-          {/* The shared console-wide id chip -- the same one Orders,
-              Overview, Transactions and Revenue use. */}
-          <span className="admin-id-chip">{order.trackingId}</span>
+          {/* #{displayOrderNumber} above is the normal human-facing
+              reference now; trackingId stays visible once, explicitly
+              labeled, since support/lookup genuinely needs it -- not as a
+              second competing "order name". */}
+          <p className="admin-order-tracking-id">
+            Tracking ID: <span className="admin-id-chip">{order.trackingId}</span>
+          </p>
           <p className="admin-order-placed">
             Placed{" "}
             <time dateTime={order.placedAt}>

@@ -20,7 +20,6 @@ import {
   deleteProduct,
   deleteProductVariant,
   getProduct,
-  getSimilarProducts,
   listBrands,
   listCategories,
   listProducts,
@@ -53,7 +52,6 @@ vi.mock("../services/catalogApi.js", () => ({
      ran, and seven tests saw "Draft saved. Activation readiness could not
      be checked." instead. */
   getProductActivationIssues: vi.fn(async () => ({ issues: [] })),
-  getSimilarProducts: vi.fn(),
   createProduct: vi.fn(),
   updateProduct: vi.fn(),
   saveQuickFacts: vi.fn(),
@@ -190,7 +188,6 @@ it("shows initial product-image loading without flashing gallery empty states", 
   const productRequest = deferred();
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockReturnValue(productRequest.promise);
   renderProductPage();
 
@@ -214,7 +211,6 @@ it("shows a controlled initial-load failure and retries the current product", as
   const user = userEvent.setup();
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct
     .mockRejectedValueOnce(new Error("Product and images could not be loaded"))
     .mockResolvedValueOnce({ product: productFixture() });
@@ -250,7 +246,6 @@ it("keeps upload success through authoritative refresh and restores image focus"
   };
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct
     .mockResolvedValueOnce({ product: productFixture() })
     .mockResolvedValueOnce({
@@ -299,7 +294,6 @@ it("keeps image feedback separate from an unrelated global save", async () => {
   };
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct
     .mockResolvedValueOnce({ product: productFixture() })
     .mockResolvedValueOnce({
@@ -830,7 +824,6 @@ it("does not create or force a hidden variant when options are removed", async (
   listBrands.mockResolvedValue({
     brands: [{ id: "brand-id", name: "Synthetic", isActive: true }],
   });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({
     product: {
       id: "product-id",
@@ -1070,7 +1063,7 @@ it("retries a failed Complete the Look search using the current search", async (
   expect(listProducts).toHaveBeenLastCalledWith({
     search: "rose",
     page: 1,
-    pageSize: 100,
+    pageSize: 10,
   });
 });
 
@@ -1466,12 +1459,17 @@ it("prevents duplicate Complete the Look adds and saves while search stays usabl
 });
 
 it("allows twelve Complete the Look selections and prevents a thirteenth", async () => {
+  // Candidate fetches are capped at 10 per query (Batch 2 remediation), so
+  // reaching 12 selections spans two batches -- the first page of defaults,
+  // then a search for the remaining two. The 12-selection cap itself is a
+  // property of `selected`, independent of how many candidates any one
+  // fetch returned.
   const user = userEvent.setup();
   listProducts.mockResolvedValueOnce({
-    products: Array.from({ length: 13 }, (_, index) => ({
+    products: Array.from({ length: 10 }, (_, index) => ({
       id: `candidate-${index + 1}`,
       name: `Candidate ${index + 1}`,
-      status: index === 11 ? "draft" : "active",
+      status: "active",
     })),
   });
   render(
@@ -1481,12 +1479,32 @@ it("allows twelve Complete the Look selections and prevents a thirteenth", async
     />
   );
 
-  const addButtons = await screen.findAllByRole("button", {
+  const firstBatch = await screen.findAllByRole("button", {
     name: /^Add Candidate/,
   });
-  for (const button of addButtons.slice(0, 12)) await user.click(button);
+  expect(firstBatch).toHaveLength(10);
+  for (const button of firstBatch) await user.click(button);
+  expect(screen.getByText("(10/12)")).toBeInTheDocument();
+
+  listProducts.mockResolvedValueOnce({
+    products: [
+      { id: "candidate-11", name: "Candidate 11", status: "active" },
+      { id: "candidate-12", name: "Candidate 12", status: "draft" },
+      { id: "candidate-13", name: "Candidate 13", status: "active" },
+    ],
+  });
+  await user.type(
+    screen.getByLabelText("Search products to add"),
+    "candidate"
+  );
+  const secondBatch = await screen.findAllByRole("button", {
+    name: /^Add Candidate/,
+  });
+  expect(secondBatch).toHaveLength(3);
+  await user.click(secondBatch[0]);
+  await user.click(secondBatch[1]);
   expect(screen.getByText("(12/12)")).toBeInTheDocument();
-  expect(addButtons[12]).toBeDisabled();
+  expect(secondBatch[2]).toBeDisabled();
   expect(
     screen.getByRole("status", { name: "Complete the Look updates" })
   ).toHaveTextContent(
@@ -1561,7 +1579,6 @@ it("preserves Complete the Look selections through a version-conflict reload", a
     refreshedProduct = productFixture({ version: 2 });
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct
     .mockResolvedValueOnce({ product: initialProduct })
     .mockResolvedValue({ product: refreshedProduct });
@@ -1623,7 +1640,6 @@ it("keeps Complete the Look conflict Reload focused when its reload fails", asyn
     initialProduct = productFixture();
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct
     .mockResolvedValueOnce({ product: initialProduct })
     .mockRejectedValueOnce(new Error("Latest version could not be loaded"));
@@ -1680,7 +1696,6 @@ it("focuses the equivalent image control after an explicit image-conflict Reload
   });
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct
     .mockResolvedValueOnce({ product: initialProduct })
     .mockResolvedValueOnce({ product: refreshedProduct });
@@ -1727,7 +1742,6 @@ it("keeps image-conflict Reload focused when its authoritative reload fails", as
   };
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct
     .mockResolvedValueOnce({
       product: productFixture({ images: [conflictImage] }),
@@ -1772,7 +1786,6 @@ it("preserves a successful Complete the Look change when refresh fails", async (
     initialProduct = productFixture();
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValueOnce({ product: initialProduct });
   listProducts.mockResolvedValue({
     products: [{ id: "companion", name: "Saved companion", status: "active" }],
@@ -1797,7 +1810,6 @@ it("announces Complete the Look success once and focuses Save after reload", asy
     initialProduct = productFixture();
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValueOnce({ product: initialProduct });
   listProducts.mockResolvedValue({
     products: [{ id: "companion", name: "Saved companion", status: "active" }],
@@ -1851,7 +1863,6 @@ it("shows the backend's Custom Set stock activation error", async () => {
   const user = userEvent.setup();
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({
     product: {
       id: "product-id",
@@ -1932,7 +1943,6 @@ it("preserves local basics edits while loading a newer conflict version", async 
     };
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValueOnce({ product: baseProduct }).mockResolvedValue({
     product: { ...baseProduct, name: "Server name", version: 2 },
   });
@@ -2019,7 +2029,6 @@ it("omits still-archived configuration rows without losing their identities", as
   };
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({ product });
   saveConfiguration.mockResolvedValue({ version: 5 });
   render(
@@ -2069,7 +2078,6 @@ it("omits new configuration-row versions while retaining aggregate and persisted
     });
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({ product });
   saveConfiguration.mockResolvedValue({ version: 8 });
   renderProductPage();
@@ -2114,7 +2122,6 @@ it("omits versions from newly created option, value, and variant payload rows", 
     product = productFixture({ version: 3 });
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({ product });
   saveConfiguration.mockResolvedValue({ version: 4 });
   renderProductPage();
@@ -2375,7 +2382,6 @@ it("shows blank Draft base guidance and submits base price using the existing pr
     product = productFixture({ basePriceCents: null });
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({ product });
   updateProduct.mockResolvedValue({
     product: { ...product, basePriceCents: 2500 },
@@ -2419,7 +2425,6 @@ it("renders legacy overrides and preserves pricing input on a safe sale conflict
     });
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({ product });
   saveConfiguration.mockRejectedValue({
     message: "Sale price must remain below the regular price",
@@ -2473,7 +2478,6 @@ it("preserves an Active base-price edit and identifies a backend sale conflict",
     });
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({ product });
   updateProduct.mockRejectedValue({
     message: "Sale price must remain below the regular price",
@@ -2516,7 +2520,6 @@ it("returns to Products from the editor header without triggering lifecycle acti
   const user = userEvent.setup();
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({ product: productFixture() });
   renderProductPage();
 
@@ -2532,7 +2535,6 @@ it("operates the Product actions menu by keyboard and restores confirmation focu
   const user = userEvent.setup();
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({ product: productFixture() });
   renderProductPage({ id: "admin-id", role: "admin" });
 
@@ -2569,7 +2571,6 @@ it("shows only archived-product actions permitted for an Admin", async () => {
   const user = userEvent.setup();
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({
     product: productFixture({ status: "archived" }),
   });
@@ -2593,7 +2594,6 @@ it("header Save reuses the existing Draft submit path and blocks duplicates", as
     saved = productFixture({ name: "Saved product", version: 2 });
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct
     .mockResolvedValueOnce({ product: original })
     .mockResolvedValueOnce({ product: saved });
@@ -2629,7 +2629,6 @@ it("header Save preserves and focuses a backend-identified invalid field", async
   const user = userEvent.setup();
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({ product: productFixture() });
   updateProduct.mockRejectedValue(
     Object.assign(new Error("Product name is invalid."), {
@@ -2665,7 +2664,6 @@ it("shows Admin-only irreversible product deletion and uses the versioned API", 
     product = productFixture();
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({ product });
   deleteProduct.mockResolvedValue({ deletedProductId: product.id });
   renderProductPage({ id: "admin-id", role: "admin" });
@@ -2690,7 +2688,6 @@ it("does not offer permanent product deletion to Staff", async () => {
   const user = userEvent.setup();
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({ product: productFixture() });
   renderProductPage({ id: "staff-id", role: "staff" });
 
@@ -2733,7 +2730,6 @@ it("offers status-safe permanent deletion controls to Admin only", async () => {
     };
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({
     product: productFixture({
       status: "active",
@@ -2804,7 +2800,6 @@ it("deletes a persisted mistaken variant through confirmation without touching i
     refreshed = productFixture({ version: 2, variants: [] });
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct
     .mockResolvedValueOnce({ product })
     .mockResolvedValueOnce({ product: refreshed });
@@ -2862,7 +2857,6 @@ it("keeps variant form data when the backend blocks permanent deletion", async (
     };
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({
     product: productFixture({ variants: [variant] }),
   });
@@ -2901,7 +2895,6 @@ it("removes an unsaved local variant without calling the delete API", async () =
     };
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({
     product: productFixture({ variants: [variant] }),
   });
@@ -2941,7 +2934,6 @@ it("requires explicit confirmation before removing all variants and combining st
     });
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({ product });
   removeAllProductVariants.mockResolvedValue({
     removedVariantCount: 1,
@@ -2989,7 +2981,6 @@ it("renders a true zero-variant Simple product with product-level SKU and stock"
   });
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({ product: simpleProduct });
   renderProductPage({ id: "admin-id", role: "admin" });
 
@@ -3024,7 +3015,6 @@ it("edits an Active variant SKU in the normal variant card", async () => {
     });
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({ product });
   updateProductVariant.mockResolvedValue({ productVersion: 5 });
   renderProductPage({ id: "admin-id", role: "admin" });
@@ -3135,7 +3125,6 @@ it("returns an Active product to Draft through a confirmed versioned action", as
     product = productFixture({ status: "active", sellableMode: "simple" });
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({ product });
   transitionProduct.mockResolvedValue({
     product: { ...product, status: "draft" },
@@ -3178,7 +3167,6 @@ it("preserves edits and focuses the exact backend-identified invalid Option", as
     });
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({ product });
   saveConfiguration.mockRejectedValue(
     Object.assign(new Error("An Option named ‘Weight’ already exists."), {
@@ -3270,7 +3258,6 @@ it("globally saves only current dirty sections with chained product versions", a
     product = productFixture();
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({ product });
   listProducts.mockResolvedValue({
     products: [
@@ -3318,7 +3305,6 @@ it("edits a Custom Set through SKU search and the global Save", async () => {
   const user = userEvent.setup();
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({
     product: productFixture({
       setType: "custom",
@@ -3380,7 +3366,6 @@ it("edits a Custom Set through SKU search and the global Save", async () => {
 it("shows Custom Set range pricing without a parent Base Price", async () => {
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({
     product: productFixture({
       setType: "custom",
@@ -3435,7 +3420,6 @@ it("keeps Custom Set group edits after a server validation error", async () => {
   const user = userEvent.setup();
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({
     product: productFixture({
       setType: "custom",
@@ -3506,7 +3490,6 @@ it("uses a normal editor header and reveals an accessible Back-to-top control", 
   const user = userEvent.setup();
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({ product: productFixture() });
   renderProductPage();
 
@@ -3543,7 +3526,6 @@ it("requires confirmation before hiding persisted Custom Set items", async () =>
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
   listCategories.mockResolvedValue({ categories: [] });
   listBrands.mockResolvedValue({ brands: [] });
-  getSimilarProducts.mockResolvedValue({ products: [] });
   getProduct.mockResolvedValue({
     product: productFixture({
       setType: "custom",

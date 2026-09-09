@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import AdminIcon from "../components/AdminIcon.jsx";
 import BackToOverviewLink from "../components/BackToOverviewLink.jsx";
+import { useRealtime } from "../hooks/useRealtime.js";
 import * as revenueApi from "../services/adminRevenueApi.js";
+import { formatDisplayOrderNumber } from "../utils/orderDisplay.js";
 import { centsStringToDollars } from "../utils/money.js";
 import { paymentMethodLabel } from "../utils/orderLabels.js";
 
-const LIMIT = 25;
+const LIMIT = 10;
 // The API validates 2020-2100, so the controls must never be able to ask for
 // anything outside it.
 const MIN_MONTH = "2020-01";
@@ -230,6 +232,13 @@ export default function AdminRevenuePage() {
   const errorRef = useRef(null);
   const resultsRef = useRef(null);
   const focusResultsAfterRequest = useRef(false);
+  const { subscribe } = useRealtime();
+
+  // Admin-only event -- Staff never receive it.
+  useEffect(
+    () => subscribe("revenue.updated", () => setRetry((count) => count + 1)),
+    [subscribe]
+  );
 
   // Every path that re-runs this effect (the handlers below) raises the loading
   // flag itself, so the effect body never sets state synchronously.
@@ -345,7 +354,7 @@ export default function AdminRevenuePage() {
 
   return (
     <section
-      className="panel admin-revenue-page admin-revenue-board"
+      className="panel admin-revenue-page admin-revenue-board admin-wide"
       aria-labelledby="revenue-title"
     >
       <BackToOverviewLink />
@@ -780,12 +789,14 @@ export default function AdminRevenuePage() {
                   </caption>
                   <thead>
                     <tr>
-                      <th scope="col">Timestamp</th>
                       <th scope="col">Order</th>
                       <th scope="col">Payment method</th>
                       <th scope="col">Amount received</th>
                       <th scope="col">Delivery fee</th>
                       <th scope="col">Revenue contribution</th>
+                      <th scope="col" className="admin-revenue-timestamp-col">
+                        Timestamp
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
@@ -798,21 +809,17 @@ export default function AdminRevenuePage() {
                       >
                         <td
                           className="admin-mobile-record-primary"
-                          data-label="Timestamp"
-                        >
-                          <time dateTime={entry.occurredAt}>
-                            {new Date(entry.occurredAt).toLocaleString()}
-                          </time>
-                        </td>
-                        <td
-                          className="admin-mobile-record-primary"
                           data-label="Order"
                         >
                           <Link
                             className="admin-id-chip"
                             to={`/admin/orders/${entry.orderId}`}
                           >
-                            {entry.trackingId}
+                            {entry.displayOrderNumber
+                              ? formatDisplayOrderNumber(
+                                  entry.displayOrderNumber
+                                )
+                              : entry.trackingId}
                           </Link>
                         </td>
                         <td
@@ -869,6 +876,14 @@ export default function AdminRevenuePage() {
                           >
                             {money(entry.revenueCents, currency)}
                           </strong>
+                        </td>
+                        <td
+                          className="admin-mobile-record-primary admin-revenue-timestamp-col"
+                          data-label="Timestamp"
+                        >
+                          <time dateTime={entry.occurredAt}>
+                            {new Date(entry.occurredAt).toLocaleString()}
+                          </time>
                         </td>
                       </tr>
                     ))}

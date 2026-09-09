@@ -4,7 +4,9 @@ import { Link } from "react-router-dom";
 import OrderStatusBadge from "../components/OrderStatusBadge.jsx";
 import ProductThumbnail from "../components/ProductThumbnail.jsx";
 import { useAuth } from "../hooks/useAuth.js";
+import { useRealtime } from "../hooks/useRealtime.js";
 import * as overviewApi from "../services/adminOverviewApi.js";
+import { formatDisplayOrderNumber } from "../utils/orderDisplay.js";
 import { centsStringToDollars } from "../utils/money.js";
 
 // Money arrives as exact decimal strings and is formatted without Number().
@@ -71,6 +73,7 @@ function SummaryCard({
 
 export default function AdminOverviewPage() {
   const { user } = useAuth();
+  const { subscribe } = useRealtime();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -78,8 +81,11 @@ export default function AdminOverviewPage() {
   const sequence = useRef(0);
   const errorRef = useRef(null);
 
-  // Manual refresh only. The same latest-request guard the Revenue page uses,
-  // so an older response can never overwrite a newer refresh.
+  // Fires on both a manual refresh() and a WS-triggered refreshSilently();
+  // only the former flips `loading` (before this effect even runs), so a
+  // background refetch never shows the "Loading Overview…" status region.
+  // The same latest-request guard the Revenue page uses, so an older
+  // response can never overwrite a newer refresh either way.
   useEffect(() => {
     const request = ++sequence.current;
     const isCurrent = () => request === sequence.current;
@@ -109,6 +115,25 @@ export default function AdminOverviewPage() {
     setError("");
     setRefreshCount((count) => count + 1);
   }
+
+  // Same refetch as refresh(), minus the loading flag flip -- for a
+  // WS-triggered background refresh, never a user action.
+  function refreshSilently() {
+    setRefreshCount((count) => count + 1);
+  }
+
+  // Any of these means some figure on this dashboard is now stale; the
+  // event carries no data, so the response is always the same: refetch the
+  // whole Overview. revenue.updated never arrives for Staff -- the server
+  // filters it, this page does not need to.
+  useEffect(() => {
+    const unsubscribers = [
+      subscribe("order.created", refreshSilently),
+      subscribe("order.updated", refreshSilently),
+      subscribe("revenue.updated", refreshSilently),
+    ];
+    return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
+  }, [subscribe]);
 
   const orders = data?.orders ?? null;
   const inventory = data?.inventory ?? null;
@@ -236,11 +261,19 @@ export default function AdminOverviewPage() {
                       {recentOrders.map((order) => (
                         <tr key={order.id}>
                           <td data-label="Order">
+                            {/* The friendly number is the only order reference
+                                shown here -- trackingId stays the underlying
+                                id (used in Order Detail and public tracking)
+                                but has no reason to appear in this summary. */}
                             <Link
                               className="admin-id-chip"
                               to={`/admin/orders/${order.id}`}
                             >
-                              {order.trackingId}
+                              {order.displayOrderNumber
+                                ? formatDisplayOrderNumber(
+                                    order.displayOrderNumber
+                                  )
+                                : order.trackingId}
                             </Link>
                           </td>
                           <td data-label="Customer">{order.customerName}</td>

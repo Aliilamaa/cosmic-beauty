@@ -3,9 +3,13 @@ import { useNavigate } from "react-router-dom";
 import AdminDrawer from "./AdminDrawer.jsx";
 import AdminIcon from "./AdminIcon.jsx";
 import { ToastContext } from "../hooks/useToast.js";
+import { useRealtime } from "../hooks/useRealtime.js";
 import * as notificationsApi from "../services/adminNotificationsApi.js";
 
-const POLL_INTERVAL_MS = 60_000;
+// The realtime event is the primary trigger; this interval is only the
+// fallback for when the socket never connects (blocked, firewall, etc.), so
+// it can be far longer than the old poll-only cadence.
+const POLL_INTERVAL_MS = 300_000;
 const LIMIT = 10;
 
 const MINUTE = 60_000;
@@ -58,6 +62,7 @@ function relativeTime(value) {
 export default function AdminNotificationBell({ userId }) {
   const navigate = useNavigate();
   const toast = useContext(ToastContext);
+  const { subscribe } = useRealtime();
   const [open, setOpen] = useState(false);
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -131,6 +136,21 @@ export default function AdminNotificationBell({ userId }) {
     setError("");
     setRefreshCount((count) => count + 1);
   }
+
+  // The realtime event carries no notification data of its own -- it is
+  // purely "a notification changed, refetch" -- so this reuses the exact
+  // refresh() the Retry button and the poll already call. The existing
+  // sequence guard and knownIdsRef toast-once-per-id logic in the poll
+  // effect above are what actually prevent duplicate toasts.
+  useEffect(() => {
+    if (!userId) return undefined;
+    const unsubscribeCreated = subscribe("notification.created", refresh);
+    const unsubscribeUpdated = subscribe("notification.updated", refresh);
+    return () => {
+      unsubscribeCreated();
+      unsubscribeUpdated();
+    };
+  }, [userId, subscribe]);
 
   useEffect(() => {
     if (!itemMenu) return undefined;

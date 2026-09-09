@@ -349,9 +349,9 @@ describe("P0-3 configured categories", () => {
     expect(screen.getByRole("link", { name: /NAIL CARE/ })).toBeInTheDocument();
     // Only roots belong in the grid, and no retired name can appear.
     expect(screen.queryByRole("link", { name: /EAU DE PARFUM/ })).toBeNull();
-    // Only configured roots reach the grid.
-    const gridElement = document.querySelector(".storefront-category-grid");
-    expect(gridElement.querySelectorAll("a")).toHaveLength(2);
+    // Only configured roots reach the carousel.
+    const track = document.querySelector(".storefront-category-track");
+    expect(track.querySelectorAll("a")).toHaveLength(2);
   });
 });
 

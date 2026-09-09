@@ -16,6 +16,7 @@ import {
   successToast,
 } from "../utils/mutationFeedback.js";
 import { isVersionConflict } from "../services/api.js";
+import AdminIcon from "./AdminIcon.jsx";
 import ConfirmActionDialog from "./ConfirmActionDialog.jsx";
 import SortableHandle from "./SortableHandle.jsx";
 import { MAX_IMAGES, sourceFileError } from "../utils/productImages.js";
@@ -751,7 +752,7 @@ const ProductImageManager = forwardRef(function ProductImageManager(
 
   return (
     <section
-      className="admin-panel product-images-panel"
+      className="product-images-panel"
       aria-labelledby="product-images-heading"
       aria-describedby="product-images-count"
     >
@@ -1030,7 +1031,7 @@ const ProductImageManager = forwardRef(function ProductImageManager(
                             )
                           }
                         >
-                          ⋮
+                          <AdminIcon name="more-vertical" />
                         </button>
                         {openMenuId === image.id ? (
                           <div className="media-modal-menu" role="menu">

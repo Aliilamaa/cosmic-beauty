@@ -33,6 +33,13 @@ export function useDialogBehaviour({
   function handleKeyDown(event) {
     if (event.key === "Escape") {
       event.preventDefault();
+      /* React synthetic events bubble through the React tree, not the DOM
+         tree -- so a sub-modal rendered as a JSX descendant of a drawer (its
+         portal target is document.body, but its React parent is still the
+         drawer) would otherwise also trigger the drawer's own onKeyDown for
+         the same Escape press, closing both instead of just the topmost
+         dialog. */
+      event.stopPropagation();
       if (!disabled) onClose();
       return;
     }
@@ -44,6 +51,7 @@ export function useDialogBehaviour({
         event.preventDefault();
         return;
       }
+      event.stopPropagation();
       const first = controls[0],
         last = controls.at(-1);
       if (event.shiftKey && document.activeElement === first) {

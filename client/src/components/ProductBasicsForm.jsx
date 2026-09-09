@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from "react";
 import FormField from "./FormField.jsx";
 import CurrencyInput from "./CurrencyInput.jsx";
 
@@ -6,6 +7,21 @@ import CurrencyInput from "./CurrencyInput.jsx";
    submitting them by id -- the grouping is visual, the submission is not
    split. No field, handler, validation binding or payload shape changed
    here; only the arrangement did. */
+
+/* Small, dependency-free autosize: height tracks content exactly, so typing
+   grows it and deleting shrinks it back toward the CSS min-height floor.
+   Resetting to "auto" before measuring is required -- otherwise scrollHeight
+   only ever reports the larger of the two, and the textarea can grow but
+   never shrink. Runs on every value change, including the initial render, so
+   existing content sizes correctly the moment Edit opens. */
+function useAutosizeTextarea(ref, value) {
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    node.style.height = "auto";
+    node.style.height = `${node.scrollHeight}px`;
+  }, [ref, value]);
+}
 
 export default function ProductBasicsForm({
   form,
@@ -23,6 +39,8 @@ export default function ProductBasicsForm({
   const categoryNames = new Map(
     categories.map((category) => [category.id, category.name])
   );
+  const descriptionRef = useRef(null);
+  useAutosizeTextarea(descriptionRef, form.description);
   function field(key) {
     return {
       value: form[key] ?? "",
@@ -160,29 +178,12 @@ export default function ProductBasicsForm({
               </FormField>
             ) : null}
           </div>
+          {/* Low-stock threshold is no longer edited here -- Inventory owns
+              threshold management. `form.simpleLowStockThreshold` stays in
+              form state untouched (still initialized from the product, still
+              sent unchanged on save), so removing this field cannot clear or
+              alter a product's existing threshold. */}
           <div className="form-columns-2">
-            {showProductInventory ? (
-              <FormField label="Low-stock threshold">
-                <input
-                  type="number"
-                  min="0"
-                  step="1"
-                  value={form.simpleLowStockThreshold ?? ""}
-                  onChange={(event) =>
-                    setForm({
-                      ...form,
-                      simpleLowStockThreshold:
-                        event.target.value === ""
-                          ? null
-                          : Number(event.target.value),
-                    })
-                  }
-                />
-                <small className="block-muted">
-                  Get notified when stock is at or below this quantity.
-                </small>
-              </FormField>
-            ) : null}
             <FormField
               label="Set & Bundles"
               error={issue("setType")?.message}
@@ -211,17 +212,29 @@ export default function ProductBasicsForm({
                   : "Group this product with other items as a set or bundle."}
               </small>
             </FormField>
+            {/* A plain <label> has no label row and no hint row, which is
+                what made it read as crooked/detached beside a FormField --
+                the invisible spacer gives it the same three-row rhythm
+                (label / control / hint) as its neighbour. */}
+            <div className="form-field checkbox-field-aligned">
+              <span aria-hidden="true">&nbsp;</span>
+              {/* Text first, checkbox second -- the control reads
+                  "Featured product [x]" left to right, so DOM order matches
+                  visual order rather than being reversed in CSS. The input
+                  is still inside the <label>, so its accessible name and its
+                  click target are unchanged. */}
+              <label className="checkbox-field">
+                <span>Featured product</span>
+                <input
+                  type="checkbox"
+                  checked={form.isFeatured || false}
+                  onChange={(e) =>
+                    setForm({ ...form, isFeatured: e.target.checked })
+                  }
+                />
+              </label>
+            </div>
           </div>
-          <label className="checkbox-field">
-            <input
-              type="checkbox"
-              checked={form.isFeatured || false}
-              onChange={(e) =>
-                setForm({ ...form, isFeatured: e.target.checked })
-              }
-            />{" "}
-            Featured product
-          </label>
         </div>
       </section>
 
@@ -248,21 +261,24 @@ export default function ProductBasicsForm({
               label's own text and break the association by name. */}
           <div className="editor-card-body">
             <FormField label="Description">
-              <textarea maxLength="10000" rows="8" {...field("description")} />
+              <textarea
+                ref={descriptionRef}
+                className="product-description-field"
+                maxLength="10000"
+                rows="3"
+                {...field("description")}
+              />
             </FormField>
             <small className="editor-textarea-count">
               Characters: {(form.description ?? "").length}
             </small>
           </div>
-          <FormField label="Ingredients (optional)">
-            <textarea maxLength="10000" rows="4" {...field("ingredients")} />
-          </FormField>
-          <FormField label="How to Use (optional)">
-            <textarea maxLength="10000" rows="4" {...field("howToUse")} />
-          </FormField>
-          <FormField label="Warnings (optional)">
-            <textarea maxLength="10000" rows="4" {...field("warnings")} />
-          </FormField>
+          {/* Ingredients / How to Use / Warnings are no longer edited here --
+              Description now carries the customer-facing text instead.
+              `form.ingredients`/`howToUse`/`warnings` stay in form state
+              untouched (still initialized from the product, still sent
+              unchanged on save), so removing these fields cannot clear or
+              alter a product's existing stored values. */}
         </div>
       </section>
     </form>

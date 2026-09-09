@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import BackToOverviewLink from "../components/BackToOverviewLink.jsx";
 import OrderStatusBadge from "../components/OrderStatusBadge.jsx";
+import { useRealtime } from "../hooks/useRealtime.js";
 import * as ordersApi from "../services/adminOrdersApi.js";
+import { formatDisplayOrderNumber } from "../utils/orderDisplay.js";
 import { centsToDollars } from "../utils/money.js";
 import {
   ORDER_STATUS_VALUES,
@@ -12,7 +14,7 @@ import {
   paymentStatusLabel,
 } from "../utils/orderLabels.js";
 
-const LIMIT = 25;
+const LIMIT = 10;
 const money = (value) => `USD ${centsToDollars(value)}`;
 
 export default function AdminOrdersPage() {
@@ -36,6 +38,30 @@ export default function AdminOrdersPage() {
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
   const sequence = useRef(0);
+  // Set right before a WS-triggered retry and read (then cleared) at the
+  // start of the fetch effect below, so that one refetch skips the loading
+  // flash while every user-triggered one (filter, page, manual Retry) still
+  // shows it.
+  const silentRefresh = useRef(false);
+  const { subscribe } = useRealtime();
+
+  // A push signal only ever means "refetch" -- the socket carries no order
+  // data of its own, so bumping the existing debounced-fetch trigger is the
+  // whole integration.
+  useEffect(() => {
+    const unsubscribeCreated = subscribe("order.created", () => {
+      silentRefresh.current = true;
+      setRetry((count) => count + 1);
+    });
+    const unsubscribeUpdated = subscribe("order.updated", () => {
+      silentRefresh.current = true;
+      setRetry((count) => count + 1);
+    });
+    return () => {
+      unsubscribeCreated();
+      unsubscribeUpdated();
+    };
+  }, [subscribe]);
 
   // Consume the URL's status/paymentStatus once: they seed the initial
   // filters (from the Overview stat cards) but must not fight the filter
@@ -60,8 +86,10 @@ export default function AdminOrdersPage() {
 
   useEffect(() => {
     const request = ++sequence.current;
+    const silent = silentRefresh.current;
+    silentRefresh.current = false;
     const timer = setTimeout(() => {
-      setLoading(true);
+      if (!silent) setLoading(true);
       ordersApi
         .listOrders({ ...filters, page, limit: LIMIT })
         .then(
@@ -99,7 +127,7 @@ export default function AdminOrdersPage() {
   }
 
   return (
-    <section className="panel admin-orders-page" aria-labelledby="orders-title">
+    <section className="panel admin-orders-page admin-wide" aria-labelledby="orders-title">
       <BackToOverviewLink />
       <div className="section-heading">
         <div>
@@ -172,7 +200,7 @@ export default function AdminOrdersPage() {
             <caption className="sr-only">Orders, newest first.</caption>
             <thead>
               <tr>
-                <th scope="col">Tracking ID</th>
+                <th scope="col">Order</th>
                 <th scope="col">Customer</th>
                 <th scope="col">Placed</th>
                 <th scope="col">Total</th>
@@ -191,7 +219,9 @@ export default function AdminOrdersPage() {
                       className="admin-order-tracking admin-id-chip"
                       to={`/admin/orders/${order.id}`}
                     >
-                      {order.trackingId}
+                      {order.displayOrderNumber
+                        ? formatDisplayOrderNumber(order.displayOrderNumber)
+                        : order.trackingId}
                     </Link>
                   </td>
                   <td

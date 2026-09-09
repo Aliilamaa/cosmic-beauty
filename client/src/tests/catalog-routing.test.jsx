@@ -67,7 +67,7 @@ describe("catalog routes", () => {
           stockState: "sold_out",
           featured: "true",
           page: 1,
-          pageSize: 25,
+          pageSize: 10,
         })
       )
     );

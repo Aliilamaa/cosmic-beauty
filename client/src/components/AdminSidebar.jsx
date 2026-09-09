@@ -1,4 +1,5 @@
-import { NavLink } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { NavLink, useLocation } from "react-router-dom";
 import AdminIcon from "./AdminIcon.jsx";
 import { useAuth } from "../hooks/useAuth.js";
 
@@ -49,9 +50,59 @@ const GROUPS = [
   },
 ];
 
+/* Mobile-only: on desktop every group stays permanently expanded, matching
+   the (unguarded) window.matchMedia calls elsewhere in the app -- jsdom has
+   no matchMedia, so this defaults to "desktop" rather than throwing in
+   tests that don't mock it. */
+function useCollapsibleNav() {
+  const [isMobile, setIsMobile] = useState(false);
+  useEffect(() => {
+    const media = window.matchMedia?.("(max-width: 900px)");
+    if (!media) return undefined;
+    const update = () => setIsMobile(media.matches);
+    update();
+    media.addEventListener?.("change", update);
+    return () => media.removeEventListener?.("change", update);
+  }, []);
+  return isMobile;
+}
+
+function groupMatchesPath(group, pathname) {
+  return group.links.some(([to, , , end]) =>
+    end ? pathname === to : pathname.startsWith(to)
+  );
+}
+
 export default function AdminSidebar({ open, onNavigate, onLogout }) {
   const { user } = useAuth(),
     isAdmin = user?.role === "admin";
+  const location = useLocation();
+  const isMobile = useCollapsibleNav();
+  const [openGroups, setOpenGroups] = useState(() => new Set());
+
+  // The group containing the current route opens automatically, on mount
+  // and on every subsequent route change -- a manually-opened group is
+  // never closed by this, only the active one is guaranteed open.
+  useEffect(() => {
+    const activeGroup = GROUPS.find(
+      (group) => group.label && groupMatchesPath(group, location.pathname)
+    );
+    if (!activeGroup) return;
+    setOpenGroups((current) =>
+      current.has(activeGroup.label)
+        ? current
+        : new Set(current).add(activeGroup.label)
+    );
+  }, [location.pathname]);
+
+  function toggleGroup(label) {
+    setOpenGroups((current) => {
+      const next = new Set(current);
+      if (next.has(label)) next.delete(label);
+      else next.add(label);
+      return next;
+    });
+  }
 
   const renderLink = ([to, label, icon, end]) => (
     <NavLink
@@ -81,14 +132,43 @@ export default function AdminSidebar({ open, onNavigate, onLogout }) {
         <span className="admin-sidebar-wordmark">Cosmic Beauty</span>
       </div>
       <nav className="admin-sidebar-nav">
-        {GROUPS.filter((group) => !group.adminOnly || isAdmin).map((group) => (
-          <div className="admin-nav-group" key={group.label ?? "primary"}>
-            {group.label ? (
-              <span className="admin-nav-group-label">{group.label}</span>
-            ) : null}
-            {group.links.map(renderLink)}
-          </div>
-        ))}
+        {GROUPS.filter((group) => !group.adminOnly || isAdmin).map((group) => {
+          const collapsible = isMobile && !!group.label;
+          const isOpen = !collapsible || openGroups.has(group.label);
+          const sectionId = group.label
+            ? `admin-nav-group-${group.label.toLowerCase()}`
+            : undefined;
+          return (
+            <div className="admin-nav-group" key={group.label ?? "primary"}>
+              {group.label ? (
+                collapsible ? (
+                  <button
+                    type="button"
+                    className="admin-nav-group-label admin-nav-group-toggle"
+                    aria-expanded={isOpen}
+                    aria-controls={sectionId}
+                    onClick={() => toggleGroup(group.label)}
+                  >
+                    {group.label}
+                    <AdminIcon
+                      name="chevron"
+                      className={`admin-nav-group-chevron ${
+                        isOpen ? "is-open" : ""
+                      }`}
+                    />
+                  </button>
+                ) : (
+                  <span className="admin-nav-group-label">{group.label}</span>
+                )
+              ) : null}
+              {isOpen ? (
+                <div id={sectionId} className="admin-nav-group-links">
+                  {group.links.map(renderLink)}
+                </div>
+              ) : null}
+            </div>
+          );
+        })}
       </nav>
       <button type="button" className="admin-sidebar-logout" onClick={onLogout}>
         <AdminIcon name="logout" />

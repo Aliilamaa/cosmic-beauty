@@ -101,7 +101,10 @@
   min-height: 100dvh;
 }
 
-/* ------------------------------------------------------------ sidebar */
+/* ------------------------------------------------------------ sidebar
+   Dark plum surface with white text -- was a pale rail with a colour-only
+   active state. The focus ring and active indicator are re-toned for this
+   background rather than inherited from the light-surface defaults. */
 .admin-sidebar {
   width: var(--admin-rail);
   flex: 0 0 var(--admin-rail);
@@ -109,9 +112,9 @@
   flex-direction: column;
   gap: var(--space-5);
   padding: var(--space-5) var(--space-4);
-  color: var(--text);
-  background: var(--surface);
-  border-right: 1px solid var(--border);
+  color: var(--cream-200);
+  background: var(--plum-900);
+  border-right: 1px solid var(--plum-800);
 }
 .admin-sidebar-brand {
   display: flex;
@@ -126,14 +129,14 @@
   display: grid;
   place-items: center;
   border-radius: 10px;
-  color: var(--action-text);
-  background: var(--action);
+  color: var(--plum-900);
+  background: var(--cream-200);
   font-size: var(--text-xs);
   font-weight: var(--weight-bold);
   letter-spacing: 0.04em;
 }
 .admin-sidebar-wordmark {
-  color: var(--action);
+  color: var(--cream-100);
   font-family: var(--font-display);
   font-size: var(--text-md);
   white-space: nowrap;
@@ -152,11 +155,44 @@
 }
 .admin-nav-group-label {
   padding: 0 var(--space-3) var(--space-1);
-  color: var(--text-muted);
+  color: var(--cream-300);
   font-size: var(--text-2xs);
   font-weight: var(--weight-bold);
   letter-spacing: 0.1em;
   text-transform: uppercase;
+}
+/* Mobile-only collapsible group heading. Desktop never renders this as a
+   button (see AdminSidebar.jsx), so no media guard is needed here beyond
+   the >=44px touch target, which only matters where the button exists. */
+.admin-nav-group-toggle {
+  width: 100%;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.admin-nav-group-chevron {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  transform: rotate(90deg);
+  transition: transform var(--duration-fast) var(--ease-standard);
+}
+.admin-nav-group-chevron.is-open {
+  transform: rotate(-90deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .admin-nav-group-chevron {
+    transition: none;
+  }
+}
+.admin-nav-group-links {
+  display: grid;
+  gap: 2px;
 }
 .admin-nav-link {
   position: relative;
@@ -166,21 +202,22 @@
   gap: var(--space-3);
   padding: 0 var(--space-3);
   border-radius: 10px;
-  color: var(--text-muted);
+  color: var(--cream-200);
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
   text-decoration: none;
   transition: background var(--duration-fast) var(--ease-standard);
 }
 .admin-nav-link:hover {
-  color: var(--text);
-  background: var(--neutral-100);
+  color: var(--neutral-0);
+  background: rgb(255 255 255 / 10%);
 }
-/* Active is weight plus a plum rail plus a tinted ground, never colour on
-   its own, which is all the old sidebar had. */
+/* Active is weight plus a filled pill plus a left rail, never colour on its
+   own. The pill uses a lighter plum than the sidebar ground so it reads in
+   greyscale, not just by hue. */
 .admin-nav-link.is-active {
-  color: var(--action);
-  background: var(--action-quiet-surface);
+  color: var(--neutral-0);
+  background: var(--plum-600);
   font-weight: var(--weight-semibold);
 }
 .admin-nav-link.is-active::before {
@@ -191,12 +228,17 @@
   width: 3px;
   height: 20px;
   border-radius: 0 3px 3px 0;
-  background: var(--action);
+  background: var(--cream-200);
   transform: translateY(-50%);
 }
 .admin-nav-link .admin-icon {
   flex: 0 0 auto;
-  opacity: 0.85;
+  opacity: 0.9;
+}
+/* Re-toned for the plum ground: --focus-ring (plum-500) does not clear 3:1
+   against plum-900. */
+.admin-sidebar :where(a, button):focus-visible {
+  outline-color: var(--cream-200);
 }
 .admin-icon {
   width: 18px;
@@ -209,17 +251,17 @@
   align-items: center;
   gap: var(--space-3);
   padding: 0 var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--plum-700);
   border-radius: 10px;
-  color: var(--text-muted);
+  color: var(--cream-200);
   background: transparent;
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
 }
 .admin-sidebar-logout:hover {
-  color: var(--danger-600);
-  border-color: var(--danger-border);
-  background: var(--danger-surface);
+  color: var(--neutral-0);
+  border-color: var(--danger-600);
+  background: rgb(162 47 59 / 25%);
 }
 
 /* ------------------------------------------------------------- topbar */
@@ -339,7 +381,7 @@
      element into being a scroll container at all; the document scrolls. */
   overflow-x: clip;
   overflow-y: visible;
-  padding: var(--space-6);
+  padding: var(--space-6) var(--gutter-admin);
 }
 .admin-page,
 .admin-content > .panel,
@@ -349,10 +391,13 @@
   width: min(var(--width-content), 100%);
   margin-inline: auto;
 }
-/* Data-dense surfaces earn more room than a form does. */
+/* Data-dense surfaces earn more room than a form does -- through 1920px,
+   per the large-screen width amendment. The cap only engages on ultrawide
+   displays; at 1920 the rail (248px) plus gutters leaves less than 1920px
+   of content width, so this stays gutter-bound rather than max-width-bound. */
 .admin-content > .admin-wide,
 .admin-content > .admin-wide.panel {
-  width: min(var(--width-wide), 100%);
+  width: min(var(--width-data), 100%);
 }
 
 /* ----------------------------------------------------------- surfaces */
@@ -1212,6 +1257,39 @@
   width: 72px;
   height: 72px;
 }
+/* Edit-drawer title row: thumbnail immediately left of the product name,
+   both vertically centred on one line. Status badge and the lifecycle menu
+   stay where they already were, in .dialog-header-actions below this row --
+   only the thumbnail moves, out of that row and into the title. */
+.product-editor-drawer-title {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 0.6rem;
+}
+.product-editor-drawer-thumb {
+  flex: 0 0 auto;
+}
+/* Big enough for the artwork to actually be recognisable next to the title,
+   not a favicon. Shrinks on a narrow drawer so it never crowds the name. */
+.product-editor-drawer-thumb .product-thumbnail,
+.product-editor-drawer-thumb .product-thumbnail-placeholder {
+  width: 60px;
+  height: 60px;
+  border-radius: 0.5rem;
+}
+@media (max-width: 700px) {
+  .product-editor-drawer-thumb .product-thumbnail,
+  .product-editor-drawer-thumb .product-thumbnail-placeholder {
+    width: 48px;
+    height: 48px;
+  }
+}
+.product-editor-drawer-title-text {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .product-thumbnail-placeholder {
   display: grid;
   place-items: center;
@@ -1488,6 +1566,11 @@
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-weight: 700;
 }
+/* Bare <Link>, so it fell through to the UA underline. The focus ring
+   (base.css) is untouched -- only the resting underline is removed. */
+.admin-products-table a {
+  text-decoration: none;
+}
 .admin-revenue-months {
   display: flex;
   flex-wrap: wrap;
@@ -1666,14 +1749,6 @@
 .admin-overview-side {
   display: grid;
   gap: 1.25rem;
-}
-.admin-overview-table {
-  min-width: 640px;
-}
-.admin-overview-table td,
-.admin-overview-table th {
-  vertical-align: top;
-  white-space: nowrap;
 }
 .admin-overview-table a {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -1869,6 +1944,23 @@
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-weight: 700;
 }
+/* No desktop rule existed for this cell at all -- the method label and the
+   payment-status chip only had a whitespace text node between them. */
+.admin-order-payment-cell {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+/* Timestamp moves to the far right on Revenue only -- Transactions keeps its
+   original column order. The mobile record view stacks cells in DOM order
+   regardless, so this alignment only applies above that breakpoint. */
+@media (min-width: 901px) {
+  .admin-revenue-timestamp-col {
+    text-align: right;
+    white-space: nowrap;
+  }
+}
 .admin-revenue-breakdown-wrap:focus-visible,
 .admin-revenue-table-wrap:focus-visible {
   outline: 3px solid #8d627b;
@@ -1965,6 +2057,18 @@
 .form-columns > * {
   flex: 1;
 }
+/* Featured Product beside Set & Bundles: the invisible label-height spacer
+   plus a 42px-tall control row give the checkbox the same label/control
+   rhythm as its FormField neighbour, so the two align on desktop instead of
+   the checkbox floating between rows. */
+.checkbox-field-aligned {
+  display: flex;
+  flex-direction: column;
+}
+.checkbox-field-aligned .checkbox-field {
+  min-height: 42px;
+  margin-bottom: 0;
+}
 .checkbox-field {
   display: flex;
   align-items: center;
@@ -1974,6 +2078,51 @@
 .checkbox-field input,
 .check-list input {
   width: auto;
+}
+/* base.css's shared input rule (width, border, border-radius, padding) is
+   built for text controls -- a checkbox inheriting a 0.75rem padding box and
+   a bordered/rounded frame renders as a big squarish button instead of a
+   normal ~18px checkbox. Reset those specifically for the checkbox itself;
+   the clickable row around it (`.checkbox-field`) stays full-height for
+   accessibility. */
+/* Belt-and-suspenders for the Featured Product checkbox specifically: the
+   plain `.checkbox-field` rule above states the same row layout, but the
+   rendered result kept showing the checkbox and its text stacked on separate
+   lines despite that rule being present in the stylesheet -- something in
+   the live cascade was still winning `display` for this one instance. This
+   scoped, `!important` rule pins the row layout at a specificity nothing
+   else in this file can outrank, so the checkbox and "Featured product"
+   render on one line no matter what was overriding it before. */
+.product-basics-card .checkbox-field-aligned .checkbox-field {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  justify-content: flex-start;
+  gap: 0.5rem;
+}
+/* The label text must not wrap onto its own line under the checkbox -- that
+   stacking is the exact defect this block exists to prevent. */
+.product-basics-card .checkbox-field-aligned .checkbox-field > span {
+  white-space: nowrap;
+}
+.product-basics-card
+  .checkbox-field-aligned
+  .checkbox-field
+  input[type="checkbox"] {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+}
+.checkbox-field input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  flex: 0 0 auto;
+  padding: 0;
+  border-radius: 4px;
+  accent-color: var(--action);
 }
 .repeat-row {
   margin-bottom: 0.7rem;
@@ -2366,6 +2515,10 @@
   max-height: calc(100vh - 2rem);
   max-height: calc(100dvh - 2rem);
   overflow: hidden;
+}
+/* The media modal only -- Options and Variants keep the full 900px. */
+.dialog-wide.dialog-media {
+  width: min(760px, 100%);
 }
 .activation-errors {
   padding: 1rem;
@@ -3478,12 +3631,24 @@
 .admin-overview > .status-region:empty {
   display: none;
 }
+/* Two operational columns is the default across tablet/phone widths (700px
+   down to the very-narrow override below); >=1200px goes to four, per the
+   explicit media queries after this rule. auto-fit's column count silently
+   changes with every few pixels of container width -- that unpredictability
+   was the actual bug (a laptop width landing on a column count nothing was
+   designed for). Explicit counts per range instead. */
 .admin-stat-row {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(232px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-4);
 }
 .admin-stat-card {
+  /* The grid item's default min-width is auto (its content's max-content
+     size), which can force the item -- and so the whole row -- wider than
+     its track. .admin-content clips overflow-x, so that surfaced as a
+     "missing" second card rather than a scrollbar. This is what actually
+     lets the card shrink to its track. */
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: var(--space-4);
@@ -3504,6 +3669,11 @@ a.admin-stat-card:hover {
   box-shadow: var(--elevation-2);
 }
 .admin-stat-card.is-primary {
+  /* Spans every column of whatever grid-template-columns is active --
+     correct at 2 columns (spec: "Revenue spans the 2-column width") and at
+     1 column. The >=1200px rule below narrows this to span 2 of 4, which is
+     the one width where Revenue must NOT take the full row. */
+  grid-column: 1 / -1;
   color: var(--action-text);
   border-color: var(--action);
   background: var(--action);
@@ -3560,12 +3730,20 @@ a.admin-stat-card:hover {
 .is-primary .admin-stat-detail {
   color: rgb(255 255 255 / 82%);
 }
+/* One rule for every card at every width, instead of a desktop size plus a
+   separate mobile-only override: the figure scales down smoothly as the
+   viewport narrows and never breaks -- overflow-wrap:anywhere was splitting
+   "USD 288.00" mid-digit under narrow columns; nowrap + ellipsis keeps it on
+   one line and truncates only in the genuinely-impossible case instead. */
 .admin-stat-figure {
-  font-size: var(--text-3xl);
+  font-size: clamp(1.4rem, 1.05rem + 1.4vw, var(--text-3xl));
   font-weight: var(--weight-bold);
   font-variant-numeric: tabular-nums;
   line-height: 1.1;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
 }
 .admin-stat-detail {
   color: var(--text-muted);
@@ -4026,6 +4204,54 @@ a.admin-stat-card:hover {
     justify-items: center;
   }
 }
+/* Overview stat row, large desktop: all five cards -- Revenue included --
+   share one row. At these widths a true 5-up track is only ~200-230px per
+   card (measured against --admin-rail + --gutter-admin at 1366-1536), which
+   the cards' desktop internal spacing was never sized for, so the card
+   internals are compacted here rather than dropping Revenue to its own row
+   (a full-width or double-width primary card here is what previously read
+   as an oversized banner under a cramped 2x2). Revenue's is-primary
+   grid-column reverts to a normal auto-placed track -- it is the fifth
+   equal column, not a spanning one. */
+@media (min-width: 1200px) {
+  .admin-stat-row {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  .admin-stat-card {
+    gap: var(--space-2);
+    min-height: 128px;
+    padding: var(--space-3);
+  }
+  .admin-stat-card.is-primary {
+    grid-column: auto;
+  }
+  .admin-stat-icon {
+    width: 40px;
+    height: 40px;
+    flex: 0 0 40px;
+  }
+  .admin-stat-icon .admin-icon {
+    width: 20px;
+    height: 20px;
+  }
+  /* A tighter cap than the shared clamp: at ~200px of card width even the
+     shared clamp's floor left "USD 288.00" too close to its column edge.
+     Still one line, never split mid-digit -- just a lower ceiling. */
+  .admin-stat-figure {
+    font-size: clamp(1rem, 0.8rem + 0.5vw, 1.35rem);
+  }
+  .admin-stat-detail {
+    font-size: 0.65rem;
+  }
+}
+/* Below this, two columns stop being genuinely readable; drop to one. The
+   .is-primary base rule (grid-column: 1 / -1) already spans whatever column
+   count is active, so Revenue needs no extra rule here. */
+@media (max-width: 359px) {
+  .admin-stat-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 @media (max-width: 1024px) {
   .admin-shell {
     --admin-rail: 216px;
@@ -4082,17 +4308,16 @@ a.admin-stat-card:hover {
   }
 }
 
-/* ------------------------------------------------- Overview, mobile
-   Root causes fixed here, not papered over:
-   - .admin-stat-row's minmax(232px,1fr) genuinely cannot fit two columns
-     under ~480px of content width, so auto-fit was correctly collapsing
-     to one column by its own math -- the fix is a real column count for
-     this width, not another minmax tweak.
+/* ------------------------------------------------- Overview, compact
+   (phone and small tablet, up to 699px -- the width band where the base
+   2-column .admin-stat-row needs a compact card body, not a different
+   column count):
    - The stat card itself was still the desktop icon-beside-text row at
      2-column width: a 68px icon plus var(--text-3xl) figures left too
      little room, so numbers were wrapping mid-digit. Rebuilt as a
-     compact column: small icon on top, label, then a figure that is
-     never allowed to wrap.
+     compact column: small icon on top, label, then the figure (sizing and
+     nowrap/ellipsis now come from the shared .admin-stat-figure rule
+     above, not a duplicate here).
    - .admin-overview-table carried min-width:640px and nowrap cells from
      the original desktop-only design, so .table-wrap's overflow-x:auto
      was faithfully giving a horizontally scrollable desktop table. It is
@@ -4100,9 +4325,8 @@ a.admin-stat-card:hover {
    - .admin-overview-stock-list li is a named-area grid (see the base
      rule above); mobile only needs to redeclare the areas so meta drops
      to its own full-width row instead of squeezing under the count. */
-@media (max-width: 600px) {
+@media (max-width: 699px) {
   .admin-stat-row {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--space-3);
   }
   .admin-stat-card {
@@ -4113,7 +4337,6 @@ a.admin-stat-card:hover {
     padding: var(--space-3);
   }
   .admin-stat-card.is-primary {
-    grid-column: 1 / -1;
     flex-direction: row;
     align-items: center;
   }
@@ -4140,16 +4363,6 @@ a.admin-stat-card:hover {
   }
   .admin-stat-title {
     font-size: var(--text-2xs);
-  }
-  /* The one hard rule: "124" must render as "124", never wrapped across
-     lines. Small cards get a smaller figure to guarantee the room; the
-     full-width Revenue card keeps its normal size. */
-  .admin-stat-card:not(.is-primary) .admin-stat-figure {
-    font-size: 1.6rem;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    max-width: 100%;
   }
   .admin-stat-card:not(.is-primary) .admin-stat-detail {
     display: none;
@@ -4299,21 +4512,27 @@ a.admin-stat-card:hover {
    Both tables forced `white-space: nowrap` on every cell and then set a
    780px / 1040px minimum, which guaranteed a horizontal scrollbar at any
    realistic width. Only the columns that genuinely must not break -- money,
-   dates, badges -- keep it now, so the tables fit the workspace. */
+   dates, badges -- keep it now, so the tables fit the workspace.
+   .admin-overview-table carried the same defect (a 640px min-width plus
+   blanket nowrap, in the legacy block above) and is fixed the same way. */
 .admin-orders-table,
-.admin-transactions-table {
+.admin-transactions-table,
+.admin-overview-table {
   min-width: 0;
 }
 .admin-orders-table td,
 .admin-orders-table th,
 .admin-transactions-table td,
-.admin-transactions-table th {
+.admin-transactions-table th,
+.admin-overview-table td,
+.admin-overview-table th {
   white-space: normal;
   vertical-align: middle;
 }
 .admin-orders-table .admin-order-tracking,
 .admin-transactions-table time,
 .admin-orders-table time,
+.admin-overview-table time,
 .admin-num,
 .admin-transaction-money,
 .admin-overview-money {
@@ -4589,34 +4808,11 @@ form.product-editor-column {
   .product-editor-grid.is-new-product .product-details-card .editor-card-head {
     margin-bottom: var(--space-3);
   }
-  .product-editor-grid.is-new-product
-    .product-details-card
-    > .editor-card-body {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--space-2) var(--space-3);
-  }
-  .product-editor-grid.is-new-product
-    .product-details-card
-    > .editor-card-body
-    > .editor-card-body,
-  .product-editor-grid.is-new-product
-    .product-details-card
-    > .editor-card-body
-    > .form-field:last-child {
-    grid-column: 1 / -1;
-  }
-  .product-editor-grid.is-new-product .product-details-card textarea {
-    height: 76px;
-    min-height: 76px;
-  }
-  .product-editor-grid.is-new-product
-    .product-details-card
-    > .editor-card-body
-    > .editor-card-body
-    textarea {
-    height: 96px;
-    min-height: 96px;
-  }
+  /* Description is the only field left in this card (Ingredients/How to
+     use/Warnings were removed) -- the two-column pairing and textarea
+     height overrides this block used to carry for four fields no longer
+     apply to one, and would otherwise fight the Description field's own
+     autosize height. */
 }
 
 /* ------------------------------------------------------------ the card */
@@ -4731,6 +4927,15 @@ form.product-editor-column {
 .editor-card textarea {
   min-height: 110px;
   resize: none;
+}
+/* Description only. Auto-grows from JS (ProductBasicsForm's
+   useAutosizeTextarea) rather than a drag handle -- resize:none removes the
+   handle, and overflow hidden keeps no scrollbar from flashing while the
+   height is being recalculated on each keystroke. */
+.editor-card textarea.product-description-field {
+  min-height: 68px;
+  resize: none;
+  overflow: hidden;
 }
 .editor-textarea-count {
   justify-self: end;
@@ -5003,7 +5208,7 @@ form.product-editor-column {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-3);
+  gap: var(--space-2);
 }
 .media-modal-tabs {
   display: inline-flex;
@@ -5039,8 +5244,8 @@ form.product-editor-column {
 }
 .media-modal-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-  gap: var(--space-3);
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: var(--space-2);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -5063,7 +5268,7 @@ form.product-editor-column {
 .media-modal-card img {
   display: block;
   width: 100%;
-  height: 110px;
+  height: 88px;
   object-fit: cover;
 }
 .media-modal-card-alt {
@@ -5167,12 +5372,27 @@ form.product-editor-column {
 }
 .media-modal-section {
   display: grid;
-  gap: var(--space-3);
+  gap: var(--space-2);
 }
 
 /* ------------------------------------------------- editor responsive */
 @media (max-width: 1024px) {
   .product-editor-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+/* The drawer's own width (~720px) is narrower than the 1024px breakpoint
+   above assumes, at viewports where that media query does not apply -- so
+   this stacks the grid unconditionally rather than by viewport width. */
+.product-editor-drawer .product-editor-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+/* The drawer's mobile width tier (<=768px viewport, per AdminDrawer.is-wide)
+   is ~420px -- too narrow for two form columns even though the page-level
+   breakpoint for that doesn't kick in until 480px. */
+@media (max-width: 768px) {
+  .product-editor-drawer .form-columns-2,
+  .product-editor-drawer .form-columns-3 {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -7909,7 +8129,7 @@ form.product-editor-column {
 }
 .brand-logo-upload:has(input:disabled) {
   color: var(--disabled-text);
-  cursor: not-allowed;
+  cursor: default;
 }
 .brand-logo-remove {
   min-height: 34px;
@@ -8065,6 +8285,11 @@ form.product-editor-column {
    under the id it belongs to. */
 .admin-order-placed {
   margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+.admin-order-tracking-id {
+  margin: 0.15rem 0 0;
   color: var(--text-muted);
   font-size: var(--text-xs);
 }

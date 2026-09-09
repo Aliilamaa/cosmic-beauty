@@ -17,8 +17,9 @@ import {
   storefrontSqlForProductAlias,
 } from "../utils/storefrontPricingSql.js";
 import { createRecommendationService } from "./recommendationService.js";
+import { categoryDescendantIdsSql } from "../utils/catalogCategorySql.js";
 
-const FEATURED_LIMIT = 5;
+const HERO_SLIDE_LIMIT = 5;
 const DISCOVERY_LIMIT = 10;
 const DEFAULT_PAGE_SIZE = 24;
 const MAX_PAGE_SIZE = 48;
@@ -292,16 +293,17 @@ export function createStorefrontService({ pool, random = Math.random }) {
       isFeatured: row.is_featured,
       firstPublishedAt: row.first_published_at,
     }));
-    const featuredProducts = products
-      .filter((product) => product.isFeatured)
-      .slice(0, FEATURED_LIMIT);
+    // Featured is an Admin-controlled label, not a fixed-size merchandising
+    // slot. Preserve the eligible query's deterministic order and return every
+    // matching product so the landing carousel can render the complete set.
+    const featuredProducts = products.filter((product) => product.isFeatured);
     const discoveryProducts = shuffle(products, random).slice(
       0,
       DISCOVERY_LIMIT
     );
     const heroSlides = products
       .filter((product) => product.primaryImage)
-      .slice(0, FEATURED_LIMIT)
+      .slice(0, HERO_SLIDE_LIMIT)
       .map(({ slug, name, primaryImage }) => ({ slug, name, primaryImage }));
 
     const categoryRows = categoryResult.rows;
@@ -446,16 +448,9 @@ export function createStorefrontService({ pool, random = Math.random }) {
         if (!selectedCategory) conditions.push("false");
         else {
           const categoryId = parameter(selectedCategory.id);
-          conditions.push(`product.category_id IN (
-          WITH RECURSIVE descendants AS (
-            SELECT id FROM catalog_categories WHERE id=${categoryId} AND is_active
-            UNION ALL
-            SELECT child.id FROM catalog_categories child
-            JOIN descendants parent ON child.parent_id=parent.id
-            WHERE child.is_active
-          )
-          SELECT id FROM descendants
-        )`);
+          conditions.push(
+            `product.category_id IN (${categoryDescendantIdsSql(categoryId, { activeOnly: true })})`
+          );
         }
       }
       if (filters.brand) {

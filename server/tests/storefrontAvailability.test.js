@@ -69,16 +69,18 @@ test("every product view is fed a computed availability column", () => {
     );
 });
 
-test("the sold-out filtering rules are untouched on every public route", () => {
-  // Landing, Shop and detail each refuse to return a product at or below zero,
-  // and Complete the Look and Similar Products do the same with an alias.
+test("sold-out products remain addressable while discovery guards stay intact", () => {
+  // Landing and the two Shop-filter summaries remain in-stock discovery
+  // surfaces. Product detail intentionally has no availability guard so a
+  // live sold-out product remains addressable, and related/recommended rows
+  // continue to filter through their explicit aliases.
   const guards = SERVICE_SOURCE.match(
     /PUBLIC_AVAILABLE_QUANTITY_SQL\}\)\s*>\s*0/g
   );
   assert.equal(
     guards.length,
-    5,
-    "landing, shop, detail and the two price-range guards still filter"
+    3,
+    "landing and the two Shop-filter summaries still filter"
   );
   for (const alias of ["related", "candidate"])
     assert.ok(

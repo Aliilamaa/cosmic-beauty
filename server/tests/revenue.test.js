@@ -42,6 +42,7 @@ const ENTRY_ROW = {
   type: "payment",
   order_id: "11111111-1111-4111-8111-111111111111",
   order_tracking_id_snapshot: "CB-0123456789ABCDEFGHJK",
+  order_number: "12",
   occurred_at: "2026-08-14T12:04:11.000Z",
   payment_method: "cash_on_delivery",
   amount_cents: "6000",
@@ -124,6 +125,7 @@ test("Revenue entries expose no internal Transaction identifiers", async () => {
   assert.deepEqual(Object.keys(entries[0]).sort(), [
     "amountReceivedCents",
     "deliveryFeeCents",
+    "displayOrderNumber",
     "occurredAt",
     "orderId",
     "paymentMethod",

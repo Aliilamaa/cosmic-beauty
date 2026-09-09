@@ -1,4 +1,5 @@
 import { config as loadEnvironment } from "dotenv";
+import { createServer as createHttpServer } from "node:http";
 import { createApp } from "./app.js";
 import { createPool } from "./config/db.js";
 import { loadConfig } from "./config/env.js";
@@ -12,6 +13,8 @@ import { createConsoleEmailProvider } from "./services/consoleEmailProvider.js";
 import { createEmailPayloadCrypto } from "./utils/emailPayloadCrypto.js";
 import { createEmailDeliveryService } from "./services/emailDeliveryService.js";
 import { startEmailDeliveryWorker } from "./services/emailDeliveryWorker.js";
+import { createRealtimeWebSocketServer } from "./realtime/webSocketServer.js";
+import { SESSION_COOKIE_NAME } from "./controllers/adminAuthController.js";
 
 async function startServer() {
   loadEnvironment();
@@ -89,7 +92,16 @@ async function startServer() {
     });
   }
 
-  const server = app.listen(config.port, () => {
+  const server = createHttpServer(app);
+  const realtimeServer = createRealtimeWebSocketServer({
+    server,
+    publisher: app.locals.realtime.publisher,
+    clientUrl: config.clientUrl,
+    sessionCookieName: SESSION_COOKIE_NAME,
+    authenticateSession: app.locals.realtime.authenticateSession,
+    validateSession: app.locals.realtime.validateSession,
+  });
+  server.listen(config.port, () => {
     console.log(
       `Cosmic Beauty server running on http://localhost:${config.port}`
     );
@@ -103,6 +115,7 @@ async function startServer() {
     }
 
     isShuttingDown = true;
+    realtimeServer.close();
     stopMaintenance();
     stopEmailWorker();
     console.log(`${signal} received. Shutting down Cosmic Beauty server.`);

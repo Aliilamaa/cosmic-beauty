@@ -10,7 +10,6 @@ import {
   assertImageStorageAdapter,
   createStorageKey,
 } from "./imageStorageAdapter.js";
-import { PUBLIC_AVAILABLE_QUANTITY_SQL } from "../utils/storefrontAvailabilitySql.js";
 
 const MAX_IMAGES = 6;
 const IMAGE_LOCK_NAMESPACE = 20260823;
@@ -122,7 +121,27 @@ async function consumeTemporaryUpload(file, operation) {
   return result;
 }
 
-export function createCatalogImageService({ pool, imageStorage }) {
+export function createCatalogImageService({
+  pool,
+  imageStorage,
+  realtimePublisher = null,
+}) {
+  function publishProductMediaChange(productId, version) {
+    if (!realtimePublisher) return;
+    try {
+      realtimePublisher.publishAdmin("product.updated", {
+        entityId: productId,
+        version,
+      });
+      realtimePublisher.publishPublic("product.storefront_changed", {
+        entityId: productId,
+        version,
+      });
+    } catch (error) {
+      console.error("Failed to publish committed media event:", error.message);
+    }
+  }
+
   assertImageStorageAdapter(imageStorage);
 
   async function reserveStorageKeys(keys) {
@@ -367,6 +386,7 @@ export function createCatalogImageService({ pool, imageStorage }) {
       });
       await clearStorageReservations(client, newKeys);
       await client.query("COMMIT");
+      publishProductMediaChange(productId, productVersion);
       return { image: imageView(result.rows[0]), productVersion };
     } catch (error) {
       if (client) await client.query("ROLLBACK").catch(() => {});
@@ -488,6 +508,7 @@ export function createCatalogImageService({ pool, imageStorage }) {
       });
       await clearStorageReservations(client, newKeys);
       await client.query("COMMIT");
+      publishProductMediaChange(productId, productVersion);
       return { image: imageView(result.rows[0]), productVersion };
     } catch (error) {
       if (client) await client.query("ROLLBACK").catch(() => {});
@@ -566,6 +587,7 @@ export function createCatalogImageService({ pool, imageStorage }) {
         targetId: productId,
       });
       await client.query("COMMIT");
+      publishProductMediaChange(productId, productVersion);
       return { productVersion };
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
@@ -675,6 +697,7 @@ export function createCatalogImageService({ pool, imageStorage }) {
         metadata: { imageId },
       });
       await client.query("COMMIT");
+      publishProductMediaChange(productId, productVersion);
       return { image: imageView(result.rows[0]), productVersion };
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
@@ -773,6 +796,7 @@ export function createCatalogImageService({ pool, imageStorage }) {
         metadata: { imageId },
       });
       await client.query("COMMIT");
+      publishProductMediaChange(productId, productVersion);
       return { image: imageView(result.rows[0]), productVersion };
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
@@ -810,8 +834,8 @@ export function createCatalogImageService({ pool, imageStorage }) {
        FROM product_images image
        JOIN catalog_products product ON product.id=image.product_id
        WHERE image.id=$1 AND image.archived_at IS NULL
-         AND product.status='active'
-         AND (${PUBLIC_AVAILABLE_QUANTITY_SQL}) > 0`,
+         AND image.purged_at IS NULL
+         AND product.status='active'`,
       [imageId]
     );
     if (!result.rowCount || !result.rows[0].storage_key) throw imageNotFound();

@@ -31,7 +31,8 @@
     "multer": "^2.2.0",
     "pg": "^8.23.0",
     "resend": "6.24.0",
-    "sharp": "^0.35.3"
+    "sharp": "^0.35.3",
+    "ws": "^8.21.3"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

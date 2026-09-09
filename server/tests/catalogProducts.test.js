@@ -342,8 +342,11 @@ test("catalog deadlocks are returned as controlled retry conflicts", async () =>
 
 test("product creation generates a locked unique slug and ignores a supplied Admin slug", async () => {
   let insertedValues;
+  const statements = [];
+  const events = [];
   const client = {
     async query(sql, values) {
+      statements.push(sql);
       if (["BEGIN", "COMMIT"].includes(sql)) return { rows: [] };
       if (sql.includes("pg_advisory_xact_lock")) return { rows: [{}] };
       if (sql.includes("SELECT normalized_slug slug"))
@@ -373,6 +376,12 @@ test("product creation generates a locked unique slug and ignores a supplied Adm
   };
   const product = await createCatalogProductService({
     pool: { connect: async () => client },
+    realtimePublisher: {
+      publishAdmin: (type, data) =>
+        events.push({ type, data, afterCommit: statements.at(-1) }),
+      publishPublic: (type, data) =>
+        events.push({ type, data, afterCommit: statements.at(-1) }),
+    },
   }).createProduct(
     { name: "Moon Cream", slug: "admin-supplied-slug" },
     PRODUCT_ID
@@ -380,9 +389,22 @@ test("product creation generates a locked unique slug and ignores a supplied Adm
 
   assert.equal(insertedValues[2], "moon-cream-3");
   assert.equal(product.slug, "moon-cream-3");
+  assert.deepEqual(events, [
+    {
+      type: "product.updated",
+      data: { entityId: product.id, version: 1 },
+      afterCommit: "COMMIT",
+    },
+    {
+      type: "product.storefront_changed",
+      data: { entityId: product.id, version: 1 },
+      afterCommit: "COMMIT",
+    },
+  ]);
 });
 
 test("database SKU conflicts return stable safe field metadata", async () => {
+  const events = [];
   const client = {
     async query(sql) {
       if (["BEGIN", "ROLLBACK"].includes(sql)) return { rows: [] };
@@ -402,6 +424,10 @@ test("database SKU conflicts return stable safe field metadata", async () => {
   await assert.rejects(
     createCatalogProductService({
       pool: { connect: async () => client },
+      realtimePublisher: {
+        publishAdmin: (...args) => events.push(args),
+        publishPublic: (...args) => events.push(args),
+      },
     }).createProduct(
       { name: "Moon Cream", sellableMode: "simple", simpleSku: "MOON-01" },
       PRODUCT_ID
@@ -421,10 +447,13 @@ test("database SKU conflicts return stable safe field metadata", async () => {
       return true;
     }
   );
+  assert.deepEqual(events, []);
 });
 
 test("product rename keeps the established slug stable", async () => {
   let updateSql = "";
+  const statements = [];
+  const events = [];
   const current = {
     id: PRODUCT_ID,
     name: "Moon Cream",
@@ -440,6 +469,7 @@ test("product rename keeps the established slug stable", async () => {
   };
   const client = {
     async query(sql, values) {
+      statements.push(sql);
       if (["BEGIN", "COMMIT"].includes(sql) || sql.startsWith("SET "))
         return { rows: [] };
       if (sql.includes("SELECT * FROM catalog_products"))
@@ -462,6 +492,12 @@ test("product rename keeps the established slug stable", async () => {
   };
   const product = await createCatalogProductService({
     pool: { connect: async () => client },
+    realtimePublisher: {
+      publishAdmin: (type, data) =>
+        events.push({ type, data, afterCommit: statements.at(-1) }),
+      publishPublic: (type, data) =>
+        events.push({ type, data, afterCommit: statements.at(-1) }),
+    },
   }).updateProduct(
     PRODUCT_ID,
     { name: "Renamed Cream", slug: "attempted-change", version: 1 },
@@ -471,6 +507,23 @@ test("product rename keeps the established slug stable", async () => {
   assert.doesNotMatch(updateSql, /\bslug\s*=/i);
   assert.equal(product.name, "Renamed Cream");
   assert.equal(product.slug, "moon-cream");
+  assert.deepEqual(events, [
+    {
+      type: "product.updated",
+      data: { entityId: PRODUCT_ID, version: 2 },
+      afterCommit: "COMMIT",
+    },
+    {
+      type: "inventory.updated",
+      data: { entityId: PRODUCT_ID },
+      afterCommit: "COMMIT",
+    },
+    {
+      type: "product.storefront_changed",
+      data: { entityId: PRODUCT_ID, version: 2 },
+      afterCommit: "COMMIT",
+    },
+  ]);
 });
 
 test("Similar Products has a fixed database limit of six", async () => {

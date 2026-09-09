@@ -1,4 +1,5 @@
 import { AppError } from "../utils/appError.js";
+import { displayOrderNumber } from "../utils/orderNumbers.js";
 
 // Revenue is business analysis derived from the immutable Transactions ledger.
 // It stores nothing, writes nothing, and never reads Orders or Catalog prices:
@@ -290,11 +291,16 @@ export function createRevenueService({ pool }) {
 
       const pageValues = [...filterValues, limit, (page - 1) * limit];
       const entries = await client.query(
-        `SELECT type, order_id, order_tracking_id_snapshot, occurred_at,
-                payment_method, amount_cents, delivery_fee_cents, subtotal_cents
-           FROM transactions ${where}
-          ORDER BY occurred_at DESC, id DESC
-          LIMIT $${pageValues.length - 1} OFFSET $${pageValues.length}`,
+        `SELECT entry.*,order_row.order_number
+           FROM (
+             SELECT id,type,order_id,order_tracking_id_snapshot,occurred_at,
+                    payment_method,amount_cents,delivery_fee_cents,subtotal_cents
+               FROM transactions ${where}
+              ORDER BY occurred_at DESC,id DESC
+              LIMIT $${pageValues.length - 1} OFFSET $${pageValues.length}
+           ) entry
+           JOIN orders order_row ON order_row.id=entry.order_id
+          ORDER BY entry.occurred_at DESC,entry.id DESC`,
         pageValues
       );
 
@@ -320,6 +326,7 @@ export function createRevenueService({ pool }) {
             type: row.type,
             orderId: row.order_id,
             trackingId: row.order_tracking_id_snapshot,
+            displayOrderNumber: displayOrderNumber(row.order_number),
             occurredAt: row.occurred_at,
             paymentMethod: row.payment_method,
             amountReceivedCents: money(row.amount_cents),

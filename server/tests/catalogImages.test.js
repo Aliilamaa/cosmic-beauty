@@ -919,3 +919,77 @@ test("empty image reorder is a controlled validation failure", async () => {
     }
   );
 });
+
+test("media reorder publishes only after commit and never after a failed commit", async () => {
+  const productId = "11111111-1111-4111-8111-111111111111";
+  const imageIds = [
+    "22222222-2222-4222-8222-222222222222",
+    "33333333-3333-4333-8333-333333333333",
+  ];
+  const actorId = "44444444-4444-4444-8444-444444444444";
+
+  function harness(failCommit = false) {
+    const statements = [];
+    const events = [];
+    const client = {
+      async query(sql) {
+        statements.push(sql);
+        if (sql === "COMMIT" && failCommit) throw new Error("commit failed");
+        if (sql.includes("SELECT status,version FROM catalog_products"))
+          return { rows: [{ status: "active", version: 1 }], rowCount: 1 };
+        if (sql.includes("SELECT id FROM product_images"))
+          return {
+            rows: imageIds.map((id) => ({ id })),
+            rowCount: imageIds.length,
+          };
+        if (sql.includes("UPDATE catalog_products"))
+          return { rows: [{ version: 2 }], rowCount: 1 };
+        return { rows: [], rowCount: 1 };
+      },
+      release() {},
+    };
+    const service = createCatalogImageService({
+      pool: { connect: async () => client },
+      imageStorage: {
+        initialize: async () => {},
+        put: async () => {},
+        read: async () => Buffer.alloc(0),
+        delete: async () => {},
+        exists: async () => false,
+      },
+      realtimePublisher: {
+        publishAdmin: (type, data) =>
+          events.push({ type, data, afterCommit: statements.at(-1) }),
+        publishPublic: (type, data) =>
+          events.push({ type, data, afterCommit: statements.at(-1) }),
+      },
+    });
+    return { events, service, statements };
+  }
+
+  const successful = harness();
+  assert.deepEqual(
+    await successful.service.reorderImages(productId, imageIds, "1", actorId),
+    { productVersion: 2 }
+  );
+  assert.deepEqual(successful.events, [
+    {
+      type: "product.updated",
+      data: { entityId: productId, version: 2 },
+      afterCommit: "COMMIT",
+    },
+    {
+      type: "product.storefront_changed",
+      data: { entityId: productId, version: 2 },
+      afterCommit: "COMMIT",
+    },
+  ]);
+
+  const failed = harness(true);
+  await assert.rejects(
+    failed.service.reorderImages(productId, imageIds, "1", actorId),
+    /commit failed/
+  );
+  assert.equal(failed.statements.at(-1), "ROLLBACK");
+  assert.deepEqual(failed.events, []);
+});

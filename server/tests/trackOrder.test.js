@@ -23,6 +23,7 @@ const TRACKING_ID = "CB-0123456789ABCDEFGHJK";
 const ORDER_ROW = {
   id: "11111111-1111-4111-8111-111111111111",
   tracking_id: TRACKING_ID,
+  order_number: "12",
   status: "out_for_delivery",
   payment_method: "cash_on_delivery",
   payment_status: "pending",

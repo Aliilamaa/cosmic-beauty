@@ -5,6 +5,7 @@ import {
   paymentMethodLabel,
   paymentStatusLabel,
 } from "../utils/orderLabels.js";
+import { displayOrderNumber } from "../utils/orderNumbers.js";
 import { normalizeLebanonPhone } from "./storefrontCartService.js";
 
 const TRACKING_PATTERN = /^CB-[0-9A-HJKMNP-TV-Z]{20}$/;
@@ -101,7 +102,7 @@ export function createTrackOrderService({ pool, trackOrderRateLimitService }) {
     // Both facts are required by one predicate: there is no "found the ID, now
     // check the phone" branch that could leak through timing or responses.
     const found = await pool.query(
-      `SELECT id,tracking_id,status,payment_method,payment_status,placed_at,
+      `SELECT id,tracking_id,order_number,status,payment_method,payment_status,placed_at,
               subtotal_cents,delivery_fee_cents,total_cents,currency
          FROM orders WHERE tracking_id=$1 AND customer_phone=$2`,
       [trackingId, phone]
@@ -138,6 +139,7 @@ export function createTrackOrderService({ pool, trackOrderRateLimitService }) {
     return {
       order: {
         trackingId: order.tracking_id,
+        displayOrderNumber: displayOrderNumber(order.order_number),
         placedAt: order.placed_at,
         status: order.status,
         statusLabel: orderStatusLabel(order.status),

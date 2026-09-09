@@ -32,6 +32,7 @@ const orderRow = {
   title: "New order received",
   body: "CB-0123456789ABCDEFGHJK",
   source_reference_id: ORDER_ID,
+  order_number: "12",
   created_at: "2026-09-01T10:00:00.000Z",
   read_at: null,
 };
@@ -54,7 +55,7 @@ function stubPool({ rows = [orderRow], unread = 1, updated = 1 } = {}) {
       statements.push({ sql, values });
       if (sql.includes("count(*)"))
         return { rowCount: 1, rows: [{ count: unread }] };
-      if (sql.startsWith("UPDATE"))
+      if (sql.includes("UPDATE admin_notifications"))
         return {
           rowCount: rows.length ? updated : 0,
           rows: rows.slice(0, updated).map((row) => ({
@@ -79,8 +80,11 @@ test("notifications are listed newest first and scoped to their owner", async ()
     sql.includes("FROM admin_notifications")
   );
   // Ownership is a predicate, not a check applied after fetching.
-  assert.match(listing.sql, /WHERE recipient_user_id = \$1/);
-  assert.match(listing.sql, /ORDER BY created_at DESC, id DESC/);
+  assert.match(listing.sql, /WHERE notification\.recipient_user_id = \$1/);
+  assert.match(
+    listing.sql,
+    /ORDER BY notification\.created_at DESC, notification\.id DESC/
+  );
   assert.equal(listing.values[0], OWNER);
   // The unread count is not limited by the page size, so the badge is truthful.
   const counting = pool.statements.find(({ sql }) => sql.includes("count(*)"));
@@ -98,6 +102,7 @@ test("the projection exposes only safe display fields", async () => {
   assert.deepEqual(Object.keys(order).sort(), [
     "body",
     "createdAt",
+    "displayOrderNumber",
     "id",
     "orderId",
     "readAt",
@@ -125,6 +130,7 @@ test("the projection exposes only safe display fields", async () => {
     assert.ok(!serialized.includes(forbidden), `${forbidden} must not ship`);
   // Only the Order id the protected Admin route needs is projected.
   assert.equal(order.orderId, ORDER_ID);
+  assert.equal(order.displayOrderNumber, "012");
 });
 
 test("the notification list is strictly bounded", async () => {
@@ -157,7 +163,9 @@ test("marking read is owner-scoped and hides existence from others", async () =>
   const service = createAdminNotificationService({ pool });
   await service.markRead(OWNER, NOTIFICATION_ID);
 
-  const update = pool.statements.find(({ sql }) => sql.startsWith("UPDATE"));
+  const update = pool.statements.find(({ sql }) =>
+    sql.includes("UPDATE admin_notifications")
+  );
   assert.match(update.sql, /WHERE id = \$1 AND recipient_user_id = \$2/);
   assert.deepEqual(update.values, [NOTIFICATION_ID, OWNER, ["new_order"]]);
   // Repeated clicks must not move the timestamp.
@@ -192,6 +200,51 @@ test("mark all read only touches the caller's unread rows", async () => {
   const update = pool.statements.at(-1);
   assert.match(update.sql, /WHERE recipient_user_id = \$1 AND read_at IS NULL/);
   assert.deepEqual(update.values, [OWNER, ["new_order"]]);
+});
+
+test("notification updates publish only after a successful owner-scoped write", async () => {
+  const events = [];
+  const publisher = {
+    publishAdmin(type, data, options) {
+      events.push({ type, data, options });
+    },
+  };
+  const service = createAdminNotificationService({
+    pool: stubPool(),
+    realtimePublisher: publisher,
+  });
+
+  await service.markRead(OWNER, NOTIFICATION_ID);
+  assert.deepEqual(events, [
+    {
+      type: "notification.updated",
+      data: { entityId: NOTIFICATION_ID },
+      options: { recipientUserId: OWNER },
+    },
+  ]);
+
+  const refusedEvents = [];
+  const refused = createAdminNotificationService({
+    pool: stubPool({ rows: [] }),
+    realtimePublisher: {
+      publishAdmin: (...args) => refusedEvents.push(args),
+    },
+  });
+  await assert.rejects(
+    refused.markRead(OWNER, NOTIFICATION_ID),
+    (error) => error.status === 404
+  );
+  assert.deepEqual(refusedEvents, []);
+
+  const noOpEvents = [];
+  const noOp = createAdminNotificationService({
+    pool: stubPool({ updated: 0 }),
+    realtimePublisher: {
+      publishAdmin: (...args) => noOpEvents.push(args),
+    },
+  });
+  assert.deepEqual(await noOp.markAllRead(OWNER), { updated: 0 });
+  assert.deepEqual(noOpEvents, []);
 });
 
 test("a new Order fans out to active accounts in one conflict-safe statement", async () => {
@@ -244,7 +297,7 @@ test("historical login rows are excluded by the server, not hidden by the UI", a
   // Both the list and the unread count carry the same active-type predicate,
   // so a legacy new_login row can neither appear nor inflate the badge.
   const listing = pool.statements.find(({ sql }) =>
-    sql.includes("ORDER BY created_at DESC")
+    sql.includes("ORDER BY notification.created_at DESC")
   );
   assert.match(listing.sql, /type = ANY\(\$3\)/);
   assert.deepEqual(listing.values[2], ["new_order"]);
@@ -258,7 +311,9 @@ test("a legacy login row cannot be marked read through the API", async () => {
   const pool = stubPool();
   const service = createAdminNotificationService({ pool });
   await service.markRead(OWNER, NOTIFICATION_ID);
-  const update = pool.statements.find(({ sql }) => sql.startsWith("UPDATE"));
+  const update = pool.statements.find(({ sql }) =>
+    sql.includes("UPDATE admin_notifications")
+  );
   assert.match(update.sql, /AND type = ANY\(\$3\)/);
   assert.deepEqual(update.values[2], ["new_order"]);
 

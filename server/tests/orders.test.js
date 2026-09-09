@@ -120,6 +120,242 @@ test("placement without email delivery refuses before any database or rate-limit
   assert.equal(touched, false);
 });
 
+function placementPool({ failCommit = false } = {}) {
+  const productId = "33333333-3333-4333-8333-333333333333";
+  const relatedProductId = "44444444-4444-4444-8444-444444444444";
+  const statements = [];
+  let createdOrderId = null;
+  let createdTrackingId = null;
+  const orderRow = () => ({
+    id: createdOrderId,
+    tracking_id: createdTrackingId,
+    order_number: "12",
+    status: "placed",
+    payment_method: "cash_on_delivery",
+    payment_status: "pending",
+    placed_at: new Date("2026-09-09T12:00:00.000Z"),
+    delivery_area: "beirut",
+    delivery_fee_cents: 500,
+    subtotal_cents: 2000,
+    total_cents: 2500,
+  });
+  const query = async (sql, values = []) => {
+    statements.push({ sql, values });
+    if (sql === "COMMIT" && failCommit) throw new Error("commit failed");
+    if (
+      /^(BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT)/.test(
+        sql
+      )
+    )
+      return { rows: [], rowCount: 0 };
+    if (sql.includes("FROM orders WHERE idempotency_key=$1"))
+      return { rows: [], rowCount: 0 };
+    if (
+      sql.includes("SELECT id,slug,name,sellable_mode") &&
+      sql.includes("FOR UPDATE")
+    )
+      return {
+        rows: [
+          {
+            id: productId,
+            slug: "example",
+            name: "Example Product",
+            sellable_mode: "simple",
+            set_type: "none",
+            simple_sku: "EXAMPLE-1",
+          },
+        ],
+        rowCount: 1,
+      };
+    if (sql.includes("SELECT id,name FROM catalog_brands"))
+      return { rows: [], rowCount: 0 };
+    if (
+      sql.includes("SELECT product.id,product.slug") &&
+      sql.includes("WHERE product.slug=$1")
+    )
+      return {
+        rows: [
+          {
+            id: productId,
+            slug: "example",
+            name: "Example Product",
+            brand_id: null,
+            brand_name: null,
+            sellable_mode: "simple",
+            set_type: "none",
+            base_price_cents: 2000,
+            simple_sale_price_cents: null,
+            available_quantity: 5,
+            primary_image_id: null,
+          },
+        ],
+        rowCount: 1,
+      };
+    if (sql.includes("FROM store_details WHERE id=1 FOR SHARE"))
+      return {
+        rows: [
+          {
+            beirut_delivery_fee_cents: 500,
+            outside_beirut_delivery_fee_cents: 800,
+            order_notification_email: "orders@example.test",
+          },
+        ],
+        rowCount: 1,
+      };
+    if (
+      sql.includes("FROM simple_inventory_levels") &&
+      sql.includes("FOR UPDATE")
+    )
+      return {
+        rows: [
+          {
+            on_hand_quantity: 5,
+            reserved_quantity: 0,
+            available_quantity: 5,
+            version: 1,
+          },
+        ],
+        rowCount: 1,
+      };
+    if (sql.includes("INSERT INTO orders")) {
+      createdOrderId = values[0];
+      createdTrackingId = values[1];
+      return {
+        rows: [
+          {
+            tracking_id: createdTrackingId,
+            order_number: "12",
+            placed_at: new Date("2026-09-09T12:00:00.000Z"),
+          },
+        ],
+        rowCount: 1,
+      };
+    }
+    if (sql.includes("UPDATE simple_inventory_levels"))
+      return { rows: [{ version: 2 }], rowCount: 1 };
+    if (sql.includes("FROM custom_set_group_choices"))
+      return {
+        rows: [
+          { product_id: productId },
+          { product_id: relatedProductId },
+          { product_id: relatedProductId },
+        ],
+        rowCount: 3,
+      };
+    if (sql === "SELECT * FROM orders WHERE id=$1")
+      return { rows: [orderRow()], rowCount: 1 };
+    if (sql.includes("FROM order_items WHERE order_id=$1"))
+      return {
+        rows: [
+          {
+            product_name_snapshot: "Example Product",
+            sellable_mode_snapshot: "simple",
+            set_type_snapshot: "none",
+            selected_options_snapshot: [],
+            regular_price_cents: 2000,
+            sale_price_cents: null,
+            unit_price_cents: 2000,
+            quantity: 1,
+            line_total_cents: 2000,
+          },
+        ],
+        rowCount: 1,
+      };
+    return { rows: [], rowCount: 1 };
+  };
+  return {
+    statements,
+    productId,
+    relatedProductId,
+    get createdOrderId() {
+      return createdOrderId;
+    },
+    query,
+    async connect() {
+      return { query, release() {} };
+    },
+  };
+}
+
+function placementService(pool, events) {
+  return createOrderService({
+    pool,
+    emailDeliveryService: { enqueue: async () => {} },
+    orderRateLimitService: {
+      assertAllowed: async () => {},
+      recordAttempt: async () => {},
+    },
+    adminNotificationService: { notifyNewOrder: async () => {} },
+    realtimePublisher: {
+      publishAdmin: (type, data) =>
+        events.push({ type, data, afterCommit: pool.statements.at(-1).sql }),
+      publishPublic: (type, data) =>
+        events.push({ type, data, afterCommit: pool.statements.at(-1).sql }),
+    },
+  });
+}
+
+test("successful placement publishes one deduplicated post-commit invalidation set", async () => {
+  const pool = placementPool();
+  const events = [];
+  const result = await placementService(pool, events).placeOrder(
+    checkout,
+    "c90e1736-822d-4e88-82ed-5c1dde8ba003",
+    "127.0.0.1"
+  );
+  assert.equal(result.replayed, false);
+  assert.equal(result.order.displayOrderNumber, "012");
+  assert.match(result.order.trackingId, /^CB-[0-9A-HJKMNP-TV-Z]{20}$/);
+  assert.deepEqual(
+    events.map(({ type, afterCommit }) => [type, afterCommit]),
+    [
+      ["order.created", "COMMIT"],
+      ["inventory.updated", "COMMIT"],
+      ["product.updated", "COMMIT"],
+      ["product.availability_changed", "COMMIT"],
+      ["product.updated", "COMMIT"],
+      ["product.availability_changed", "COMMIT"],
+      ["notification.created", "COMMIT"],
+    ]
+  );
+  assert.deepEqual(events[0].data, {
+    entityId: pool.createdOrderId,
+    version: 1,
+  });
+  assert.deepEqual(events[1].data, { entityId: pool.productId, version: 2 });
+  const productEvents = events.filter(({ type }) => type === "product.updated");
+  assert.deepEqual(
+    new Set(productEvents.map(({ data }) => data.entityId)),
+    new Set([pool.productId, pool.relatedProductId])
+  );
+  const serialized = JSON.stringify(events);
+  for (const forbidden of [
+    result.order.trackingId,
+    "displayOrderNumber",
+    checkout.customer.phone,
+    checkout.customer.email,
+    "amountCents",
+    "notification body",
+  ]) {
+    assert.equal(serialized.includes(forbidden), false);
+  }
+});
+
+test("a failed placement commit publishes no realtime invalidation", async () => {
+  const pool = placementPool({ failCommit: true });
+  const events = [];
+  await assert.rejects(
+    placementService(pool, events).placeOrder(
+      checkout,
+      "c90e1736-822d-4e88-82ed-5c1dde8ba004",
+      "127.0.0.1"
+    ),
+    /commit failed/
+  );
+  assert.equal(pool.statements.at(-1).sql, "ROLLBACK");
+  assert.deepEqual(events, []);
+});
+
 /* Refunds. The reversal is a financial event: it must write the Transaction
    that reverses the payment, copy every amount from that payment rather than
    the request, and refuse outright wherever the money cannot actually be
@@ -131,6 +367,7 @@ const PAYMENT_ID = "22222222-2222-4222-8222-222222222222";
 const paidOrder = (overrides = {}) => ({
   id: ORDER_ID,
   tracking_id: "CB-0123456789ABCDEFGHJK",
+  order_number: "12",
   status: "delivered",
   payment_method: "cash_on_delivery",
   payment_status: "paid",
@@ -153,10 +390,16 @@ const payment = {
   currency: "USD",
 };
 
-function refundPool({ order = paidOrder(), payments = [payment], refunds = [] }) {
+function refundPool({
+  order = paidOrder(),
+  payments = [payment],
+  refunds = [],
+  failCommit = false,
+}) {
   const statements = [];
   const query = async (sql, values) => {
     statements.push({ sql, values });
+    if (sql === "COMMIT" && failCommit) throw new Error("commit failed");
     if (/^(BEGIN|COMMIT|ROLLBACK)/.test(sql)) return { rowCount: 0, rows: [] };
     if (sql.includes("FROM orders WHERE id=$1 FOR UPDATE"))
       return { rowCount: 1, rows: [order] };
@@ -180,16 +423,26 @@ function refundPool({ order = paidOrder(), payments = [payment], refunds = [] })
   };
 }
 
-const refundService = (pool) =>
+const refundService = (pool, realtimePublisher = null) =>
   createOrderService({
     pool,
     emailDeliveryService: null,
     orderRateLimitService: null,
+    realtimePublisher,
   });
 
 test("a refund reverses exactly the payment it names, from the ledger not the request", async () => {
   const pool = refundPool({});
-  const result = await refundService(pool).refundOrder(
+  const events = [];
+  const realtimePublisher = {
+    publishAdmin(type, data) {
+      events.push({ type, data, afterCommit: pool.statements.at(-1).sql });
+    },
+    publishPublic() {
+      throw new Error("Refunds must not emit public events");
+    },
+  };
+  const result = await refundService(pool, realtimePublisher).refundOrder(
     ORDER_ID,
     { expectedVersion: 3 },
     "actor"
@@ -204,7 +457,13 @@ test("a refund reverses exactly the payment it names, from the ledger not the re
   // Amounts are copied from the payment being reversed, and the refund names
   // it, so a reversal can only ever return what was actually taken.
   assert.match(inserted.sql, /'refund'/);
-  assert.deepEqual(inserted.values.slice(4, 9), [6000, 5500, 500, "USD", PAYMENT_ID]);
+  assert.deepEqual(inserted.values.slice(4, 9), [
+    6000,
+    5500,
+    500,
+    "USD",
+    PAYMENT_ID,
+  ]);
   // Both the money and the Order state are recorded, in one transaction.
   assert.equal(
     pool.statements.filter(({ sql }) =>
@@ -213,6 +472,14 @@ test("a refund reverses exactly the payment it names, from the ledger not the re
     2
   );
   assert.equal(pool.statements.at(-1).sql, "COMMIT");
+  assert.deepEqual(
+    events.map(({ type, afterCommit }) => [type, afterCommit]),
+    [
+      ["order.updated", "COMMIT"],
+      ["transaction.created", "COMMIT"],
+      ["revenue.updated", "COMMIT"],
+    ]
+  );
 });
 
 test("a refund is refused wherever the money cannot actually be returned", async () => {
@@ -225,18 +492,124 @@ test("a refund is refused wherever the money cannot actually be returned", async
   ];
   for (const [overrides, code] of cases) {
     const pool = refundPool({ order: paidOrder(overrides) });
+    const events = [];
     await assert.rejects(
-      refundService(pool).refundOrder(ORDER_ID, { expectedVersion: 3 }, "a"),
+      refundService(pool, {
+        publishAdmin: (...args) => events.push(args),
+        publishPublic: (...args) => events.push(args),
+      }).refundOrder(ORDER_ID, { expectedVersion: 3 }, "a"),
       (error) => error.code === code,
       `${JSON.stringify(overrides)} must be refused as ${code}`
     );
     // Nothing is written on a refusal.
     assert.equal(
-      pool.statements.some(({ sql }) => sql.includes("INSERT INTO transactions")),
+      pool.statements.some(({ sql }) =>
+        sql.includes("INSERT INTO transactions")
+      ),
       false
     );
     assert.equal(pool.statements.at(-1).sql, "ROLLBACK");
+    assert.deepEqual(events, []);
   }
+});
+
+test("a failed financial commit publishes no realtime event", async () => {
+  const pool = refundPool({ failCommit: true });
+  const events = [];
+  await assert.rejects(
+    refundService(pool, {
+      publishAdmin: (...args) => events.push(args),
+      publishPublic: (...args) => events.push(args),
+    }).refundOrder(ORDER_ID, { expectedVersion: 3 }, "actor"),
+    /commit failed/
+  );
+  assert.equal(pool.statements.at(-1).sql, "ROLLBACK");
+  assert.deepEqual(events, []);
+});
+
+function orderMutationPool({ operation, failCommit = false }) {
+  const statements = [];
+  const base = paidOrder({
+    status: operation === "status" ? "placed" : "delivered",
+    payment_status: "pending",
+    inventory_status: "deducted",
+  });
+  const query = async (sql, values) => {
+    statements.push({ sql, values });
+    if (sql === "COMMIT" && failCommit) throw new Error("commit failed");
+    if (/^(BEGIN|COMMIT|ROLLBACK)/.test(sql)) return { rows: [], rowCount: 0 };
+    if (sql.includes("SELECT * FROM orders WHERE id=$1 FOR UPDATE"))
+      return { rows: [base], rowCount: 1 };
+    if (sql.includes("UPDATE orders SET status="))
+      return {
+        rows: [{ ...base, status: "confirmed", version: base.version + 1 }],
+        rowCount: 1,
+      };
+    if (sql.includes("UPDATE orders SET payment_status='paid'"))
+      return {
+        rows: [{ ...base, payment_status: "paid", version: base.version + 1 }],
+        rowCount: 1,
+      };
+    return { rows: [], rowCount: 1 };
+  };
+  return {
+    statements,
+    query,
+    async connect() {
+      return { query, release() {} };
+    },
+  };
+}
+
+test("status and payment mutations publish their exact event sets only after commit", async () => {
+  const statusPool = orderMutationPool({ operation: "status" });
+  const statusEvents = [];
+  await refundService(statusPool, {
+    publishAdmin: (type, data) =>
+      statusEvents.push({
+        type,
+        data,
+        afterCommit: statusPool.statements.at(-1).sql,
+      }),
+    publishPublic: (...args) => statusEvents.push(args),
+  }).updateStatus(
+    ORDER_ID,
+    { expectedVersion: 3, status: "confirmed" },
+    "actor"
+  );
+  assert.deepEqual(statusEvents, [
+    {
+      type: "order.updated",
+      data: { entityId: ORDER_ID, version: 4 },
+      afterCommit: "COMMIT",
+    },
+  ]);
+
+  const paymentPool = orderMutationPool({ operation: "payment" });
+  const paymentEvents = [];
+  await refundService(paymentPool, {
+    publishAdmin: (type, data) =>
+      paymentEvents.push({
+        type,
+        data,
+        afterCommit: paymentPool.statements.at(-1).sql,
+      }),
+    publishPublic: (...args) => paymentEvents.push(args),
+  }).updatePayment(ORDER_ID, { expectedVersion: 3, status: "paid" }, "actor");
+  assert.deepEqual(
+    paymentEvents.map(({ type, afterCommit }) => [type, afterCommit]),
+    [
+      ["order.updated", "COMMIT"],
+      ["transaction.created", "COMMIT"],
+      ["revenue.updated", "COMMIT"],
+    ]
+  );
+  assert.deepEqual(paymentEvents[0].data, {
+    entityId: ORDER_ID,
+    version: 4,
+  });
+  assert.match(paymentEvents[1].data.entityId, /^[0-9a-f-]{36}$/i);
+  assert.deepEqual(paymentEvents[2].data, { entityId: ORDER_ID });
 });
 
 test("an Order can be refunded only once", async () => {
@@ -514,7 +887,13 @@ test("Cancel is reachable only from confirmed", async () => {
     );
   }
 
-  for (const fromStatus of ["placed", "out_for_delivery", "delivered", "denied", "refunded"]) {
+  for (const fromStatus of [
+    "placed",
+    "out_for_delivery",
+    "delivered",
+    "denied",
+    "refunded",
+  ]) {
     await assert.rejects(
       attempt(fromStatus),
       (error) => error.code === "INVALID_ORDER_TRANSITION",

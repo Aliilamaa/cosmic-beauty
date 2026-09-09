@@ -162,7 +162,7 @@ test("inventory listing excludes Archived/inactive records and paginates stock-s
   assert.match(statement, /product\.version product_version/);
   assert.match(
     statement,
-    /COALESCE\(variant\.low_stock_threshold,5\) effective_low_stock_threshold/
+    /variant\.low_stock_threshold effective_low_stock_threshold/
   );
   assert.deepEqual(parameters, ["moon", 3, 3]);
   assert.deepEqual(result.inventory[0], {
@@ -352,6 +352,7 @@ test("inventory history is cursor paginated with explicit available snapshots", 
 
 test("manual adjustment locks variant/product then inventory and records approved source snapshots", async () => {
   const statements = [];
+  const events = [];
   const client = {
     query: async (sql) => {
       statements.push(sql);
@@ -395,12 +396,40 @@ test("manual adjustment locks variant/product then inventory and records approve
           ],
           rowCount: 1,
         };
+      if (sql.includes("WITH sellable AS"))
+        return {
+          rows: [
+            {
+              sellable_id: IDS.variant,
+              sellable_type: "variant",
+              variant_id: IDS.variant,
+              product_id: IDS.product,
+              product_name: "Moon Cream",
+              sku: "MOON-01",
+              on_hand_quantity: 7,
+              reserved_quantity: 1,
+              available_quantity: 6,
+              low_stock_threshold: 4,
+              effective_low_stock_threshold: 4,
+              inventory_version: 2,
+              variant_version: 7,
+              product_version: 11,
+            },
+          ],
+          rowCount: 1,
+        };
       return { rows: [], rowCount: 1 };
     },
     release() {},
   };
   const result = await createInventoryService({
     pool: { connect: async () => client },
+    realtimePublisher: {
+      publishAdmin: (type, data) =>
+        events.push({ type, data, afterCommit: statements.at(-1) }),
+      publishPublic: (type, data) =>
+        events.push({ type, data, afterCommit: statements.at(-1) }),
+    },
   }).adjustInventory(
     IDS.variant,
     {
@@ -411,6 +440,26 @@ test("manual adjustment locks variant/product then inventory and records approve
     IDS.actor
   );
   assert.equal(result.availableQuantity, 6);
+  assert.deepEqual(result.inventory, {
+    sellableId: IDS.variant,
+    sellableType: "variant",
+    variantId: IDS.variant,
+    productId: IDS.product,
+    productName: "Moon Cream",
+    primaryImage: null,
+    sku: "MOON-01",
+    onHandQuantity: 7,
+    reservedQuantity: 1,
+    availableQuantity: 6,
+    lowStockThreshold: 4,
+    effectiveLowStockThreshold: 4,
+    stockState: "in_stock",
+    isLowStock: false,
+    inventoryVersion: 2,
+    variantVersion: 7,
+    productVersion: 11,
+    updatedAt: undefined,
+  });
   const productLock = statements.findIndex((sql) =>
       /SELECT status FROM catalog_products.+FOR UPDATE/s.test(sql)
     ),
@@ -441,10 +490,19 @@ test("manual adjustment locks variant/product then inventory and records approve
     );
   assert.ok(historyInsert < levelUpdate);
   assert.match(statements[levelUpdate], /last_history_id=\$3/);
+  assert.deepEqual(
+    events.map(({ type, afterCommit }) => [type, afterCommit]),
+    [
+      ["inventory.updated", "COMMIT"],
+      ["product.updated", "COMMIT"],
+      ["product.availability_changed", "COMMIT"],
+    ]
+  );
 });
 
 test("inventory overflow is a controlled conflict before database mutation", async () => {
   let updated = false;
+  const events = [];
   const client = {
     query: async (sql) => {
       if (sql.includes("FROM inventory_history WHERE request_id"))
@@ -484,6 +542,10 @@ test("inventory overflow is a controlled conflict before database mutation", asy
   await assert.rejects(
     createInventoryService({
       pool: { connect: async () => client },
+      realtimePublisher: {
+        publishAdmin: (...args) => events.push(args),
+        publishPublic: (...args) => events.push(args),
+      },
     }).adjustInventory(
       IDS.variant,
       {
@@ -500,6 +562,7 @@ test("inventory overflow is a controlled conflict before database mutation", asy
     }
   );
   assert.equal(updated, false);
+  assert.deepEqual(events, []);
 });
 
 function thresholdClient({
@@ -507,11 +570,13 @@ function thresholdClient({
   productVersion = 8,
   variantVersion = 3,
   available = 4,
+  failCommit = false,
 } = {}) {
   const statements = [];
   const client = {
     query: async (sql, values) => {
       statements.push({ sql, values });
+      if (sql === "COMMIT" && failCommit) throw new Error("commit failed");
       if (sql.includes("SELECT product_id FROM product_variants"))
         return { rows: [{ product_id: IDS.product }], rowCount: 1 };
       if (sql.includes("SELECT id,status,version FROM catalog_products"))
@@ -567,8 +632,14 @@ function thresholdClient({
 
 test("threshold update locks in order and changes only threshold/product attribution", async () => {
   const { client, statements } = thresholdClient();
+  const events = [];
   const result = await createInventoryService({
     pool: { connect: async () => client },
+    realtimePublisher: {
+      publishAdmin: (type, data) =>
+        events.push({ type, data, afterCommit: statements.at(-1).sql }),
+      publishPublic: (...args) => events.push(args),
+    },
   }).updateLowStockThreshold(
     IDS.variant,
     { lowStockThreshold: 5, version: 3, productVersion: 8 },
@@ -618,12 +689,29 @@ test("threshold update locks in order and changes only threshold/product attribu
     statements.some(({ sql }) => sql.includes("UPDATE inventory_levels")),
     false
   );
+  assert.deepEqual(events, [
+    {
+      type: "inventory.updated",
+      data: { entityId: IDS.variant },
+      afterCommit: "COMMIT",
+    },
+    {
+      type: "product.updated",
+      data: { entityId: IDS.product, version: 9 },
+      afterCommit: "COMMIT",
+    },
+  ]);
 });
 
 test("same threshold is a no-op and stale versions are controlled conflicts", async () => {
   const same = thresholdClient({ storedThreshold: null });
+  const events = [];
   const result = await createInventoryService({
     pool: { connect: async () => same.client },
+    realtimePublisher: {
+      publishAdmin: (...args) => events.push(args),
+      publishPublic: (...args) => events.push(args),
+    },
   }).updateLowStockThreshold(
     IDS.variant,
     { lowStockThreshold: null, version: 3, productVersion: 8 },
@@ -631,11 +719,12 @@ test("same threshold is a no-op and stale versions are controlled conflicts", as
   );
   assert.equal(result.changed, false);
   assert.equal(result.lowStockThreshold, null);
-  assert.equal(result.effectiveLowStockThreshold, 5);
+  assert.equal(result.effectiveLowStockThreshold, null);
   assert.equal(
     same.statements.some(({ sql }) => sql.startsWith("UPDATE")),
     false
   );
+  assert.deepEqual(events, []);
 
   const soldOut = thresholdClient({ storedThreshold: 0, available: 0 });
   const soldOutResult = await createInventoryService({
@@ -668,6 +757,27 @@ test("same threshold is a no-op and stale versions are controlled conflicts", as
       (error) => error.code === mismatch.code
     );
   }
+});
+
+test("a failed inventory commit publishes no realtime invalidation", async () => {
+  const { client, statements } = thresholdClient({ failCommit: true });
+  const events = [];
+  await assert.rejects(
+    createInventoryService({
+      pool: { connect: async () => client },
+      realtimePublisher: {
+        publishAdmin: (...args) => events.push(args),
+        publishPublic: (...args) => events.push(args),
+      },
+    }).updateLowStockThreshold(
+      IDS.variant,
+      { lowStockThreshold: 5, version: 3, productVersion: 8 },
+      IDS.actor
+    ),
+    /commit failed/
+  );
+  assert.equal(statements.at(-1).sql, "ROLLBACK");
+  assert.deepEqual(events, []);
 });
 
 async function withInventoryServer(callback) {
@@ -739,6 +849,7 @@ test("threshold route admits Admin/Staff only after origin, CSRF, and JSON check
         }
       );
       assert.equal(response.status, 200);
+      assert.equal(response.headers.get("cache-control"), "no-store");
     }
     for (const headers of [
       { ...validHeaders, "x-test-auth": "no" },

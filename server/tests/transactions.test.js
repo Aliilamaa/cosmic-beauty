@@ -22,6 +22,7 @@ const ROW = {
   id: "22222222-2222-4222-8222-222222222222",
   order_id: "11111111-1111-4111-8111-111111111111",
   order_tracking_id_snapshot: "CB-0123456789ABCDEFGHJK",
+  order_number: "12",
   type: "payment",
   payment_method: "cash_on_delivery",
   amount_cents: 4500,

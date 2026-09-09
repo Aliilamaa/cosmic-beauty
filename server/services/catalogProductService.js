@@ -22,6 +22,7 @@ import {
   PUBLIC_PRICING_JOIN_SQL,
 } from "../utils/storefrontPricingSql.js";
 import { recordAudit } from "./auditService.js";
+import { categoryDescendantIdsSql } from "../utils/catalogCategorySql.js";
 
 const PRODUCT_STATUSES = new Set(["draft", "active", "archived"]);
 const SET_TYPES = new Set(["none", "custom", "ready"]);
@@ -627,7 +628,10 @@ async function insertVariantAssignments(client, variantId, assignments) {
     );
 }
 
-export function createCatalogProductService({ pool }) {
+export function createCatalogProductService({
+  pool,
+  realtimePublisher = null,
+}) {
   async function loadCustomSetGroups(queryable, productId) {
     let result;
     try {
@@ -998,7 +1002,9 @@ export function createCatalogProductService({ pool }) {
     }
     if (filters.categoryId) {
       values.push(validateUuid(filters.categoryId, "Category"));
-      where.push(`product.category_id=$${values.length}`);
+      where.push(
+        `product.category_id IN (${categoryDescendantIdsSql(`$${values.length}`)})`
+      );
     }
     if (filters.brandId) {
       values.push(validateUuid(filters.brandId, "Brand"));
@@ -4425,28 +4431,119 @@ export function createCatalogProductService({ pool }) {
     }
   }
 
+  const inventoryAffectingMutations = new Set([
+    "updateProduct",
+    "replaceConfiguration",
+    "createVariant",
+    "updateVariant",
+    "setVariantActive",
+    "updateVariantSku",
+    "deleteVariant",
+    "removeAllVariants",
+    "deleteOptionType",
+    "deleteOptionValue",
+    "convertSellableMode",
+    "deleteProduct",
+    "replaceSetConfiguration",
+    "activateProduct",
+    "transitionProduct",
+  ]);
+
+  function publishProductMutation(name, operation) {
+    if (!realtimePublisher) return operation;
+    return async (...args) => {
+      const result = await operation(...args);
+      const productId =
+        name === "createProduct"
+          ? result?.id
+          : (result?.product?.id ?? result?.deletedProductId ?? args[0]);
+      const version =
+        result?.productVersion ??
+        result?.product?.version ??
+        result?.version ??
+        (result?.id === productId ? result.version : undefined);
+      try {
+        realtimePublisher.publishAdmin("product.updated", {
+          entityId: productId,
+          version,
+        });
+        if (inventoryAffectingMutations.has(name)) {
+          realtimePublisher.publishAdmin("inventory.updated", {
+            entityId: productId,
+          });
+        }
+        realtimePublisher.publishPublic("product.storefront_changed", {
+          entityId: productId,
+          version,
+        });
+      } catch (error) {
+        console.error(
+          "Failed to publish committed Product event:",
+          error.message
+        );
+      }
+      return result;
+    };
+  }
+
   return {
     listProducts,
     getProduct,
-    createProduct,
-    updateProduct,
-    replaceQuickFacts,
-    replaceConfiguration,
-    createVariant,
-    updateVariant,
-    setVariantActive,
-    updateVariantSku,
-    deleteVariant,
-    removeAllVariants,
-    deleteOptionType,
-    deleteOptionValue,
-    convertSellableMode,
-    deleteProduct,
+    createProduct: publishProductMutation("createProduct", createProduct),
+    updateProduct: publishProductMutation("updateProduct", updateProduct),
+    replaceQuickFacts: publishProductMutation(
+      "replaceQuickFacts",
+      replaceQuickFacts
+    ),
+    replaceConfiguration: publishProductMutation(
+      "replaceConfiguration",
+      replaceConfiguration
+    ),
+    createVariant: publishProductMutation("createVariant", createVariant),
+    updateVariant: publishProductMutation("updateVariant", updateVariant),
+    setVariantActive: publishProductMutation(
+      "setVariantActive",
+      setVariantActive
+    ),
+    updateVariantSku: publishProductMutation(
+      "updateVariantSku",
+      updateVariantSku
+    ),
+    deleteVariant: publishProductMutation("deleteVariant", deleteVariant),
+    removeAllVariants: publishProductMutation(
+      "removeAllVariants",
+      removeAllVariants
+    ),
+    deleteOptionType: publishProductMutation(
+      "deleteOptionType",
+      deleteOptionType
+    ),
+    deleteOptionValue: publishProductMutation(
+      "deleteOptionValue",
+      deleteOptionValue
+    ),
+    convertSellableMode: publishProductMutation(
+      "convertSellableMode",
+      convertSellableMode
+    ),
+    deleteProduct: publishProductMutation("deleteProduct", deleteProduct),
     searchSetComponentSkus,
-    replaceSetConfiguration,
-    replaceCompleteLook,
-    activateProduct,
+    replaceSetConfiguration: publishProductMutation(
+      "replaceSetConfiguration",
+      replaceSetConfiguration
+    ),
+    replaceCompleteLook: publishProductMutation(
+      "replaceCompleteLook",
+      replaceCompleteLook
+    ),
+    activateProduct: publishProductMutation(
+      "activateProduct",
+      activateProduct
+    ),
     getActivationIssues,
-    transitionProduct,
+    transitionProduct: publishProductMutation(
+      "transitionProduct",
+      transitionProduct
+    ),
   };
 }

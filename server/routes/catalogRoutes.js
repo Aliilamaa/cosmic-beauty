@@ -37,6 +37,10 @@ export function createCatalogRoutes({
     authenticateAdmin,
     authorizeRoles(ADMIN_ROLES.ADMIN, ADMIN_ROLES.STAFF)
   );
+  router.use((_request, response, next) => {
+    response.set("Cache-Control", "no-store");
+    next();
+  });
   const protectedJson = [requireTrustedOrigin, csrfProtection, requireJson];
   const jsonMutation = [...protectedJson, json({ limit: STANDARD_JSON_LIMIT })];
   const adminDeleteMutation = [

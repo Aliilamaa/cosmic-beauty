@@ -53,6 +53,7 @@ import {
   createAdminOrderRoutes,
   createPublicOrderRoutes,
 } from "./routes/orderRoutes.js";
+import { createRealtimePublisher } from "./realtime/realtimePublisher.js";
 
 const REQUEST_BODY_LIMIT = "100kb";
 
@@ -74,10 +75,12 @@ export function createApp({
   contentImageStorage = null,
   emailProvider = null,
   emailDeliveryService = null,
+  realtimePublisher = null,
 }) {
   assertImageStorageAdapter(imageStorage);
   if (contentImageStorage) assertImageStorageAdapter(contentImageStorage);
   const app = express();
+  const realtime = realtimePublisher ?? createRealtimePublisher();
   const rateLimitService = createLoginRateLimitService({
     pool,
     hmacKey: authConfig.rateLimitHmacKey,
@@ -95,7 +98,10 @@ export function createApp({
     pool,
     hmacKey: authConfig.rateLimitHmacKey,
   });
-  const adminNotificationService = createAdminNotificationService({ pool });
+  const adminNotificationService = createAdminNotificationService({
+    pool,
+    realtimePublisher: realtime,
+  });
   const authService = createAuthService({ pool, authConfig, rateLimitService });
   const adminUserService = createAdminUserService({
     pool,
@@ -136,9 +142,19 @@ export function createApp({
     pool,
     brandImages: brandImageService,
   });
-  const productService = createCatalogProductService({ pool });
-  const imageService = createCatalogImageService({ pool, imageStorage });
-  const inventoryService = createInventoryService({ pool });
+  const productService = createCatalogProductService({
+    pool,
+    realtimePublisher: realtime,
+  });
+  const imageService = createCatalogImageService({
+    pool,
+    imageStorage,
+    realtimePublisher: realtime,
+  });
+  const inventoryService = createInventoryService({
+    pool,
+    realtimePublisher: realtime,
+  });
   const recommendationService = createRecommendationService({ pool });
   const storefrontService = createStorefrontService({ pool });
   const cartService = createStorefrontCartService({ pool });
@@ -147,6 +163,7 @@ export function createApp({
     emailDeliveryService,
     orderRateLimitService,
     adminNotificationService,
+    realtimePublisher: realtime,
   });
   const trackOrderService = createTrackOrderService({
     pool,
@@ -165,6 +182,14 @@ export function createApp({
   const contentImageService = contentImageStorage
     ? createContentImageService({ pool, imageStorage: contentImageStorage })
     : null;
+  // The Node HTTP upgrade handler is attached in server.js, where the actual
+  // HTTP server exists. Exposing only these narrow capabilities avoids making
+  // the WebSocket layer construct a second authentication or service graph.
+  app.locals.realtime = {
+    publisher: realtime,
+    authenticateSession: authService.authenticateSession,
+    validateSession: authService.validateSession,
+  };
   app.use(
     "/api/storefront",
     createStorefrontRoutes({

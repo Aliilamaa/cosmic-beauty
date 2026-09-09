@@ -9,6 +9,7 @@ import {
 } from "./storefrontCartService.js";
 import { validateEmail } from "../utils/validation.js";
 import { priceCustomSet } from "../utils/customSetPricing.js";
+import { displayOrderNumber } from "../utils/orderNumbers.js";
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -178,6 +179,7 @@ async function loadPublicOrder(client, id) {
   const row = order.rows[0];
   return {
     trackingId: row.tracking_id,
+    displayOrderNumber: displayOrderNumber(row.order_number),
     status: row.status,
     paymentMethod: row.payment_method,
     paymentStatus: row.payment_status,
@@ -334,6 +336,7 @@ function addDemand(map, owner, quantity) {
       kind,
       id,
       productId: owner.product_id ?? null,
+      catalogProductId: owner.owner_product_id ?? owner.product_id ?? null,
       variantId: owner.variant_id ?? null,
       productName: owner.product_name,
       sku: owner.sku,
@@ -357,6 +360,7 @@ async function resolveOrderLines(client, resolved, cartRows) {
         demands,
         {
           variant_id: variant.id,
+          owner_product_id: product.id,
           product_name: product.name,
           sku,
         },
@@ -448,7 +452,7 @@ async function insertOrderRow(client, values) {
            delivery_area_text,delivery_notes,delivery_area,delivery_fee_cents,
            subtotal_cents,total_cents)
          VALUES($1,$2,$3,$4,'cash_on_delivery',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-         RETURNING placed_at`,
+         RETURNING tracking_id,order_number,placed_at`,
         [
           values.id,
           publicId,
@@ -467,7 +471,11 @@ async function insertOrderRow(client, values) {
         ]
       );
       await client.query("RELEASE SAVEPOINT order_tracking_retry");
-      return { trackingId: publicId, placedAt: result.rows[0].placed_at };
+      return {
+        trackingId: result.rows[0].tracking_id,
+        orderNumber: result.rows[0].order_number,
+        placedAt: result.rows[0].placed_at,
+      };
     } catch (error) {
       await client.query("ROLLBACK TO SAVEPOINT order_tracking_retry");
       if (
@@ -481,6 +489,7 @@ async function insertOrderRow(client, values) {
 }
 
 async function deductInventory(client, orderId, demands) {
+  const updates = [];
   for (const demand of demands) {
     const historyId = createId();
     const after = demand.level.on_hand_quantity - demand.quantity;
@@ -504,12 +513,18 @@ async function deductInventory(client, orderId, demands) {
         orderId,
       ]
     );
-    await client.query(
+    const updated = await client.query(
       demand.kind === "simple"
-        ? "UPDATE simple_inventory_levels SET on_hand_quantity=$2,last_history_id=$3,version=version+1,updated_at=now() WHERE product_id=$1"
-        : "UPDATE inventory_levels SET on_hand_quantity=$2,last_history_id=$3,version=version+1,updated_at=now() WHERE variant_id=$1",
+        ? "UPDATE simple_inventory_levels SET on_hand_quantity=$2,last_history_id=$3,version=version+1,updated_at=now() WHERE product_id=$1 RETURNING version"
+        : "UPDATE inventory_levels SET on_hand_quantity=$2,last_history_id=$3,version=version+1,updated_at=now() WHERE variant_id=$1 RETURNING version",
       [demand.id, after, historyId]
     );
+    updates.push({
+      sellableId: demand.id,
+      productId: demand.catalogProductId,
+      sku: demand.sku,
+      version: updated.rows[0].version,
+    });
     await client.query(
       `INSERT INTO order_inventory_allocations
         (id,order_id,product_id,variant_id,sellable_kind_snapshot,product_name_snapshot,
@@ -528,12 +543,14 @@ async function deductInventory(client, orderId, demands) {
       ]
     );
   }
+  return updates;
 }
 
 function mapAdminOrder(row) {
   return {
     id: row.id,
     trackingId: row.tracking_id,
+    displayOrderNumber: displayOrderNumber(row.order_number),
     status: row.status,
     paymentMethod: row.payment_method,
     paymentStatus: row.payment_status,
@@ -561,7 +578,49 @@ export function createOrderService({
   emailDeliveryService,
   orderRateLimitService,
   adminNotificationService = null,
+  realtimePublisher = null,
 }) {
+  async function affectedProductIds(queryable, inventoryUpdates) {
+    const ids = new Set(inventoryUpdates.map(({ productId }) => productId));
+    if (!realtimePublisher || !inventoryUpdates.length) return [...ids];
+    const skus = [...new Set(inventoryUpdates.map(({ sku }) => sku))];
+    const related = await queryable.query(
+      `SELECT DISTINCT group_row.custom_set_product_id product_id
+         FROM custom_set_group_choices choice
+         JOIN custom_set_component_groups group_row ON group_row.id=choice.group_id
+        WHERE choice.component_sku=ANY($1::varchar[])`,
+      [skus]
+    );
+    for (const row of related.rows) ids.add(row.product_id);
+    return [...ids];
+  }
+
+  function publishInventoryChanges(inventoryUpdates, productIds) {
+    if (!realtimePublisher) return;
+    for (const update of inventoryUpdates) {
+      realtimePublisher.publishAdmin("inventory.updated", {
+        entityId: update.sellableId,
+        version: update.version,
+      });
+    }
+    for (const productId of productIds) {
+      realtimePublisher.publishAdmin("product.updated", {
+        entityId: productId,
+      });
+      realtimePublisher.publishPublic("product.availability_changed", {
+        entityId: productId,
+      });
+    }
+  }
+
+  function publishCommittedEvents(callback) {
+    if (!realtimePublisher) return;
+    try {
+      callback();
+    } catch (error) {
+      console.error("Failed to publish committed Order event:", error.message);
+    }
+  }
   async function placeOrder(input, idempotencyKey, sourceAddress) {
     if (
       typeof idempotencyKey !== "string" ||
@@ -664,7 +723,7 @@ export function createOrderService({
         return { order: concurrentReplay, replayed: true };
       }
       const orderId = createId();
-      await insertOrderRow(client, {
+      const createdOrder = await insertOrderRow(client, {
         id: orderId,
         key: idempotencyKey,
         fingerprint: requestFingerprint,
@@ -733,18 +792,23 @@ export function createOrderService({
             ]
           );
       }
-      await deductInventory(client, orderId, resolvedLines.demands);
+      const inventoryUpdates = await deductInventory(
+        client,
+        orderId,
+        resolvedLines.demands
+      );
+      const changedProductIds = await affectedProductIds(
+        client,
+        inventoryUpdates
+      );
       await client.query(
         `INSERT INTO order_status_history(id,order_id,event_type,to_value)
          VALUES($1,$2,'order_status','placed')`,
         [createId(), orderId]
       );
-      // Looked up once and shared by both emails.
-      const trackingId = (
-        await client.query("SELECT tracking_id FROM orders WHERE id=$1", [
-          orderId,
-        ])
-      ).rows[0].tracking_id;
+      // The secure reference remains the value sent to the customer and used
+      // by Track Order. The short number is display-only.
+      const trackingId = createdOrder.trackingId;
       await emailDeliveryService.enqueue(client, {
         messageType: "order_confirmation",
         recipientEmail: intent.customer.email,
@@ -794,9 +858,20 @@ export function createOrderService({
         await adminNotificationService.notifyNewOrder(client, {
           orderId,
           trackingId,
+          displayOrderNumber: displayOrderNumber(createdOrder.orderNumber),
           totalCents: total,
         });
       await client.query("COMMIT");
+      publishCommittedEvents(() => {
+        realtimePublisher.publishAdmin("order.created", {
+          entityId: orderId,
+          version: 1,
+        });
+        publishInventoryChanges(inventoryUpdates, changedProductIds);
+        realtimePublisher.publishAdmin("notification.created", {
+          entityId: orderId,
+        });
+      });
       return { order: await loadPublicOrder(pool, orderId), replayed: false };
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
@@ -957,6 +1032,7 @@ export function createOrderService({
           "REFUND_REQUIRED_BEFORE_DENIAL"
         );
       let inventoryStatus = order.inventory_status;
+      const inventoryUpdates = [];
       // Cancellation reuses the Deny reversal mechanics exactly -- same
       // guard, same locking, same restock math -- under a new inventory
       // source name, so a report can distinguish "returned because denied"
@@ -967,7 +1043,14 @@ export function createOrderService({
             ? "order_denial_return"
             : "order_cancellation_return";
         const allocations = await client.query(
-          "SELECT * FROM order_inventory_allocations WHERE order_id=$1 ORDER BY sellable_kind_snapshot,COALESCE(product_id,variant_id),id FOR UPDATE",
+          `SELECT allocation.*,
+                  COALESCE(allocation.product_id,variant.product_id) catalog_product_id
+             FROM order_inventory_allocations allocation
+             LEFT JOIN product_variants variant ON variant.id=allocation.variant_id
+            WHERE allocation.order_id=$1
+            ORDER BY allocation.sellable_kind_snapshot,
+                     COALESCE(allocation.product_id,allocation.variant_id),allocation.id
+            FOR UPDATE OF allocation`,
           [id]
         );
         if (
@@ -1015,12 +1098,18 @@ export function createOrderService({
               actorUserId,
             ]
           );
-          await client.query(
+          const inventoryUpdate = await client.query(
             simple
-              ? "UPDATE simple_inventory_levels SET on_hand_quantity=$2,last_history_id=$3,version=version+1,updated_at=now(),updated_by_user_id=$4 WHERE product_id=$1"
-              : "UPDATE inventory_levels SET on_hand_quantity=$2,last_history_id=$3,version=version+1,updated_at=now(),updated_by_user_id=$4 WHERE variant_id=$1",
+              ? "UPDATE simple_inventory_levels SET on_hand_quantity=$2,last_history_id=$3,version=version+1,updated_at=now(),updated_by_user_id=$4 WHERE product_id=$1 RETURNING version"
+              : "UPDATE inventory_levels SET on_hand_quantity=$2,last_history_id=$3,version=version+1,updated_at=now(),updated_by_user_id=$4 WHERE variant_id=$1 RETURNING version",
             [ownerId, after, historyId, actorUserId]
           );
+          inventoryUpdates.push({
+            sellableId: ownerId,
+            productId: allocation.catalog_product_id,
+            sku: allocation.sku_snapshot,
+            version: inventoryUpdate.rows[0].version,
+          });
           await client.query(
             "UPDATE order_inventory_allocations SET state='restocked',reversal_history_id=$2,updated_at=now() WHERE id=$1",
             [allocation.id, historyId]
@@ -1062,7 +1151,18 @@ export function createOrderService({
         targetId: id,
         metadata: { trackingId: order.tracking_id },
       });
+      const changedProductIds = await affectedProductIds(
+        client,
+        inventoryUpdates
+      );
       await client.query("COMMIT");
+      publishCommittedEvents(() => {
+        realtimePublisher.publishAdmin("order.updated", {
+          entityId: id,
+          version: updated.rows[0].version,
+        });
+        publishInventoryChanges(inventoryUpdates, changedProductIds);
+      });
       return { order: mapAdminOrder(updated.rows[0]) };
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
@@ -1132,6 +1232,7 @@ export function createOrderService({
       // transition, so the two can never diverge. Amounts come from the Order
       // snapshot, never from the client, and a partial unique index makes a
       // second payment for this Order impossible even under concurrency.
+      const transactionId = createId();
       await client.query(
         `INSERT INTO transactions
           (id,order_id,order_tracking_id_snapshot,type,payment_method,
@@ -1139,7 +1240,7 @@ export function createOrderService({
            actor_user_id)
          VALUES($1,$2,$3,'payment',$4,$5,$6,$7,$8,'admin_cod_remittance',$9)`,
         [
-          createId(),
+          transactionId,
           id,
           order.tracking_id,
           order.payment_method,
@@ -1162,6 +1263,16 @@ export function createOrderService({
         metadata: { trackingId: order.tracking_id },
       });
       await client.query("COMMIT");
+      publishCommittedEvents(() => {
+        realtimePublisher.publishAdmin("order.updated", {
+          entityId: id,
+          version: updated.rows[0].version,
+        });
+        realtimePublisher.publishAdmin("transaction.created", {
+          entityId: transactionId,
+        });
+        realtimePublisher.publishAdmin("revenue.updated", { entityId: id });
+      });
       return { order: mapAdminOrder(updated.rows[0]) };
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
@@ -1255,6 +1366,7 @@ export function createOrderService({
            version=version+1,updated_at=now() WHERE id=$1 RETURNING *`,
         [id]
       );
+      const transactionId = createId();
       await client.query(
         `INSERT INTO transactions
           (id,order_id,order_tracking_id_snapshot,type,payment_method,
@@ -1262,7 +1374,7 @@ export function createOrderService({
            related_transaction_id,actor_user_id)
          VALUES($1,$2,$3,'refund',$4,$5,$6,$7,$8,'admin_refund',$9,$10)`,
         [
-          createId(),
+          transactionId,
           id,
           order.tracking_id,
           original.payment_method,
@@ -1299,6 +1411,16 @@ export function createOrderService({
         metadata: { trackingId: order.tracking_id },
       });
       await client.query("COMMIT");
+      publishCommittedEvents(() => {
+        realtimePublisher.publishAdmin("order.updated", {
+          entityId: id,
+          version: updated.rows[0].version,
+        });
+        realtimePublisher.publishAdmin("transaction.created", {
+          entityId: transactionId,
+        });
+        realtimePublisher.publishAdmin("revenue.updated", { entityId: id });
+      });
       return { order: mapAdminOrder(updated.rows[0]) };
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});

@@ -153,7 +153,105 @@ function decodeCursor(value) {
   }
 }
 
-export function createInventoryService({ pool }) {
+export function createInventoryService({ pool, realtimePublisher = null }) {
+  async function loadInventoryItem(queryable, sellableId) {
+    const result = await queryable.query(
+      `WITH sellable AS (
+         SELECT variant.id sellable_id,'variant'::text sellable_type,
+                variant.id variant_id,variant.product_id,variant.sku,
+                variant.low_stock_threshold,
+                variant.low_stock_threshold effective_low_stock_threshold,
+                level.on_hand_quantity,level.reserved_quantity,
+                level.available_quantity,level.version inventory_version,
+                level.updated_at,variant.version variant_version,
+                product.version product_version,product.name product_name,
+                product.status product_status
+           FROM product_variants variant
+           JOIN inventory_levels level ON level.variant_id=variant.id
+           JOIN catalog_products product ON product.id=variant.product_id
+          WHERE variant.id=$1
+         UNION ALL
+         SELECT product.id,'simple'::text,NULL::uuid,product.id,
+                product.simple_sku,product.simple_low_stock_threshold,
+                product.simple_low_stock_threshold,level.on_hand_quantity,
+                level.reserved_quantity,level.available_quantity,level.version,
+                level.updated_at,NULL::integer,product.version,product.name,
+                product.status
+           FROM catalog_products product
+           JOIN simple_inventory_levels level ON level.product_id=product.id
+          WHERE product.id=$1 AND product.sellable_mode='simple'
+            AND product.set_type<>'custom'
+       )
+       SELECT sellable.*,image.id primary_image_id,
+              image.alt_text primary_image_alt_text,
+              image.version primary_image_version
+         FROM sellable
+         LEFT JOIN LATERAL (
+           SELECT id,alt_text,version FROM product_images
+            WHERE product_id=sellable.product_id
+              AND archived_at IS NULL AND purged_at IS NULL
+            ORDER BY display_order,created_at,id LIMIT 1
+         ) image ON true`,
+      [sellableId]
+    );
+    return result.rowCount ? publicInventory(result.rows[0]) : null;
+  }
+
+  async function affectedProductIds(queryable, inventory) {
+    const ids = new Set([inventory.productId]);
+    if (!realtimePublisher || !inventory.sku) return [...ids];
+    const related = await queryable.query(
+      `SELECT DISTINCT group_row.custom_set_product_id product_id
+         FROM custom_set_group_choices choice
+         JOIN custom_set_component_groups group_row ON group_row.id=choice.group_id
+        WHERE choice.component_sku=$1`,
+      [inventory.sku]
+    );
+    for (const row of related.rows) ids.add(row.product_id);
+    return [...ids];
+  }
+
+  function publishInventoryUpdate(inventory, productIds) {
+    if (!realtimePublisher) return;
+    try {
+      realtimePublisher.publishAdmin("inventory.updated", {
+        entityId: inventory.sellableId,
+        version: inventory.inventoryVersion,
+      });
+      for (const productId of productIds) {
+        realtimePublisher.publishAdmin("product.updated", {
+          entityId: productId,
+        });
+        realtimePublisher.publishPublic("product.availability_changed", {
+          entityId: productId,
+        });
+      }
+    } catch (error) {
+      console.error(
+        "Failed to publish committed Inventory event:",
+        error.message
+      );
+    }
+  }
+
+  function publishThresholdUpdate(sellableId, productId, productVersion) {
+    if (!realtimePublisher) return;
+    try {
+      realtimePublisher.publishAdmin("inventory.updated", {
+        entityId: sellableId,
+      });
+      realtimePublisher.publishAdmin("product.updated", {
+        entityId: productId,
+        version: productVersion,
+      });
+    } catch (error) {
+      console.error(
+        "Failed to publish committed Inventory threshold event:",
+        error.message
+      );
+    }
+  }
+
   async function listInventory(filters = {}) {
     if (typeof filters === "string") filters = { search: filters };
     const page = pageValue(filters.page, 1);
@@ -368,12 +466,14 @@ export function createInventoryService({ pool }) {
             "Request UUID was already used for a different adjustment",
             "INVENTORY_IDEMPOTENCY_CONFLICT"
           );
+        const inventory = await loadInventoryItem(client, sellableId);
         await client.query("COMMIT");
         return {
           replayed: true,
           historyId: row.id,
           quantityAfter: row.on_hand_after,
           availableQuantity: row.available_after,
+          inventory,
         };
       }
 
@@ -505,12 +605,16 @@ export function createInventoryService({ pool }) {
           reason: value.reason,
         },
       });
+      const inventory = await loadInventoryItem(client, sellableId);
+      const changedProductIds = await affectedProductIds(client, inventory);
       await client.query("COMMIT");
+      publishInventoryUpdate(inventory, changedProductIds);
       return {
         replayed: false,
         historyId,
         quantityAfter: updated.rows[0].on_hand_quantity,
         availableQuantity: updated.rows[0].available_quantity,
+        inventory,
       };
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
@@ -607,11 +711,10 @@ export function createInventoryService({ pool }) {
             },
           });
         }
-        await client.query("COMMIT");
         const available = Number(level.rows[0].available_quantity),
           effective = numberOrNull(value.lowStockThreshold),
           lowStock = isLowStock(available, effective);
-        return {
+        const response = {
           sellableId: variantId,
           sellableType: "simple",
           variantId: null,
@@ -627,6 +730,9 @@ export function createInventoryService({ pool }) {
           stockState: available === 0 ? "sold_out" : lowStock ? "low_stock" : "in_stock",
           isLowStock: lowStock,
         };
+        await client.query("COMMIT");
+        if (changed) publishThresholdUpdate(variantId, variantId, version);
+        return response;
       }
       const variant = await client.query(
         `SELECT id,product_id,is_active,low_stock_threshold,version
@@ -709,13 +815,19 @@ export function createInventoryService({ pool }) {
           newEffectiveLowStockThreshold: nextEffective,
         },
       });
-      await client.query("COMMIT");
-      return thresholdResult({
+      const response = thresholdResult({
         product: { ...productRow, version: updatedProduct.rows[0].version },
         variant: updatedVariant.rows[0],
         level: level.rows[0],
         changed: true,
       });
+      await client.query("COMMIT");
+      publishThresholdUpdate(
+        variantId,
+        productRow.id,
+        updatedProduct.rows[0].version
+      );
+      return response;
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
       throw translateInventoryError(error);

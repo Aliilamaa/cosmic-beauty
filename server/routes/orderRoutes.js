@@ -31,6 +31,10 @@ export function createAdminOrderRoutes({
     authenticateAdmin,
     authorizeRoles(ADMIN_ROLES.ADMIN, ADMIN_ROLES.STAFF)
   );
+  router.use((_request, response, next) => {
+    response.set("Cache-Control", "no-store");
+    next();
+  });
   router.get("/", controller.list);
   router.get("/:id", controller.detail);
   /* Fulfilment, not money: Confirm, Cancel, dispatch and delivery all go

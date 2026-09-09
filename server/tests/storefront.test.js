@@ -50,7 +50,9 @@ function product(index, overrides = {}) {
   };
 }
 
-function landingPool() {
+function landingPool(
+  eligibleProducts = Array.from({ length: 12 }, (_, index) => product(index))
+) {
   const queries = [];
   return {
     queries,
@@ -58,7 +60,7 @@ function landingPool() {
       queries.push(sql);
       if (sql.includes("SELECT product.slug")) {
         return {
-          rows: Array.from({ length: 12 }, (_, index) => product(index)),
+          rows: eligibleProducts,
         };
       }
       if (sql.includes("FROM catalog_categories category")) {
@@ -192,11 +194,11 @@ function shopPool() {
   return pool;
 }
 
-test("landing projection is bounded, generic, and contains no sensitive catalog data", async () => {
+test("landing projection is generic and contains no sensitive catalog data", async () => {
   const pool = landingPool();
   const service = createStorefrontService({ pool, random: () => 0.25 });
   const landing = await service.getLanding();
-  assert.equal(landing.featuredProducts.length, 5);
+  assert.equal(landing.featuredProducts.length, 6);
   assert.equal(landing.discoveryProducts.length, 10);
   assert.equal(landing.heroSlides.length, 5);
   assert.deepEqual(landing.heroSlides[0], {
@@ -250,12 +252,51 @@ test("landing projection is bounded, generic, and contains no sensitive catalog 
     sql.includes("SELECT product.slug")
   );
   assert.match(productQuery, /product\.status='active'/);
+  assert.match(productQuery, /PUBLIC_AVAILABLE_QUANTITY_SQL|available_quantity/);
+  assert.match(productQuery, /\) > 0/);
+  assert.match(
+    productQuery,
+    /ORDER BY product\.first_published_at DESC,product\.slug/
+  );
+  assert.doesNotMatch(productQuery, /LIMIT\s+5\b/);
   assert.match(productQuery, /available_quantity/);
   assert.match(productQuery, /product\.set_type = 'custom'/);
   assert.match(productQuery, /variant\.is_active/);
 });
 
-test("public image reads require an active available owner and safe rendition", async () => {
+test("landing returns every eligible Featured product without a count cap", async () => {
+  for (const featuredCount of [0, 1, 5, 8, 12]) {
+    const featured = Array.from({ length: featuredCount }, (_, index) =>
+      product(index, {
+        slug: `featured-${String(index).padStart(2, "0")}`,
+        is_featured: true,
+        first_published_at: new Date(2026, 0, 31 - index),
+      })
+    );
+    const nonFeatured = [
+      product(90, { slug: "ordinary-a", is_featured: false }),
+      product(91, { slug: "ordinary-b", is_featured: false }),
+    ];
+    const landing = await createStorefrontService({
+      pool: landingPool([...featured, ...nonFeatured]),
+      random: () => 0.25,
+    }).getLanding();
+
+    assert.equal(landing.featuredProducts.length, featuredCount);
+    assert.deepEqual(
+      landing.featuredProducts.map(({ slug }) => slug),
+      featured.map(({ slug }) => slug)
+    );
+    assert.equal(
+      landing.featuredProducts.some(({ slug }) =>
+        slug.startsWith("ordinary-")
+      ),
+      false
+    );
+  }
+});
+
+test("public image reads keep sold-out active owners visible and require a safe rendition", async () => {
   let imageQuery;
   const pool = {
     async query(sql) {
@@ -272,8 +313,9 @@ test("public image reads require an active available owner and safe rendition", 
     Buffer.from("safe-thumbnail")
   );
   assert.match(imageQuery, /image\.archived_at IS NULL/);
+  assert.match(imageQuery, /image\.purged_at IS NULL/);
   assert.match(imageQuery, /product\.status='active'/);
-  assert.match(imageQuery, /available_quantity/);
+  assert.doesNotMatch(imageQuery, /available_quantity/);
   await assert.rejects(
     service.readPublicImage("30000000-0000-4000-8000-000000000001", "original"),
     (error) => error.code === "PRODUCT_IMAGE_NOT_FOUND"
@@ -297,7 +339,7 @@ test("GET /api/storefront/landing is public and sends a sanitized no-store respo
     assert.equal(response.status, 200);
     assert.match(response.headers.get("cache-control"), /no-store/);
     const body = await response.json();
-    assert.equal(body.featuredProducts.length, 5);
+    assert.equal(body.featuredProducts.length, 6);
     assert.equal(body.storeDetails.orderNotificationEmail, undefined);
   } finally {
     await new Promise((resolve) => server.close(resolve));

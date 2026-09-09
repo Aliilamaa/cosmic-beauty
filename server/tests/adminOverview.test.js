@@ -27,6 +27,7 @@ const REVENUE = {
 const ORDER = {
   id: "11111111-1111-4111-8111-111111111111",
   trackingId: "CB-0123456789ABCDEFGHJK",
+  displayOrderNumber: "012",
   status: "delivered",
   paymentStatus: "pending",
   totalCents: 3000,
@@ -194,6 +195,7 @@ test("Recent Orders stay bounded and drop customer contact details", async () =>
 
   assert.deepEqual(Object.keys(entry).sort(), [
     "customerName",
+    "displayOrderNumber",
     "id",
     "paymentStatus",
     "placedAt",

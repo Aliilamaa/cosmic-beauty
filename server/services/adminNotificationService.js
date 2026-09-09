@@ -1,4 +1,5 @@
 import { AppError } from "../utils/appError.js";
+import { displayOrderNumber as formatOrderNumber } from "../utils/orderNumbers.js";
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -38,20 +39,48 @@ function notificationView(row) {
     createdAt: row.created_at,
     readAt: row.read_at,
     ...(row.type === NOTIFICATION_TYPES.NEW_ORDER && row.source_reference_id
-      ? { orderId: row.source_reference_id }
+      ? {
+          orderId: row.source_reference_id,
+          ...(row.order_number
+            ? { displayOrderNumber: formatOrderNumber(row.order_number) }
+            : {}),
+        }
       : {}),
   };
 }
 
-export function createAdminNotificationService({ pool }) {
+export function createAdminNotificationService({
+  pool,
+  realtimePublisher = null,
+}) {
+  function publishNotificationUpdate(entityId, recipientUserId) {
+    if (!realtimePublisher) return;
+    try {
+      realtimePublisher.publishAdmin(
+        "notification.updated",
+        { entityId },
+        { recipientUserId }
+      );
+    } catch (error) {
+      console.error(
+        "Failed to publish committed Notification event:",
+        error.message
+      );
+    }
+  }
+
   /**
    * Fan-out for a committed Order. One set-based statement over active
    * accounts -- never a round trip per recipient -- inside the caller's
    * transaction, so a rolled-back placement leaves no notifications. The
    * unique constraint makes a replayed or concurrent placement a no-op.
    */
-  async function notifyNewOrder(queryable, { orderId, trackingId, totalCents }) {
-    const body = `Order #${trackingId} placed for USD ${(
+  async function notifyNewOrder(
+    queryable,
+    { orderId, trackingId, displayOrderNumber, totalCents }
+  ) {
+    const visibleReference = displayOrderNumber ?? trackingId;
+    const body = `Order #${visibleReference} placed for USD ${(
       Number(totalCents) / 100
     ).toFixed(2)}`;
     await queryable.query(
@@ -88,11 +117,18 @@ export function createAdminNotificationService({ pool }) {
     // disagree with what the panel shows.
     const [rows, unread] = await Promise.all([
       pool.query(
-        `SELECT id, type, title, body, source_reference_id, created_at, read_at
-           FROM admin_notifications
-          WHERE recipient_user_id = $1 AND type = ANY($3)
-            AND dismissed_at IS NULL
-          ORDER BY created_at DESC, id DESC
+        `SELECT notification.id,notification.type,notification.title,
+                notification.body,notification.source_reference_id,
+                notification.created_at,notification.read_at,
+                order_row.order_number
+           FROM admin_notifications notification
+           LEFT JOIN orders order_row
+             ON order_row.id::text=notification.source_reference_id
+            AND notification.source_reference_type='order'
+          WHERE notification.recipient_user_id = $1
+            AND notification.type = ANY($3)
+            AND notification.dismissed_at IS NULL
+          ORDER BY notification.created_at DESC, notification.id DESC
           LIMIT $2`,
         [recipientUserId, limit, ACTIVE_TYPES]
       ),
@@ -112,14 +148,22 @@ export function createAdminNotificationService({ pool }) {
   async function markRead(recipientUserId, notificationId) {
     if (!UUID_PATTERN.test(String(notificationId ?? ""))) throw notFound();
     const result = await pool.query(
-      `UPDATE admin_notifications
+      `WITH changed AS (
+         UPDATE admin_notifications
           SET read_at = COALESCE(read_at, now())
         WHERE id = $1 AND recipient_user_id = $2 AND type = ANY($3)
-        RETURNING id, type, title, body, source_reference_id, created_at, read_at`,
+        RETURNING id,type,title,body,source_reference_type,
+                  source_reference_id,created_at,read_at
+       )
+       SELECT changed.*,order_row.order_number FROM changed
+       LEFT JOIN orders order_row
+         ON order_row.id::text=changed.source_reference_id
+        AND changed.source_reference_type='order'`,
       [notificationId, recipientUserId, ACTIVE_TYPES]
     );
     // A foreign id matches zero rows and is indistinguishable from unknown.
     if (!result.rowCount) throw notFound();
+    publishNotificationUpdate(notificationId, recipientUserId);
     return { notification: notificationView(result.rows[0]) };
   }
 
@@ -129,6 +173,8 @@ export function createAdminNotificationService({ pool }) {
         WHERE recipient_user_id = $1 AND read_at IS NULL AND type = ANY($2)`,
       [recipientUserId, ACTIVE_TYPES]
     );
+    if (result.rowCount)
+      publishNotificationUpdate(recipientUserId, recipientUserId);
     // Scoped to active types so the reported count matches what the Admin
     // could actually see; an invisible legacy row is never silently touched.
     return { updated: result.rowCount };
@@ -141,13 +187,21 @@ export function createAdminNotificationService({ pool }) {
   async function markUnread(recipientUserId, notificationId) {
     if (!UUID_PATTERN.test(String(notificationId ?? ""))) throw notFound();
     const result = await pool.query(
-      `UPDATE admin_notifications
+      `WITH changed AS (
+         UPDATE admin_notifications
           SET read_at = NULL
         WHERE id = $1 AND recipient_user_id = $2 AND type = ANY($3)
-        RETURNING id, type, title, body, source_reference_id, created_at, read_at`,
+        RETURNING id,type,title,body,source_reference_type,
+                  source_reference_id,created_at,read_at
+       )
+       SELECT changed.*,order_row.order_number FROM changed
+       LEFT JOIN orders order_row
+         ON order_row.id::text=changed.source_reference_id
+        AND changed.source_reference_type='order'`,
       [notificationId, recipientUserId, ACTIVE_TYPES]
     );
     if (!result.rowCount) throw notFound();
+    publishNotificationUpdate(notificationId, recipientUserId);
     return { notification: notificationView(result.rows[0]) };
   }
 
@@ -164,6 +218,7 @@ export function createAdminNotificationService({ pool }) {
       [notificationId, recipientUserId, ACTIVE_TYPES]
     );
     if (!result.rowCount) throw notFound();
+    publishNotificationUpdate(notificationId, recipientUserId);
     return { dismissed: true };
   }
 

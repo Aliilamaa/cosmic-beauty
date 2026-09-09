@@ -15,6 +15,10 @@ export function createInventoryRoutes({
     authenticateAdmin,
     authorizeRoles(ADMIN_ROLES.ADMIN, ADMIN_ROLES.STAFF)
   );
+  router.use((_request, response, next) => {
+    response.set("Cache-Control", "no-store");
+    next();
+  });
   router.get("/", controller.list);
   router.get("/:variantId/history", controller.history);
   router.post(

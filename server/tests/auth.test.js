@@ -14,6 +14,55 @@ import {
   createPasswordRecoveryRateLimitService,
 } from "../services/loginRateLimitService.js";
 
+test("realtime session authentication enforces active, unrevoked, unexpired sessions", async () => {
+  const calls = [];
+  const row = {
+    session_id: "11111111-1111-4111-8111-111111111111",
+    expires_at: new Date("2026-09-10T12:00:00.000Z"),
+    id: "22222222-2222-4222-8222-222222222222",
+    name: "Realtime Admin",
+    username: "realtime.admin",
+    email: "admin@example.test",
+    role: "admin",
+  };
+  const pool = {
+    async query(sql, parameters) {
+      calls.push({ sql, parameters });
+      return { rows: [row], rowCount: 1 };
+    },
+  };
+  const service = createAuthService({
+    pool,
+    authConfig: { bcryptCost: 4 },
+    rateLimitService: null,
+  });
+
+  assert.equal(await service.authenticateSession(null), null);
+  assert.equal(calls.length, 0);
+  const authenticated = await service.authenticateSession("private-token");
+  assert.equal(authenticated.sessionId, row.session_id);
+  assert.equal(authenticated.user.id, row.id);
+  assert.equal(authenticated.user.role, "admin");
+  assert.match(calls[0].sql, /session\.revoked_at IS NULL/);
+  assert.match(calls[0].sql, /session\.expires_at > now\(\)/);
+  assert.match(calls[0].sql, /admin_user\.is_active/);
+  assert.match(calls[0].sql, /SET last_seen_at = now\(\)/);
+  assert.match(calls[0].parameters[0], /^[0-9a-f]{64}$/);
+  assert.notEqual(calls[0].parameters[0], "private-token");
+
+  const validated = await service.validateSession(row.session_id);
+  assert.equal(validated.sessionId, row.session_id);
+  assert.equal(calls[1].parameters[0], row.session_id);
+  assert.match(calls[1].sql, /session\.revoked_at IS NULL/);
+  assert.match(calls[1].sql, /session\.expires_at > now\(\)/);
+  assert.match(calls[1].sql, /admin_user\.is_active/);
+  assert.doesNotMatch(calls[1].sql, /last_seen_at/);
+
+  pool.query = async () => ({ rows: [], rowCount: 0 });
+  assert.equal(await service.authenticateSession("expired-or-revoked"), null);
+  assert.equal(await service.validateSession(row.session_id), null);
+});
+
 test("password validation accepts 72 ASCII bytes and rejects 73", () => {
   assert.equal(validatePassword("a".repeat(72)), "a".repeat(72));
   assert.throws(() => validatePassword("a".repeat(73)), /72 UTF-8 bytes/);

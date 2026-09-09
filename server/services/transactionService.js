@@ -1,4 +1,5 @@
 import { AppError } from "../utils/appError.js";
+import { displayOrderNumber } from "../utils/orderNumbers.js";
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -34,6 +35,7 @@ export function mapTransaction(row) {
     id: row.id,
     orderId: row.order_id,
     trackingId: row.order_tracking_id_snapshot,
+    displayOrderNumber: displayOrderNumber(row.order_number),
     type: row.type,
     paymentMethod: row.payment_method,
     amountCents: row.amount_cents,
@@ -124,9 +126,14 @@ export function createTransactionService({ pool }) {
       );
       const pageValues = [...values, limit, (page - 1) * limit];
       const result = await client.query(
-        `SELECT * FROM transactions ${clause}
-         ORDER BY occurred_at DESC,id DESC
-         LIMIT $${pageValues.length - 1} OFFSET $${pageValues.length}`,
+        `SELECT page.*,order_row.order_number
+           FROM (
+             SELECT * FROM transactions ${clause}
+              ORDER BY occurred_at DESC,id DESC
+              LIMIT $${pageValues.length - 1} OFFSET $${pageValues.length}
+           ) page
+           JOIN orders order_row ON order_row.id=page.order_id
+          ORDER BY page.occurred_at DESC,page.id DESC`,
         pageValues
       );
       await client.query("COMMIT");
@@ -145,9 +152,13 @@ export function createTransactionService({ pool }) {
   async function getTransaction(id) {
     if (!UUID_PATTERN.test(id))
       throw new AppError(404, "Transaction not found", "NOT_FOUND");
-    const result = await pool.query("SELECT * FROM transactions WHERE id=$1", [
-      id,
-    ]);
+    const result = await pool.query(
+      `SELECT ledger.*,order_row.order_number
+         FROM transactions ledger
+         JOIN orders order_row ON order_row.id=ledger.order_id
+        WHERE ledger.id=$1`,
+      [id]
+    );
     if (!result.rowCount)
       throw new AppError(404, "Transaction not found", "NOT_FOUND");
     return { transaction: mapTransaction(result.rows[0]) };

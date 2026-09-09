@@ -11,6 +11,7 @@ function overviewOrder(order) {
   return {
     id: order.id,
     trackingId: order.trackingId,
+    displayOrderNumber: order.displayOrderNumber,
     customerName: order.customer?.fullName ?? "",
     placedAt: order.placedAt,
     totalCents: order.totalCents,

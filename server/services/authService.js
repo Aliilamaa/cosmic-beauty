@@ -144,12 +144,36 @@ export function createAuthService({ pool, authConfig, rateLimitService }) {
       [hashToken(sessionToken)]
     );
     if (result.rowCount === 0) return null;
-    const row = result.rows[0];
+    return sessionView(result.rows[0]);
+  }
+
+  function sessionView(row) {
     return {
       sessionId: row.session_id,
       expiresAt: row.expires_at,
       user: publicUser(row),
     };
+  }
+
+  // WebSocket heartbeats use the already-authenticated internal session id,
+  // never a browser-supplied id. Rechecking makes logout, password changes,
+  // account deactivation and role changes authoritative for long-lived
+  // connections just as they are for the next REST request.
+  async function validateSession(sessionId) {
+    if (!sessionId) return null;
+    const result = await pool.query(
+      `SELECT session.id AS session_id, session.expires_at,
+              admin_user.id, admin_user.name, admin_user.username,
+              admin_user.email, admin_user.role
+       FROM admin_sessions AS session
+       JOIN admin_users AS admin_user ON session.user_id = admin_user.id
+       WHERE session.id = $1
+         AND session.revoked_at IS NULL
+         AND session.expires_at > now()
+         AND admin_user.is_active`,
+      [sessionId]
+    );
+    return result.rowCount ? sessionView(result.rows[0]) : null;
   }
 
   async function refreshCsrf(session) {
@@ -279,6 +303,7 @@ export function createAuthService({ pool, authConfig, rateLimitService }) {
     login,
     logout,
     refreshCsrf,
+    validateSession,
     verifyCsrf,
   };
 }

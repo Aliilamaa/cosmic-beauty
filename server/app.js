@@ -28,6 +28,7 @@ import { createRevenueService } from "./services/revenueService.js";
 import { createContentService } from "./services/contentService.js";
 import { createContentImageService } from "./services/contentImageService.js";
 import { createBrandImageService } from "./services/brandImageService.js";
+import { createCategoryImageService } from "./services/categoryImageService.js";
 import { createContentRoutes } from "./routes/contentRoutes.js";
 import { createPublicContentRoutes } from "./routes/publicContentRoutes.js";
 import { createAdminUserService } from "./services/adminUserService.js";
@@ -129,7 +130,13 @@ export function createApp({
     );
   }
 
-  const categoryService = createCatalogCategoryService({ pool });
+  const categoryImageService = contentImageStorage
+    ? createCategoryImageService({ pool, imageStorage: contentImageStorage })
+    : null;
+  const categoryService = createCatalogCategoryService({
+    pool,
+    categoryImages: categoryImageService,
+  });
   /* Brand logos share the content image adapter and directory -- one root,
      uuid keys, no extra environment variable. The Brand service takes the
      image service so that deleting a Brand can detach its logo inside the
@@ -196,6 +203,7 @@ export function createApp({
       storefrontService,
       cartService,
       brandImageService,
+      categoryImageService,
       imageService,
       trackOrderService,
       contentService,
@@ -212,6 +220,7 @@ export function createApp({
     "/api/admin/catalog",
     createCatalogRoutes({
       categoryService,
+      categoryImageService,
       brandService,
       brandImageService,
       productService,

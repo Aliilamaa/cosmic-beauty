@@ -7,7 +7,8 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
+import CartRemoveButton from "./CartRemoveButton.jsx";
 import { useCart } from "../context/CartContext.jsx";
 import { useScrollLock } from "../hooks/useScrollLock.js";
 import * as storefrontApi from "../services/storefrontApi.js";
@@ -39,6 +40,7 @@ const money = (value) =>
  * AdminDrawer/AdminModal for the identical class of bug.
  */
 export default function CartDrawer({ open, onClose, triggerRef }) {
+  const navigate = useNavigate();
   const {
     items,
     itemCount,
@@ -211,9 +213,16 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
           {!items.length ? (
             <div className="storefront-cart-drawer-empty">
               <p>Your cart is empty.</p>
-              <Link to="/shop" onClick={requestClose}>
+              <button
+                type="button"
+                className="storefront-secondary-action"
+                onClick={() => {
+                  requestClose();
+                  navigate("/shop");
+                }}
+              >
                 Add more items
-              </Link>
+              </button>
             </div>
           ) : (
             <section aria-label="Cart items">
@@ -261,11 +270,13 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
                         </small>
                       ) : null}
                       {row?.componentSelections?.length ? (
+                        // Components, not the questions that produced them —
+                        // matches the Cart page's own line.
                         <small>
                           {row.componentSelections
                             .map(
                               (choice) =>
-                                `${choice.groupName}: ${choice.productName}`
+                                `${choice.productName}${choice.requiredQuantity > 1 ? ` ×${choice.requiredQuantity}` : ""}`
                             )
                             .join(" · ")}
                         </small>
@@ -285,8 +296,11 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
                       <div className="storefront-cart-drawer-stepper">
                         <button
                           type="button"
-                          aria-label={`Decrease ${row?.product?.name || "item"} quantity`}
-                          disabled={item.quantity <= 1}
+                          aria-label={
+                            item.quantity <= 1
+                              ? `Remove ${row?.product?.name || "item"} from cart`
+                              : `Decrease ${row?.product?.name || "item"} quantity`
+                          }
                           onClick={() => updateQuantity(key, item.quantity - 1)}
                         >
                           −
@@ -314,14 +328,10 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
                         </p>
                       ) : null}
                     </div>
-                    <button
-                      type="button"
-                      className="storefront-cart-drawer-remove"
-                      aria-label={`Remove ${row?.product?.name || "item"} from cart`}
+                    <CartRemoveButton
+                      productName={row?.product?.name}
                       onClick={() => removeItem(key)}
-                    >
-                      Remove
-                    </button>
+                    />
                   </article>
                 );
               })}
@@ -373,14 +383,17 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
                     </span>
                   </div>
                   {product.actionType === "choose_options" ? (
-                    <Link
+                    <button
+                      type="button"
                       className="storefront-cart-recommendation-add"
-                      to={`/products/${product.slug}`}
-                      onClick={requestClose}
                       aria-label={`Choose options for ${product.name}`}
+                      onClick={() => {
+                        requestClose();
+                        navigate(`/products/${product.slug}`);
+                      }}
                     >
                       +
-                    </Link>
+                    </button>
                   ) : (
                     <button
                       type="button"
@@ -389,7 +402,8 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
                       onClick={() =>
                         addItem(
                           { slug: product.slug, quantity: 1, selections: [] },
-                          product.name
+                          product.name,
+                          { maxQuantity: product.maxQuantity }
                         )
                       }
                     >
@@ -401,13 +415,16 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
             </section>
           ) : null}
           {items.length ? (
-            <Link
-              className="storefront-cart-add-more"
-              to="/shop"
-              onClick={requestClose}
+            <button
+              type="button"
+              className="storefront-secondary-action storefront-cart-add-more"
+              onClick={() => {
+                requestClose();
+                navigate("/shop");
+              }}
             >
               Add more items
-            </Link>
+            </button>
           ) : null}
         </div>
         {items.length ? (
@@ -419,15 +436,18 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
             {cart?.allPurchasable &&
             !validation.loading &&
             !validation.error ? (
-              <Link
+              <button
+                type="button"
                 className="storefront-primary-action"
-                to="/checkout"
-                onClick={requestClose}
                 aria-label="Checkout"
                 data-cart-last
+                onClick={() => {
+                  requestClose();
+                  navigate("/checkout");
+                }}
               >
                 Checkout
-              </Link>
+              </button>
             ) : (
               <button
                 type="button"

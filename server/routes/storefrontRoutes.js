@@ -7,6 +7,7 @@ export function createStorefrontRoutes({
   cartService,
   imageService,
   brandImageService = null,
+  categoryImageService = null,
   trackOrderService,
   contentService = null,
 }) {
@@ -16,6 +17,7 @@ export function createStorefrontRoutes({
     cartService,
     imageService,
     brandImageService,
+    categoryImageService,
     contentService,
   });
   const trackOrder = createTrackOrderController({ trackOrderService });
@@ -44,5 +46,7 @@ export function createStorefrontRoutes({
   router.get("/images/:imageId/:rendition", controller.image);
   if (brandImageService)
     router.get("/brands/images/:imageId/:rendition", controller.brandImage);
+  if (categoryImageService)
+    router.get("/categories/images/:imageId/:rendition", controller.categoryImage);
   return router;
 }

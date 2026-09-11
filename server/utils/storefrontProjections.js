@@ -32,6 +32,7 @@ export function publicCategoryViews(rows) {
         : slugify(row.name),
       parentSlug: parentView?.slug ?? null,
       displayOrder: row.display_order,
+      image: row.image_id ? { id: row.image_id } : null,
     };
     visiting.delete(row.id);
     resolved.set(row.id, view);

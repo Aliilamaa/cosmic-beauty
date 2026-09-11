@@ -6,6 +6,7 @@ import { authorizeRoles } from "../middleware/authorizeRoles.js";
 import { requireJson } from "../middleware/validateRequest.js";
 import { productImageUpload } from "../middleware/productImageUpload.js";
 import { brandLogoUpload } from "../middleware/brandLogoUpload.js";
+import { categoryImageUpload } from "../middleware/categoryImageUpload.js";
 import { ADMIN_ROLES } from "../utils/adminPermissions.js";
 
 const STANDARD_JSON_LIMIT = "100kb";
@@ -13,6 +14,7 @@ const LARGE_CATALOG_JSON_LIMIT = "1mb";
 
 export function createCatalogRoutes({
   categoryService,
+  categoryImageService = null,
   brandService,
   brandImageService = null,
   productService,
@@ -23,7 +25,10 @@ export function createCatalogRoutes({
   requireTrustedOrigin,
 }) {
   const router = Router(),
-    categories = createCatalogCategoryController({ service: categoryService }),
+    categories = createCatalogCategoryController({
+      service: categoryService,
+      categoryImageService,
+    }),
     brands = createCatalogBrandController({
       service: brandService,
       brandImageService,
@@ -68,6 +73,17 @@ export function createCatalogRoutes({
     ...jsonMutation,
     categories.reactivate
   );
+  if (categoryImageService) {
+    router.get("/categories/images/:imageId/:rendition", categories.readImage);
+    router.post(
+      "/categories/:id/image",
+      requireTrustedOrigin,
+      csrfProtection,
+      categoryImageUpload,
+      categories.uploadImage
+    );
+    router.delete("/categories/:id/image", ...jsonMutation, categories.removeImage);
+  }
   router.get("/brands", brands.list);
   router.post("/brands", ...jsonMutation, brands.create);
   router.put("/brands/:id", ...jsonMutation, brands.update);

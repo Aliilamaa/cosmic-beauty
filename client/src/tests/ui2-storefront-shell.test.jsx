@@ -158,18 +158,18 @@ describe("category navigation", () => {
     // wordmark between two equal tracks: the bar's budget is half the row
     // minus the wordmark, not the whole left half.
     for (const name of ["Root 1", "Root 2", "Root 3"])
-      expect(within(full).getByRole("link", { name })).toBeVisible();
-    expect(within(full).queryByRole("link", { name: "Root 4" })).toBeNull();
+      expect(within(full).getByRole("button", { name })).toBeVisible();
+    expect(within(full).queryByRole("button", { name: "Root 4" })).toBeNull();
 
     await user.click(within(full).getByRole("button", { name: /More/ }));
     const panel = within(full).getByRole("button", { name: /More/ });
     expect(panel).toHaveAttribute("aria-expanded", "true");
     for (const name of ["Root 4", "Root 5", "Root 6", "Root 7"])
-      expect(within(full).getByRole("link", { name })).toBeVisible();
+      expect(within(full).getByRole("button", { name })).toBeVisible();
     expect(nav).toBeVisible();
   });
 
-  it("shows a root's immediate children and keeps deeper levels out of the bar", async () => {
+  it("shows a root's whole subtree, at any depth", async () => {
     const user = userEvent.setup();
     renderShell();
     await screen.findByRole("navigation", { name: "Main" });
@@ -180,16 +180,17 @@ describe("category navigation", () => {
     await user.click(trigger);
     expect(trigger).toHaveAttribute("aria-expanded", "true");
     expect(
-      within(full).getByRole("link", { name: "Eau de Parfum" })
+      within(full).getByRole("button", { name: "Eau de Parfum" })
     ).toBeVisible();
-    // Depth three is absent from the shell but intact in the model, and the
-    // "Shop all" link is the route to it.
+    // Depth three is in the panel now, nested under its own parent: the
+    // header renders the same tree Shop filters by, at the depth the data
+    // actually has.
     expect(
-      within(full).queryByRole("link", { name: "Refill Bottles" })
-    ).toBeNull();
+      within(full).getByRole("button", { name: "Refill Bottles" })
+    ).toBeVisible();
     expect(
-      within(full).getByRole("link", { name: "Shop all Fragrance" })
-    ).toHaveAttribute("href", "/shop?category=fragrance");
+      within(full).getByRole("button", { name: "Shop all Fragrance" })
+    ).toBeVisible();
   });
 
   it("keeps only one disclosure open, and closes on Escape with focus restored", async () => {
@@ -203,7 +204,13 @@ describe("category navigation", () => {
     expect(fragrance).toHaveAttribute("aria-expanded", "true");
 
     // A second disclosure replaces the first rather than joining it.
-    const nail = within(full).queryByRole("button", { name: /Nail Care/ });
+    /* Only a *disclosure* can replace the open one. Every root is a button
+       now, so the childless ones have to be excluded by the thing that makes
+       a disclosure a disclosure. */
+    const nail = within(full).queryByRole("button", {
+      name: /Nail Care/,
+      expanded: false,
+    });
     if (nail) {
       await user.click(nail);
       expect(fragrance).toHaveAttribute("aria-expanded", "false");
@@ -225,7 +232,9 @@ describe("category navigation", () => {
     const full = document.querySelector(".storefront-nav.is-full");
     const trigger = within(full).getByRole("button", { name: /Fragrance/ });
     await user.click(trigger);
-    await user.click(within(full).getByRole("link", { name: "Eau de Parfum" }));
+    await user.click(
+      within(full).getByRole("button", { name: "Eau de Parfum" })
+    );
     await waitFor(() =>
       expect(screen.getByLabelText("Location")).toHaveTextContent(
         "/shop?category=fragrance-edp"
@@ -245,9 +254,13 @@ describe("category navigation", () => {
     renderShell();
     await screen.findByRole("navigation", { name: "Main" });
     const full = document.querySelector(".storefront-nav.is-full");
-    expect(within(full).getByRole("link", { name: long })).toHaveAttribute(
-      "href",
-      "/shop?category=long-one"
+    const control = within(full).getByRole("button", { name: long });
+    expect(control).toBeVisible();
+    await userEvent.setup().click(control);
+    await waitFor(() =>
+      expect(screen.getByLabelText("Location")).toHaveTextContent(
+        "/shop?category=long-one"
+      )
     );
   });
 
@@ -256,9 +269,11 @@ describe("category navigation", () => {
     renderShell();
     const full = document.querySelector(".storefront-nav.is-full");
     await waitFor(() =>
-      expect(within(full).getByRole("link", { name: "Shop" })).toBeVisible()
+      expect(within(full).getByRole("button", { name: "Shop" })).toBeVisible()
     );
-    expect(within(full).getByRole("link", { name: "About Us" })).toBeVisible();
+    expect(
+      within(full).getByRole("button", { name: "About Us" })
+    ).toBeVisible();
     expect(within(full).queryByRole("button", { name: /More/ })).toBeNull();
   });
 });
@@ -276,15 +291,20 @@ describe("shell data isolation", () => {
       screen.getByRole("link", { name: "Cosmic Beauty home" })
     ).toBeVisible();
     const full = document.querySelector(".storefront-nav.is-full");
-    expect(within(full).getByRole("link", { name: "Shop" })).toBeVisible();
-    expect(within(full).getByRole("link", { name: "About Us" })).toBeVisible();
+    expect(within(full).getByRole("button", { name: "Shop" })).toBeVisible();
+    expect(
+      within(full).getByRole("button", { name: "About Us" })
+    ).toBeVisible();
     expect(
       screen.getByRole("button", { name: "Search products" })
     ).toBeVisible();
     expect(screen.getByRole("button", { name: /^Cart,/ })).toBeVisible();
     expect(
-      screen.getAllByRole("link", { name: "Track Order" }).length
-    ).toBeGreaterThan(0);
+      within(document.querySelector(".storefront-header-actions")).getByRole(
+        "button",
+        { name: "Track Order" }
+      )
+    ).toBeVisible();
     expect(
       screen.getByRole("button", { name: "Open navigation menu" })
     ).toBeVisible();
@@ -401,17 +421,18 @@ describe("mobile drawer", () => {
     const drawer = screen.getByRole("dialog", { name: "Main navigation" });
 
     for (const label of ["Shop All", "New Arrivals", "About Us", "Track Order"])
-      expect(within(drawer).getByRole("link", { name: label })).toBeVisible();
+      expect(within(drawer).getByRole("button", { name: label })).toBeVisible();
 
     const fragrance = within(drawer).getByRole("button", { name: /Fragrance/ });
     expect(fragrance).toHaveAttribute("aria-expanded", "false");
     await user.click(fragrance);
     expect(
-      within(drawer).getByRole("link", { name: "Eau de Parfum" })
+      within(drawer).getByRole("button", { name: "Eau de Parfum" })
     ).toBeVisible();
+    // The subtree comes with it, indented under its parent.
     expect(
-      within(drawer).queryByRole("link", { name: "Refill Bottles" })
-    ).toBeNull();
+      within(drawer).getByRole("button", { name: "Refill Bottles" })
+    ).toBeVisible();
   });
 
   it("closes after the customer navigates from it", async () => {
@@ -420,7 +441,7 @@ describe("mobile drawer", () => {
     await screen.findByRole("navigation", { name: "Main" });
     await openMenu(user);
     const drawer = screen.getByRole("dialog", { name: "Main navigation" });
-    await user.click(within(drawer).getByRole("link", { name: "Shop All" }));
+    await user.click(within(drawer).getByRole("button", { name: "Shop All" }));
     await waitFor(() =>
       expect(
         screen.queryByRole("dialog", { name: "Main navigation" })
@@ -446,9 +467,10 @@ describe("cart and Track Order", () => {
     await screen.findByRole("navigation", { name: "Main" });
     // It now sits in the header's action cluster rather than a utility row.
     const actions = document.querySelector(".storefront-header-actions");
-    expect(
-      within(actions).getByRole("link", { name: "Track Order" })
-    ).toHaveAttribute("href", "/track-order");
+    const headerTrack = within(actions).getByRole("button", {
+      name: "Track Order",
+    });
+    expect(headerTrack).toBeVisible();
     expect(
       within(
         screen.getByRole("navigation", { name: "Footer navigation" })
@@ -457,7 +479,7 @@ describe("cart and Track Order", () => {
     await openMenu(user);
     expect(
       within(screen.getByRole("dialog", { name: "Main navigation" })).getByRole(
-        "link",
+        "button",
         { name: "Track Order" }
       )
     ).toBeVisible();

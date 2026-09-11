@@ -657,6 +657,147 @@
   min-width: 260px;
 }
 
+/* Admin Products' category selector reuses the shared hierarchy mechanics,
+   but its presentation stays scoped to this toolbar control. */
+.catalog-category-filter {
+  position: relative;
+  flex: 1 1 16rem;
+  min-width: min(16rem, 100%);
+  max-width: 22rem;
+  display: grid;
+  gap: 4px;
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.catalog-category-trigger {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 0.55rem 0.75rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  color: var(--text);
+  background: var(--surface);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-regular);
+  letter-spacing: normal;
+  text-align: left;
+  text-transform: none;
+}
+.catalog-category-trigger > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.catalog-category-trigger[aria-expanded="true"] {
+  border-color: var(--action);
+}
+.catalog-category-chevron,
+.catalog-category-panel .storefront-tree-chevron {
+  width: 0.9rem;
+  height: 0.9rem;
+  flex: 0 0 auto;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform var(--duration-fast) var(--ease-standard);
+}
+.catalog-category-chevron.is-open,
+.catalog-category-panel .storefront-tree-chevron.is-open {
+  transform: rotate(180deg);
+}
+.catalog-category-panel {
+  position: absolute;
+  top: calc(100% + var(--space-1));
+  left: 0;
+  z-index: var(--z-popover);
+  width: 100%;
+  max-height: 20rem;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text);
+  background: var(--surface);
+  box-shadow: var(--elevation-2);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-regular);
+  letter-spacing: normal;
+  text-transform: none;
+}
+.catalog-category-all,
+.catalog-category-panel .storefront-category-name,
+.catalog-category-panel .storefront-category-toggle {
+  margin: 0;
+  border: 0;
+  color: var(--text);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+}
+.catalog-category-all {
+  width: 100%;
+  min-height: 40px;
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+}
+.catalog-category-all:hover,
+.catalog-category-panel .storefront-category-name:hover,
+.catalog-category-panel .storefront-category-toggle:hover {
+  background: var(--plum-100);
+}
+.catalog-category-all[aria-current],
+.catalog-category-panel .storefront-category-name[aria-current] {
+  color: var(--action);
+  font-weight: var(--weight-semibold);
+  box-shadow: inset 2px 0 0 var(--action);
+}
+.catalog-brand-option[aria-selected="true"] {
+  color: var(--action);
+  font-weight: var(--weight-semibold);
+  box-shadow: inset 2px 0 0 var(--action);
+}
+.catalog-category-panel .storefront-category-tree {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.catalog-category-panel .storefront-category-row {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding-left: min(calc(var(--filter-depth, 0) * 0.75rem), 3rem);
+}
+.catalog-category-panel .storefront-category-toggle {
+  width: 40px;
+  height: 40px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+}
+.catalog-category-panel .storefront-category-name {
+  min-width: 0;
+  min-height: 40px;
+  flex: 1 1 auto;
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 /* --------------------------------------------------------- pagination */
 .pagination {
   display: flex;
@@ -1089,9 +1230,6 @@
   margin: var(--space-1) 0 0;
   color: var(--text-muted);
 }
-.set-choice-remove {
-  flex: 0 0 auto;
-}
 .set-variant-picker {
   min-width: 0;
   display: grid;
@@ -1101,10 +1239,6 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--surface-sunk);
-}
-.set-variant-picker legend {
-  padding-inline: var(--space-2);
-  font-weight: var(--weight-semibold);
 }
 .set-variant-option {
   display: grid;
@@ -1141,30 +1275,27 @@
   margin: 0;
   font-size: var(--text-xs);
 }
-.set-choice-footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: var(--space-3) var(--space-5);
+.set-choice-title-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 5rem;
+  align-items: start;
+  gap: var(--space-3);
+}
+.set-choice-title-row h3 {
+  min-width: 0;
 }
 .set-choice-quantity {
   display: grid;
   gap: var(--space-1);
-  width: 8.5rem;
+  width: 5rem;
   color: var(--text-muted);
   font-size: var(--text-xs);
 }
-.set-choice-label-editor summary {
-  color: var(--action-quiet-text);
-  font-size: var(--text-xs);
-  cursor: pointer;
-}
-.set-choice-label-editor label {
-  display: grid;
-  gap: var(--space-1);
-  max-width: 24rem;
-  margin-top: var(--space-2);
-  font-weight: var(--weight-semibold);
+.set-choice-quantity input {
+  width: 100%;
+  min-height: 38px;
+  height: 38px;
+  padding: var(--space-2);
 }
 .set-choice-search {
   display: grid;
@@ -1172,13 +1303,6 @@
   max-width: 32rem;
   gap: var(--space-1);
   margin-bottom: var(--space-4);
-}
-.set-choice-search > label {
-  font-weight: var(--weight-semibold);
-}
-.set-choice-search-heading {
-  margin: 0;
-  font-size: var(--text-md);
 }
 .set-choice-search-hint {
   margin-top: 0;
@@ -1226,9 +1350,9 @@
   .set-choice-header {
     flex-wrap: wrap;
   }
-  .set-choice-remove {
-    order: 1;
-    width: 100%;
+  .set-choice-quantity input {
+    min-height: 44px;
+    height: 44px;
   }
 }
 .drag-handle {
@@ -1426,6 +1550,10 @@
 .admin-order-filters label:not(:first-child) {
   min-width: min(210px, 100%);
 }
+.admin-order-search-button {
+  min-height: 44px;
+  align-self: end;
+}
 .admin-order-summary-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1561,8 +1689,8 @@
   color: var(--accent-dark);
   background: #faf6f8;
 }
-.admin-transactions-table a,
-.admin-transaction-order-link a {
+.admin-transactions-table .admin-id-chip,
+.admin-transaction-order-link .admin-id-chip {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-weight: 700;
 }
@@ -1936,9 +2064,10 @@
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+/* The value chip carries the emphasis; a tinted column behind it fought the
+   refund row highlight and broke the table's plain white ground. */
 .admin-revenue-contribution {
   color: var(--accent-dark);
-  background: #faf6f8;
 }
 .admin-revenue-table a {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -2472,6 +2601,20 @@
   align-items: center;
   gap: 0.75rem;
 }
+/* On-hand and reserved as a stat line rather than a sentence. */
+.inventory-dialog-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin: 0 0 var(--space-3);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+.inventory-dialog-stats strong {
+  padding-left: var(--space-1);
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
 .inventory-identity-text {
   min-width: 0;
 }
@@ -2637,6 +2780,10 @@
     align-items: stretch;
     flex-direction: column;
   }
+  .catalog-category-filter {
+    width: 100%;
+    max-width: none;
+  }
   /* Stacked into a column above, so the row-layout flex-basis these two
      carry (320px / 210px along a now-vertical main axis) would otherwise
      read as a height, not a width -- full width, auto height instead. */
@@ -2645,6 +2792,9 @@
     flex-basis: auto;
     width: 100%;
     min-width: 0;
+  }
+  .admin-order-search-button {
+    width: 100%;
   }
   .product-editor-header-actions {
     justify-content: flex-start;
@@ -2706,20 +2856,15 @@
   }
   .archived-image-row,
   .choice-list > div,
-  .choice-list > li,
-  .ordered-selection > li {
+  .choice-list > li {
     align-items: stretch;
     flex-direction: column;
   }
   .product-image-actions {
     width: 100%;
   }
-  .complete-look-actions,
   .complete-look-candidate-action {
     width: 100%;
-  }
-  .complete-look-actions button,
-  .complete-look-candidate-action {
     min-height: 44px;
   }
   .pagination {
@@ -2789,9 +2934,6 @@
   }
   .inventory-dialog-actions button {
     flex-basis: 100%;
-  }
-  .complete-look-actions button {
-    flex: 1 1 6.5rem;
   }
   .product-images-heading-row,
   .product-image-actions {
@@ -3047,21 +3189,42 @@
   padding: 0 0.35rem;
   font-weight: 750;
 }
-.content-check {
-  display: flex;
+.content-image-editor .content-image-actions {
   align-items: center;
-  gap: 0.65rem;
-  min-height: 44px;
+  gap: var(--space-2);
 }
-.content-check input {
-  width: 1.25rem;
-  height: 1.25rem;
+.content-image-editor .content-image-actions button {
+  min-height: 36px;
+  padding: 0 var(--space-3);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+/* The content dropzone reuses .media-upload-dropzone (the same control the
+   Product Media manager uses) for its border/hover/disabled styling, and
+   only adds what differs here: room for a full preview image once one is
+   chosen, instead of the fixed short height a dropzone with no image has. */
+.content-image-dropzone {
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+}
+.content-image-dropzone:has(.content-image-preview) {
+  border-style: solid;
+}
+.content-image-dropzone-copy {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-4);
+}
+.content-image-filename {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
 }
 .content-image-preview {
   display: block;
-  width: min(100%, 600px);
+  width: 100%;
   max-height: 440px;
-  border-radius: 10px;
   object-fit: contain;
   background: #f4f1ee;
 }
@@ -4573,6 +4736,16 @@ a.admin-stat-card:hover {
   background: var(--plum-100);
   text-decoration: none;
 }
+.admin-order-row {
+  cursor: pointer;
+}
+.admin-order-row:focus-within {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: -3px;
+}
+.admin-order-row:focus-within td {
+  background: var(--neutral-50);
+}
 
 /* A small shared financial vocabulary. These decorate the value itself, never
    its table cell, so desktop tables and mobile records retain their density. */
@@ -5244,8 +5417,8 @@ form.product-editor-column {
 }
 .media-modal-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
-  gap: var(--space-2);
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: var(--space-4);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -5254,9 +5427,10 @@ form.product-editor-column {
   position: relative;
   min-width: 0;
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   background: var(--surface);
   overflow: hidden;
+  box-shadow: var(--elevation-1);
 }
 .media-modal-card.is-primary {
   border-color: var(--action);
@@ -5264,24 +5438,27 @@ form.product-editor-column {
 }
 .media-modal-card figure {
   margin: 0;
+  background: var(--surface-sunk);
 }
 .media-modal-card img {
   display: block;
   width: 100%;
-  height: 88px;
+  height: 128px;
   object-fit: cover;
 }
 .media-modal-card-alt {
   margin: 0;
-  padding: var(--space-2);
+  padding: var(--space-2) var(--space-3);
   border-top: 1px solid var(--border);
   color: var(--text-muted);
-  font-size: var(--text-2xs);
+  font-size: var(--text-xs);
   line-height: var(--leading-snug);
   overflow-wrap: anywhere;
 }
-/* Overlay controls. Translucent white so they read on any photograph, and
-   sized past the WCAG 2.2 target minimum, with 44px on touch widths. */
+/* Overlay controls sit in a soft dark scrim rather than a near-opaque white
+   chip, so a single icon button reads as a small control on top of the
+   photograph instead of a pale rectangle competing with it. Sized past the
+   WCAG 2.2 target minimum, with 44px on touch widths. */
 .media-modal-card-overlay {
   position: absolute;
   inset: var(--space-2) var(--space-2) auto;
@@ -5294,22 +5471,46 @@ form.product-editor-column {
 .media-modal-card-overlay > * {
   pointer-events: auto;
 }
+.media-modal-overlay-button-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
 .media-modal-overlay-button {
+  position: relative;
+  width: 28px;
   min-width: 28px;
+  height: 28px;
   min-height: 28px;
   display: grid;
   place-items: center;
   padding: 0;
-  border: 1px solid var(--border);
+  border: 1px solid rgb(255 255 255 / 30%);
   border-radius: var(--radius-sm);
-  color: var(--text);
-  background: rgb(255 255 255 / 88%);
+  color: #fff;
+  background: rgb(20 16 24 / 48%);
   font-size: var(--text-sm);
   line-height: 1;
+  backdrop-filter: blur(2px);
+}
+/* 28px of paint, 44px of target. The pointer area is grown with a
+   transparent pseudo-element so the control keeps its small footprint over
+   the photograph instead of becoming a 44px block on top of it. */
+.media-modal-menu-wrap .media-modal-overlay-button::after {
+  content: "";
+  position: absolute;
+  inset: -8px;
+}
+.media-modal-overlay-button .admin-icon {
+  width: 16px;
+  height: 16px;
 }
 .media-modal-overlay-button:hover:not(:disabled) {
-  color: var(--text);
-  background: #fff;
+  background: rgb(20 16 24 / 75%);
+}
+.media-modal-overlay-button:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 1px;
 }
 .media-modal-primary-badge {
   display: inline-flex;
@@ -5444,7 +5645,9 @@ form.product-editor-column {
     min-height: 44px;
   }
   .media-modal-overlay-button {
+    width: 44px;
     min-width: 44px;
+    height: 44px;
   }
   .media-modal-card img {
     height: 140px;
@@ -5568,11 +5771,14 @@ form.product-editor-column {
   .admin-orders-table tbody td:nth-child(4) {
     order: 4;
   }
-  .admin-orders-table .admin-order-status-cell {
+  .admin-orders-table tbody td:nth-child(5) {
     order: 5;
   }
-  .admin-orders-table .admin-order-payment-cell {
+  .admin-orders-table .admin-order-status-cell {
     order: 6;
+  }
+  .admin-orders-table .admin-order-payment-cell {
+    order: 4;
   }
   .admin-order-payment-method {
     color: var(--text-muted);
@@ -6463,10 +6669,7 @@ form.product-editor-column {
   gap: 0;
 }
 
-/* -------------------------------------------------------------- cover
-   A fixed local photo per category (see CategoryCoverArt). The card owns
-   the frame and the ratio so every cover crops identically no matter what
-   the source photo's own proportions were. */
+/* -------------------------------------------------------------- cover */
 .category-cover {
   aspect-ratio: 16 / 9;
   overflow: hidden;
@@ -6478,6 +6681,67 @@ form.product-editor-column {
   height: 100%;
   display: block;
   object-fit: cover;
+}
+.category-cover-empty {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--space-1);
+  border: 1px dashed var(--border);
+  color: var(--text-muted);
+  background: var(--neutral-50);
+  font-size: var(--text-2xs);
+}
+.category-cover-empty .admin-icon {
+  width: 22px;
+  height: 22px;
+  opacity: 0.7;
+}
+.category-image-editor {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-3);
+}
+.category-image-editor .category-cover {
+  width: 120px;
+}
+.category-image-controls {
+  min-width: 0;
+  display: grid;
+  align-self: center;
+  gap: var(--space-1);
+}
+.category-image-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.category-image-controls .field-error,
+.category-image-controls .brand-logo-hint {
+  margin: 0;
+}
+.category-image-controls .brand-logo-hint {
+  margin-top: -2px;
+}
+.category-image-remove {
+  min-height: 34px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+}
+@media (max-width: 600px) {
+  .category-image-editor {
+    grid-template-columns: 1fr;
+  }
+  .category-image-editor .category-cover {
+    width: min(100%, 240px);
+  }
+  .category-image-actions .brand-logo-upload,
+  .category-image-actions .category-image-remove {
+    min-height: 44px;
+  }
 }
 
 /* --------------------------------------------------- subcategory rows
@@ -6506,7 +6770,7 @@ form.product-editor-column {
   margin-left: var(--space-1);
 }
 .category-tree .tree-row-leaf {
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
   gap: var(--space-2);
   min-height: 38px;
   padding: 0 var(--space-1) 0 var(--space-3);
@@ -6557,6 +6821,62 @@ form.product-editor-column {
 .category-tree .tree-row-leaf .category-menu-trigger[aria-expanded="true"] {
   opacity: 1;
 }
+/* ------------------------------------------------------- disclosure
+   Subcategories are collapsed at rest. The card's control states how many
+   there are; a nested row gets the same chevron in a fixed leading slot so
+   names stay aligned whether or not a row has children. */
+.category-disclosure {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: fit-content;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  color: var(--text-muted);
+  background: transparent;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+.category-disclosure:hover {
+  color: var(--action);
+}
+.category-twist {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  background: transparent;
+}
+.category-twist:hover:not(:disabled) {
+  color: var(--action);
+}
+.category-twist-empty {
+  pointer-events: none;
+}
+.category-disclosure-chevron {
+  width: 16px;
+  height: 16px;
+  transition: transform var(--duration-fast) var(--ease-standard);
+}
+[aria-expanded="true"] > .category-disclosure-chevron {
+  transform: rotate(90deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .category-disclosure-chevron {
+    transition: none;
+  }
+}
+/* .tree-branch sets display:grid, which would win over the hidden attribute. */
+.category-card .tree-branch[hidden],
+.category-card .tree-branch ul[hidden] {
+  display: none;
+}
 .category-card-empty {
   margin: 0;
   padding: var(--space-3);
@@ -6572,21 +6892,26 @@ form.product-editor-column {
   margin-top: auto;
   padding-top: var(--space-1);
 }
+/* A compact Admin action button, not a link: it opens the Add Category
+   dialog in place, so underlined link-coloured text was describing a
+   navigation that never happens. */
 .category-add-link {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
   min-height: 32px;
-  padding: 0;
+  padding: 0 var(--space-3);
   border: 0;
-  color: var(--action);
-  background: transparent;
+  border-radius: var(--radius-sm);
+  color: var(--action-text);
+  background: var(--action);
   font-size: var(--text-xs);
   font-weight: var(--weight-semibold);
+  text-decoration: none;
 }
 .category-add-link:hover:not(:disabled) {
-  color: var(--action-hover);
-  text-decoration: underline;
+  color: var(--action-text);
+  background: var(--action-hover);
 }
 .category-add-link .admin-icon {
   width: 15px;
@@ -7691,14 +8016,16 @@ form.product-editor-column {
 .admin-revenue-board .admin-revenue-breakdown-table tbody th {
   font-weight: var(--weight-semibold);
 }
-/* Figures right-align; the leading label column does not. */
-.admin-revenue-board .admin-revenue-money {
+/* Figures right-align, headers included; the leading label column does not.
+   Two defects here: the blanket `th, td { text-align: left }` above outranked
+   the old single-class rule, so the figures were not actually right-aligning,
+   and the headers were aligned positionally (`th:nth-child(n + 4)` on a table
+   whose figures start at column 3), one column out of step with their own
+   values. Both header and cell now take alignment from the same class. */
+.admin-revenue-board .admin-revenue-breakdown-table .admin-revenue-money,
+.admin-revenue-board .admin-revenue-table .admin-revenue-money {
   text-align: right;
   font-variant-numeric: tabular-nums;
-}
-.admin-revenue-board .admin-revenue-breakdown-table thead th:not(:first-child),
-.admin-revenue-board .admin-revenue-table thead th:nth-child(n + 4) {
-  text-align: right;
 }
 .admin-revenue-board .admin-revenue-contribution {
   color: var(--action);
@@ -8092,7 +8419,10 @@ form.product-editor-column {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
+  justify-content: center;
+  gap: 6px;
+  flex-direction: row;
+  flex-wrap: nowrap;
   min-height: 34px;
   padding: 0 var(--space-3);
   border: 1px solid var(--border);
@@ -8103,6 +8433,13 @@ form.product-editor-column {
   font-weight: var(--weight-semibold);
   line-height: 1;
   cursor: pointer;
+}
+.brand-logo-upload > span {
+  width: auto;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 .brand-logo-upload input {
   position: absolute;
@@ -8920,4 +9257,349 @@ form.product-editor-column {
 .admin-confirm-reason textarea {
   min-height: 64px;
   margin-bottom: 0;
+}
+
+/* ========================================================= Batch 7 editor */
+.product-editor-header {
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+}
+.product-editor-header .product-thumbnail-header {
+  width: 88px;
+  height: 88px;
+}
+.product-editor-title-row {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.product-editor-title-row h2 {
+  min-width: 0;
+}
+
+.form-field > .catalog-category-filter {
+  width: 100%;
+  max-width: none;
+  flex: none;
+}
+.catalog-category-panel .storefront-category-name:disabled {
+  color: var(--text-muted);
+  background: transparent;
+  cursor: not-allowed;
+}
+
+.variant-toolbar-summary {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.variation-add-disabled-reason {
+  margin: 0;
+}
+
+
+.set-search-result-add,
+.complete-look-candidate-action {
+  display: inline-grid;
+  place-items: center;
+}
+.set-search-results > li:not(:last-child) {
+  border-bottom: 1px solid var(--border);
+}
+.set-search-result {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  border-radius: 0;
+  color: var(--text);
+  background: transparent;
+  text-align: left;
+}
+
+.media-upload-dropzone {
+  width: 100%;
+  min-height: 116px;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: var(--space-1);
+  padding: var(--space-4);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-lg);
+  color: var(--text);
+  background: var(--surface-sunk);
+  text-align: center;
+  cursor: pointer;
+}
+.media-upload-dropzone:hover,
+.media-upload-dropzone:focus-within {
+  border-color: var(--action);
+  background: var(--action-quiet-surface);
+}
+.media-upload-dropzone > span {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-regular);
+}
+.media-upload-dropzone:has(input:disabled) {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.staged-queue-bar {
+  display: grid;
+  gap: var(--space-2);
+}
+.media-modal-card {
+  overflow: visible;
+}
+.media-modal-card img {
+  height: 128px;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+}
+.complete-look-candidate-action {
+  width: 36px;
+  min-width: 36px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  color: var(--action-quiet-text);
+  background: transparent;
+  font-size: var(--text-lg);
+}
+.complete-look-candidate-action .admin-icon {
+  width: 16px;
+  height: 16px;
+}
+.complete-look-candidate-action:hover:not(:disabled) {
+  border-color: var(--plum-200);
+  background: var(--action-quiet-surface);
+}
+
+/* ============================================== product editor: batch 7b
+   Category picker matched to the native fields beside it, one compact
+   minus control for every "take this row out" action, and the Custom Set
+   card rebuilt around search-then-list. */
+
+/* Product-editor Category and Brand share the same custom trigger language.
+   The Products-list toolbar remains unchanged. */
+.editor-card .catalog-category-filter {
+  position: relative;
+  gap: var(--space-1);
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  letter-spacing: normal;
+  text-transform: none;
+}
+.editor-card .catalog-category-trigger {
+  min-height: 42px;
+  padding: var(--space-3);
+  border-color: var(--border-input);
+  font-weight: var(--weight-regular);
+}
+.editor-card .catalog-category-trigger:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* One compact removal control: Complete the Look rows, Custom Set choices
+   and staged media all take a row out of a list, so they look the same. */
+.icon-minus-button {
+  width: 32px;
+  min-width: 32px;
+  height: 32px;
+  min-height: 32px;
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text-muted);
+  background: var(--surface);
+}
+.icon-minus-button .admin-icon {
+  width: 16px;
+  height: 16px;
+}
+.icon-minus-button:hover:not(:disabled) {
+  border-color: var(--danger-border);
+  color: var(--danger-700);
+  background: var(--danger-surface);
+}
+.icon-minus-button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* Complete the Look: the selected list no longer reorders, so it loses the
+   ordinal markers and the indent they needed. */
+.complete-look-editor .ordered-selection {
+  padding-left: 0;
+  list-style: none;
+}
+.complete-look-editor .ordered-selection > li {
+  padding-left: 0;
+}
+
+/* Custom Set: search, then results, then the choices they became. */
+.set-choice-search {
+  display: grid;
+  gap: var(--space-1);
+  margin-bottom: var(--space-4);
+}
+.set-choice-search > label {
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+.set-search-results {
+  max-height: 19rem;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: none;
+  list-style: none;
+}
+.set-search-result {
+  min-height: 52px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-sm);
+}
+.set-search-result .product-thumbnail {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 auto;
+}
+.set-search-result-identity {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+.set-search-result-price {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+.set-search-result-add {
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid var(--plum-200);
+  border-radius: 50%;
+  color: var(--action);
+  background: var(--action-quiet-surface);
+}
+.set-search-result-add .admin-icon {
+  width: 14px;
+  height: 14px;
+}
+.set-choice-list-heading,
+.set-pricing-heading,
+.staged-queue-heading {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+.set-choice-empty,
+.media-modal-empty {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+.set-variant-picker-title {
+  margin: 0 0 var(--space-1);
+  color: var(--text-muted);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+/* Pricing reads as the last block of this card rather than a boxed form of
+   its own: a rule above it instead of a browser fieldset frame. */
+.set-pricing-block {
+  display: grid;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+/* The mode select and its siblings are ordinary Admin controls, not
+   full-card banners: they cap at the same 22rem the other Admin selectors
+   use and sit flush under the Customer price heading. */
+.set-pricing-block > label {
+  max-width: 22rem;
+}
+.set-pricing-block dl {
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunk);
+  font-size: var(--text-sm);
+}
+.set-pricing-block dt {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+.set-pricing-block dd {
+  margin: 0;
+  text-align: right;
+  font-weight: var(--weight-semibold);
+}
+
+/* Media: staged entries and the gallery grid share one rhythm. */
+.staged-queue-actions {
+  align-items: center;
+}
+.media-modal-grid {
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+}
+
+@media (max-width: 767px) {
+  .icon-minus-button {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    min-height: 44px;
+  }
+  .product-editor-header .product-thumbnail-header {
+    width: 64px;
+    height: 64px;
+  }
+  .product-editor-header-actions {
+    width: 100%;
+  }
+  .set-search-result {
+    flex-wrap: wrap;
+  }
+  .set-search-result-price {
+    margin-left: 64px;
+  }
+  .media-upload-dropzone {
+    min-height: 104px;
+    padding: var(--space-3);
+  }
 }

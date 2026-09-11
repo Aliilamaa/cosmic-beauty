@@ -14,6 +14,25 @@ import AdminModal from "./AdminModal.jsx";
 import CategoryCoverArt from "./CategoryCoverArt.jsx";
 
 const NAME_LIMIT = 160;
+const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+const IMAGE_MAX_BYTES = 3 * 1024 * 1024;
+const IMAGE_ACCEPT = "image/jpeg,image/png,image/webp";
+
+function imageFileError(file) {
+  if (!file) return "";
+  if (!IMAGE_TYPES.has(file.type)) return "Choose a JPEG, PNG, or WebP image.";
+  if (file.size > IMAGE_MAX_BYTES) return "Choose an image under 3 MB.";
+  return "";
+}
+
+// The id a disclosure control points aria-controls at.
+function branchId(id) {
+  return `category-branch-${id}`;
+}
+
+function subcategoryLabel(count) {
+  return `${count} ${count === 1 ? "subcategory" : "subcategories"}`;
+}
 
 function itemTotal(item) {
   return (
@@ -86,7 +105,15 @@ function descendantIds(childrenByParent, id) {
 }
 
 const CategoryTreeEditor = forwardRef(function CategoryTreeEditor(
-  { categories, busy = false, onSave, onToggle, onDelete },
+  {
+    categories,
+    busy = false,
+    onSave,
+    onToggle,
+    onDelete,
+    onImageUpload,
+    onImageRemove,
+  },
   ref
 ) {
   const [editing, setEditing] = useState(null),
@@ -97,8 +124,15 @@ const CategoryTreeEditor = forwardRef(function CategoryTreeEditor(
       version: null,
     }),
     [focusRequest, setFocusRequest] = useState(0),
-    [deleting, setDeleting] = useState(null);
+    /* Ids whose subcategories are shown. Collapsed is the resting state at
+       every depth, so a card states how many subcategories it has and opens
+       them on demand rather than dumping the whole subtree on the page. */
+    [expanded, setExpanded] = useState(() => new Set()),
+    [deleting, setDeleting] = useState(null),
+    [imageError, setImageError] = useState(""),
+    [imageAction, setImageAction] = useState(null);
   const nameInputRef = useRef(null),
+    imageInputRef = useRef(null),
     addButtonRef = useRef(null),
     editorOriginRef = useRef(null),
     lastActionRef = useRef(null),
@@ -151,6 +185,8 @@ const CategoryTreeEditor = forwardRef(function CategoryTreeEditor(
   function edit(item = null, origin = addButtonRef.current) {
     editorOriginRef.current = origin;
     setEditing(item?.id || "new");
+    setImageError("");
+    setImageAction(null);
     setForm(
       item
         ? {
@@ -163,15 +199,30 @@ const CategoryTreeEditor = forwardRef(function CategoryTreeEditor(
     );
   }
 
+  function expand(id, open) {
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (open === false) next.delete(id);
+      else if (open === true) next.add(id);
+      else if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
   function addChild(item, origin) {
     editorOriginRef.current = origin;
     setEditing("new");
     setForm({ name: "", parentId: item.id, displayOrder: 0, version: null });
+    // The new child has to land somewhere visible once it saves.
+    expand(item.id, true);
   }
 
   function cancel() {
     const origin = editorOriginRef.current || addButtonRef.current;
     setEditing(null);
+    setImageError("");
+    setImageAction(null);
     requestFocus({ kind: "element", element: origin });
   }
 
@@ -189,6 +240,7 @@ const CategoryTreeEditor = forwardRef(function CategoryTreeEditor(
     const result = await onSave(editing === "new" ? null : editing, payload);
     if (result === true || result?.ok) {
       const itemId = result?.item?.id || editing;
+      if (payload.parentId) expand(payload.parentId, true);
       setEditing(null);
       requestFocus({ kind: "edit", id: itemId });
     }
@@ -199,6 +251,37 @@ const CategoryTreeEditor = forwardRef(function CategoryTreeEditor(
     const result = await onToggle(item);
     if (result === true || result?.ok)
       requestFocus({ kind: "toggle", id: result?.item?.id || item.id });
+  }
+
+  async function chooseImage(event) {
+    const file = event.target.files?.[0] ?? null;
+    event.target.value = "";
+    if (!file) return;
+    const problem = imageFileError(file);
+    setImageError(problem);
+    if (problem) return;
+    setImageAction("uploading");
+    try {
+      const result = await onImageUpload?.(editingItem, file);
+      if (result?.ok === false)
+        setImageError(result.error || "Image upload failed.");
+    } finally {
+      setImageAction(null);
+      imageInputRef.current?.focus();
+    }
+  }
+
+  async function removeImage() {
+    setImageError("");
+    setImageAction("removing");
+    try {
+      const result = await onImageRemove?.(editingItem);
+      if (result?.ok === false)
+        setImageError(result.error || "Image removal failed.");
+    } finally {
+      setImageAction(null);
+      imageInputRef.current?.focus();
+    }
   }
 
   /* Reordering by dragging is gone. Ordering is still fully supported and
@@ -228,7 +311,8 @@ const CategoryTreeEditor = forwardRef(function CategoryTreeEditor(
   function rows(items, depth, path) {
     if (depth >= MAX_TREE_DEPTH) return null;
     return items.map((item) => {
-      const children = childrenByParent.get(item.id) || [];
+      const children = childrenByParent.get(item.id) || [],
+        open = expanded.has(item.id);
       return (
         <li key={item.id}>
           <Category
@@ -236,6 +320,9 @@ const CategoryTreeEditor = forwardRef(function CategoryTreeEditor(
             path={path}
             depth={depth}
             busy={busy}
+            childCount={children.length}
+            open={open}
+            onExpand={expand}
             onEdit={edit}
             onAddChild={addChild}
             onToggle={toggle}
@@ -245,6 +332,8 @@ const CategoryTreeEditor = forwardRef(function CategoryTreeEditor(
           />
           {children.length ? (
             <ul
+              id={branchId(item.id)}
+              hidden={!open}
               className={
                 depth + 1 > MAX_INDENT_DEPTH
                   ? "tree-branch tree-branch-flat"
@@ -300,7 +389,8 @@ const CategoryTreeEditor = forwardRef(function CategoryTreeEditor(
       ) : (
         <ul className="category-tree category-grid">
           {topLevel.map((item) => {
-            const children = childrenByParent.get(item.id) || [];
+            const children = childrenByParent.get(item.id) || [],
+              open = expanded.has(item.id);
             return (
               <li key={item.id} className="category-card">
                 <Category
@@ -315,17 +405,33 @@ const CategoryTreeEditor = forwardRef(function CategoryTreeEditor(
                   editButtonRefs={editButtonRefs}
                   toggleButtonRefs={toggleButtonRefs}
                 />
-                {/* The photo sits under the header, as in the reference: the
-                    name and its count identify the card, the image dresses
-                    it. */}
-                <CategoryCoverArt name={item.name} />
+                {/* Top-level cards carry the category-owned image; nested
+                    rows stay compact and do not render this cover slot. */}
+                <CategoryCoverArt category={item} />
                 {children.length ? (
-                  <ul
-                    className="tree-branch"
-                    aria-label={`Subcategories of ${item.name}`}
-                  >
-                    {rows(children, 1, [item.name])}
-                  </ul>
+                  <>
+                    <button
+                      type="button"
+                      className="category-disclosure"
+                      aria-expanded={open}
+                      aria-controls={branchId(item.id)}
+                      onClick={() => expand(item.id)}
+                    >
+                      <AdminIcon
+                        name="chevron"
+                        className="category-disclosure-chevron"
+                      />
+                      {subcategoryLabel(children.length)}
+                    </button>
+                    <ul
+                      id={branchId(item.id)}
+                      hidden={!open}
+                      className="tree-branch"
+                      aria-label={`Subcategories of ${item.name}`}
+                    >
+                      {rows(children, 1, [item.name])}
+                    </ul>
+                  </>
                 ) : (
                   <p className="category-card-empty">No subcategories yet.</p>
                 )}
@@ -371,6 +477,58 @@ const CategoryTreeEditor = forwardRef(function CategoryTreeEditor(
               <p className="field-counter">
                 {form.name.length}/{NAME_LIMIT}
               </p>
+            </div>
+            <div className="category-field category-image-field">
+              <span className="field-label">Image</span>
+              {editing === "new" ? (
+                <p className="field-help">
+                  Save the category first, then add its image from Edit Category.
+                </p>
+              ) : (
+                <div
+                  className="category-image-editor"
+                  aria-busy={Boolean(imageAction)}
+                >
+                  <CategoryCoverArt category={editingItem} />
+                  <div className="category-image-controls">
+                    <div className="category-image-actions">
+                      <label className="brand-logo-upload">
+                        <input
+                          ref={imageInputRef}
+                          type="file"
+                          accept={IMAGE_ACCEPT}
+                          disabled={busy || Boolean(imageAction)}
+                          onChange={chooseImage}
+                        />
+                        <span aria-hidden="true">
+                          <AdminIcon name="plus" />
+                        </span>
+                        <span>
+                          {imageAction === "uploading"
+                            ? "Uploading…"
+                            : editingItem?.image
+                              ? "Replace image"
+                              : "Upload image"}
+                        </span>
+                      </label>
+                      {editingItem?.image ? (
+                        <button
+                          type="button"
+                          className="secondary category-image-remove"
+                          disabled={busy || Boolean(imageAction)}
+                          onClick={removeImage}
+                        >
+                          {imageAction === "removing" ? "Removing…" : "Remove image"}
+                        </button>
+                      ) : null}
+                    </div>
+                    <p className="brand-logo-hint">JPEG, PNG or WebP, up to 3 MB.</p>
+                    {imageError ? (
+                      <p className="field-error" role="alert">{imageError}</p>
+                    ) : null}
+                  </div>
+                </div>
+              )}
             </div>
             <div className="category-field">
               <FormField label="Parent category">
@@ -482,6 +640,9 @@ function Category({
   path,
   depth,
   busy,
+  childCount = 0,
+  open = false,
+  onExpand,
   onEdit,
   onAddChild,
   onToggle,
@@ -498,6 +659,22 @@ function Category({
       aria-label={`${item.name} category`}
       data-depth={Math.min(depth, MAX_INDENT_DEPTH)}
     >
+      {/* A nested row keeps a fixed slot whether or not it has children, so
+          names line up down the branch. Depth 0 discloses from the card. */}
+      {isCard ? null : childCount ? (
+        <button
+          type="button"
+          className="category-twist"
+          aria-expanded={open}
+          aria-controls={branchId(item.id)}
+          aria-label={`${open ? "Hide" : "Show"} ${subcategoryLabel(childCount)} of ${item.name}`}
+          onClick={() => onExpand(item.id)}
+        >
+          <AdminIcon name="chevron" className="category-disclosure-chevron" />
+        </button>
+      ) : (
+        <span className="category-twist category-twist-empty" />
+      )}
       <div className="category-row-content">
         <span className="category-name">
           {item.name} {!item.isActive ? <small>(Archived)</small> : null}

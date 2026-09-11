@@ -1,5 +1,6 @@
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ToastContext } from "../hooks/useToast.js";
+import { formatLocalDateTime } from "../utils/dateTime.js";
 import {
   mutationErrorToast,
   refreshWarningToast,
@@ -32,7 +33,6 @@ const POLICY_DEFINITIONS = Object.freeze([
   ["privacy", "Privacy Policy"],
   ["terms", "Terms and Conditions"],
 ]);
-const CTA_OPTIONS = ["/", "/shop", "/about", "/track-order"];
 const TABS = ["homepage", "about", "policies"];
 const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
@@ -78,7 +78,7 @@ function DateStatus({ version, updatedAt }) {
         <>
           {" · Last saved "}
           <time dateTime={updatedAt}>
-            {new Date(updatedAt).toLocaleString()}
+            {formatLocalDateTime(updatedAt)}
           </time>
         </>
       ) : null}
@@ -153,7 +153,6 @@ function ImageEditor({
     });
   const [file, setFile] = useState(null);
   const [preview, setPreview] = useState("");
-  const [decorative, setDecorative] = useState(current?.altText === "");
   const [altText, setAltText] = useState(current?.altText ?? "");
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
@@ -161,7 +160,6 @@ function ImageEditor({
   const fileRef = useRef(null);
   const imageErrorId = `${target}-image-error`;
   const altHelpId = `${target}-alt-help`;
-  const decorativeStatusId = `${target}-decorative-status`;
 
   useEffect(() => {
     return () => {
@@ -169,8 +167,7 @@ function ImageEditor({
     };
   }, [preview]);
 
-  function choose(event) {
-    const selected = event.target.files?.[0] ?? null;
+  function chooseFile(selected) {
     setError("");
     if (
       selected &&
@@ -178,7 +175,7 @@ function ImageEditor({
     ) {
       setFile(null);
       setPreview("");
-      event.target.value = "";
+      if (fileRef.current) fileRef.current.value = "";
       setError("Choose a JPEG, PNG, or WebP image no larger than 3 MiB.");
       showToast({
         tone: "warning",
@@ -191,6 +188,10 @@ function ImageEditor({
     setPreview(selected ? URL.createObjectURL(selected) : "");
   }
 
+  function choose(event) {
+    chooseFile(event.target.files?.[0] ?? null);
+  }
+
   async function upload() {
     if (!file) {
       setError("Choose an image first.");
@@ -198,8 +199,8 @@ function ImageEditor({
       requestAnimationFrame(() => alertRef.current?.focus());
       return;
     }
-    if (!decorative && !altText.trim()) {
-      setError("Describe meaningful images, or mark the image decorative.");
+    if (!altText.trim()) {
+      setError("Describe the image for assistive technology.");
       showToast(validationToast(`save the ${label.toLowerCase()}`));
       requestAnimationFrame(() => alertRef.current?.focus());
       return;
@@ -215,7 +216,7 @@ function ImageEditor({
     try {
       const result = await contentApi.uploadContentImage(target, {
         file,
-        altText: decorative ? "" : altText,
+        altText,
         expectedVersion: version,
       });
       onSaved(result, current ? "replaced" : "uploaded");
@@ -278,21 +279,34 @@ function ImageEditor({
           {error}
         </p>
       ) : null}
-      {preview || current ? (
-        <img
-          className={
-            target === "homepage"
-              ? "content-image-preview content-image-preview-hero"
-              : "content-image-preview"
-          }
-          src={preview || contentApiUrl(current.id, "thumbnail", version)}
-          alt={decorative ? "" : altText}
-        />
-      ) : null}
-      <label className="content-field">
-        <span>JPEG, PNG, or WebP (maximum 3 MiB)</span>
+      <label
+        className="media-upload-dropzone content-image-dropzone"
+        onDragOver={(event) => event.preventDefault()}
+        onDrop={(event) => {
+          event.preventDefault();
+          if (!version || pending) return;
+          chooseFile(event.dataTransfer.files?.[0] ?? null);
+        }}
+      >
+        {preview || current ? (
+          <img
+            className={
+              target === "homepage"
+                ? "content-image-preview content-image-preview-hero"
+                : "content-image-preview"
+            }
+            src={preview || contentApiUrl(current.id, "thumbnail", version)}
+            alt={altText}
+          />
+        ) : (
+          <span className="content-image-dropzone-copy">
+            <strong>Drop image here or click to select</strong>
+            <span>JPEG, PNG, or WebP · Maximum 3 MB</span>
+          </span>
+        )}
         <input
           ref={fileRef}
+          className="visually-hidden"
           type="file"
           accept="image/jpeg,image/png,image/webp"
           onChange={choose}
@@ -300,48 +314,27 @@ function ImageEditor({
           aria-describedby={error ? imageErrorId : undefined}
         />
       </label>
-      <label className="content-check">
-        <input
-          type="checkbox"
-          checked={decorative}
-          onChange={(event) => {
-            setDecorative(event.target.checked);
-            if (event.target.checked) setAltText("");
-          }}
-        />
-        Decorative image (assistive technology can ignore it)
-      </label>
-      <small id={decorativeStatusId} role="status" aria-live="polite">
-        {decorative
-          ? "Alternative text is disabled because the image is decorative."
-          : "Alternative text is enabled and required for this meaningful image."}
-      </small>
+      {file ? <p className="content-image-filename">{file.name}</p> : null}
       <label className="content-field">
-        <span>
-          Alternative text{" "}
-          {decorative
-            ? "(disabled for decorative image)"
-            : "(required for meaningful image)"}
-        </span>
+        <span>Alternative text (required)</span>
         <input
           id={`${target}-alt-text`}
           value={altText}
           onChange={(event) => setAltText(event.target.value)}
-          disabled={decorative || !version || pending}
-          required={!decorative}
+          disabled={!version || pending}
+          required
           maxLength="300"
-          aria-invalid={
-            error && !decorative && !altText.trim() ? "true" : undefined
-          }
-          aria-describedby={`${altHelpId} ${decorativeStatusId}${error ? ` ${imageErrorId}` : ""}`}
+          aria-invalid={error && !altText.trim() ? "true" : undefined}
+          aria-describedby={`${altHelpId}${error ? ` ${imageErrorId}` : ""}`}
         />
         <small id={altHelpId}>
           Briefly describe the image’s purpose, not its filename.
         </small>
       </label>
-      <div className="button-row">
+      <div className="button-row content-image-actions">
         <button
           type="button"
+          className={current ? "secondary" : ""}
           disabled={!file || pending}
           onClick={() => void upload()}
         >
@@ -350,7 +343,7 @@ function ImageEditor({
         {current ? (
           <button
             type="button"
-            className="danger"
+            className="button-danger-quiet"
             disabled={pending}
             onClick={() => void remove()}
           >
@@ -382,12 +375,12 @@ export default function AdminWebsiteContentPage() {
   const [policySlug, setPolicySlug] = useState("delivery");
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState("");
-  const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [conflict, setConflict] = useState(null);
-  /* The success line and the error line are both live regions here, so every
-     toast on this page is announce:false: the same sentence, made visible
-     rather than said twice. */
+  /* The error line is a live region, so failure toasts stay announce:false --
+     the same sentence, made visible rather than said twice. Successes have no
+     inline line any more (the green bar is gone), so those announce; see
+     report(). */
   const toast = useContext(ToastContext);
   const showToast = (options) =>
     toast?.showToast?.({ announce: false, ...options });
@@ -493,18 +486,16 @@ export default function AdminWebsiteContentPage() {
     requestAnimationFrame(() => errorRef.current?.focus());
   }
 
-  /* Success funnel: one terminal toast per saved section, matching the
-     status line exactly. */
+  /* Success funnel: one terminal toast per saved section, and the only
+     feedback for it, so it announces. */
   function report(text, key) {
-    setMessage(text);
-    showToast(successToast(text, { key }));
+    showToast(successToast(text, { key, announce: true }));
   }
 
   async function saveSection(section, event) {
     event.preventDefault();
     if (!event.currentTarget.reportValidity()) return;
     setPending(section);
-    setMessage("");
     setError("");
     try {
       if (section === "homepage") {
@@ -546,7 +537,6 @@ export default function AdminWebsiteContentPage() {
     if (!event.currentTarget.reportValidity()) return;
     const selected = policies[policySlug];
     setPending("policy");
-    setMessage("");
     setError("");
     try {
       const result = await contentApi.publishPolicy(policySlug, {
@@ -576,10 +566,7 @@ export default function AdminWebsiteContentPage() {
         },
       }));
       if (refreshed) report(published, key);
-      else {
-        setMessage(published);
-        showToast(refreshWarningToast(published, { key }));
-      }
+      else showToast(refreshWarningToast(published, { key, announce: true }));
     } catch (requestError) {
       if (isVersionConflict(requestError)) openConflict("policy");
       else
@@ -720,14 +707,6 @@ export default function AdminWebsiteContentPage() {
           Loading Website Content…
         </p>
       ) : null}
-      <p
-        className="success-message"
-        role="status"
-        aria-live="polite"
-        aria-atomic="true"
-      >
-        {message}
-      </p>
       {error ? (
         <p ref={errorRef} tabIndex="-1" className="form-error" role="alert">
           {error}
@@ -846,20 +825,10 @@ export default function AdminWebsiteContentPage() {
             maximum={40}
             required
           />
-          <label className="content-field" htmlFor="homepage-cta-path">
-            <span>CTA destination (required)</span>
-            <select
-              id="homepage-cta-path"
-              value={homepage.ctaPath}
-              onChange={(event) =>
-                setHomepage({ ...homepage, ctaPath: event.target.value })
-              }
-            >
-              {CTA_OPTIONS.map((path) => (
-                <option key={path}>{path}</option>
-              ))}
-            </select>
-          </label>
+          {/* CTA destination is deliberately not rendered as a control here --
+              the storefront still needs it, so homepage.ctaPath (loaded from
+              the server) stays in state untouched and unedited, and is sent
+              back exactly as loaded on every save via editableHomepage. */}
           <button
             type="submit"
             disabled={pending === "homepage" || Boolean(conflict)}
@@ -1009,9 +978,9 @@ export default function AdminWebsiteContentPage() {
                   <h4>{selectedPolicy.historical.title}</h4>
                   <p>
                     <time dateTime={selectedPolicy.historical.createdAt}>
-                      {new Date(
+                      {formatLocalDateTime(
                         selectedPolicy.historical.createdAt
-                      ).toLocaleString()}
+                      )}
                     </time>{" "}
                     · Published versions are immutable.
                   </p>

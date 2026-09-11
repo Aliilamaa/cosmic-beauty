@@ -31,6 +31,7 @@ function publicCategory(row) {
         : Number(row.archived_product_count ?? 0),
     archivedAt: row.archived_at,
     updatedAt: row.updated_at,
+    image: row.image_id ? { id: row.image_id } : null,
   };
 }
 
@@ -114,7 +115,7 @@ async function assertMovable(client, id, parentId) {
     );
 }
 
-export function createCatalogCategoryService({ pool }) {
+export function createCatalogCategoryService({ pool, categoryImages = null }) {
   async function listCategories() {
     const result = await pool.query(`
       SELECT category.*,
@@ -409,6 +410,9 @@ export function createCatalogCategoryService({ pool }) {
           "This Category can’t be deleted because it contains subcategories. Move or delete those subcategories first.",
           "CATEGORY_DELETE_HAS_CHILDREN"
         );
+      const obsoleteImageKeys = categoryImages
+        ? await categoryImages.releaseForCategoryDelete(client, id)
+        : [];
       const removed = await client.query(
         "DELETE FROM catalog_categories WHERE id=$1 AND version=$2",
         [id, version]
@@ -422,6 +426,8 @@ export function createCatalogCategoryService({ pool }) {
         metadata: { name: category.name },
       });
       await client.query("COMMIT");
+      if (obsoleteImageKeys.length)
+        await categoryImages.cleanupNow(obsoleteImageKeys);
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
       translate(error);

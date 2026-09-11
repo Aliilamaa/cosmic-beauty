@@ -6,6 +6,7 @@ import ProductThumbnail from "../components/ProductThumbnail.jsx";
 import { useAuth } from "../hooks/useAuth.js";
 import { useRealtime } from "../hooks/useRealtime.js";
 import * as overviewApi from "../services/adminOverviewApi.js";
+import { formatLocalDateTime } from "../utils/dateTime.js";
 import { formatDisplayOrderNumber } from "../utils/orderDisplay.js";
 import { centsStringToDollars } from "../utils/money.js";
 
@@ -14,8 +15,6 @@ const money = (value, currency = "USD") =>
   `${currency} ${centsStringToDollars(value)}`;
 // Order totals come through the Orders projection, which already bounds them.
 const orderMoney = (value) => `USD ${centsStringToDollars(value)}`;
-
-const timeOf = (value) => new Date(value).toLocaleString();
 
 /**
  * One dashboard statistic.
@@ -279,7 +278,7 @@ export default function AdminOverviewPage() {
                           <td data-label="Customer">{order.customerName}</td>
                           <td data-label="Placed">
                             <time dateTime={order.placedAt}>
-                              {timeOf(order.placedAt)}
+                              {formatLocalDateTime(order.placedAt)}
                             </time>
                           </td>
                           <td

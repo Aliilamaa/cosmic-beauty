@@ -1,4 +1,4 @@
-import { Link } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import {
   contentImageUrl,
   storefrontImageUrl,
@@ -30,6 +30,7 @@ const HERO_FALLBACK = {
  * always a complete image rather than a picture floating in a panel.
  */
 export default function HeroCarousel({ slides = [], homepage = null }) {
+  const navigate = useNavigate();
   const managed = homepage?.heroImage ?? null;
   const slide = slides[0] ?? null;
 
@@ -87,9 +88,13 @@ export default function HeroCarousel({ slides = [], homepage = null }) {
         <p className="storefront-kicker">{copy.kicker}</p>
         <h1>{copy.heading}</h1>
         <p className="plain-text-content">{copy.supportingText}</p>
-        <Link className="storefront-primary-action" to={copy.ctaPath}>
+        <button
+          type="button"
+          className="storefront-primary-action"
+          onClick={() => navigate(copy.ctaPath)}
+        >
           {copy.ctaLabel}
-        </Link>
+        </button>
       </div>
     </section>
   );

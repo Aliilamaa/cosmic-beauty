@@ -14,6 +14,7 @@ import PasswordResetPage from "./pages/PasswordResetPage.jsx";
 import PasswordSetupPage from "./pages/PasswordSetupPage.jsx";
 import ForgotPasswordPage from "./pages/ForgotPasswordPage.jsx";
 import StoreDetailsPage from "./pages/StoreDetailsPage.jsx";
+import AdminProductEditorPage from "./pages/AdminProductEditorPage.jsx";
 import AdminProductsPage from "./pages/AdminProductsPage.jsx";
 import AdminCategoriesPage from "./pages/AdminCategoriesPage.jsx";
 import AdminBrandsPage from "./pages/AdminBrandsPage.jsx";
@@ -44,20 +45,16 @@ function AdminAuthBoundary() {
   );
 }
 
-/* One route (`products/*`) instead of two siblings (`products` and
-   `products/:id`) so navigating between "/admin/products" and
-   "/admin/products/new" re-renders the same AdminProductsPage instance
-   rather than remounting it -- two separate <Route> elements would give
-   React Router a different route id to key the outlet on, discarding the
-   list's filters/pagination/scroll state on every open of the New Product
-   drawer. A real product id still hands off to the full Edit Product route. */
+/* Keep list and New Product on one route instance so opening the drawer does
+   not remount the list. Existing product ids hand off to the editor's
+   full-page presentation inside the same protected Admin shell. */
 function AdminProductsRoute() {
   const params = useParams();
-  const rest = params["*"] || "";
-  // The drawer is now the canonical Product Editor presentation for both
-  // "new" and any real product id -- the list is always the mounted page,
-  // and it never remounts across "", "new" or "<id>" since it is always the
-  // same element from this same route.
+  const rest = (params["*"] || "").replace(/\/+$/, "");
+
+  if (rest && rest !== "new")
+    return <AdminProductEditorPage productId={rest} />;
+
   return <AdminProductsPage drawerProductId={rest || null} />;
 }
 

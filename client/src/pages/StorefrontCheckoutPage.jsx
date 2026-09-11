@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
+import CartRemoveButton from "../components/CartRemoveButton.jsx";
 import PageTitle from "../components/PageTitle.jsx";
 import { useCart } from "../context/CartContext.jsx";
 import * as storefrontApi from "../services/storefrontApi.js";
@@ -73,6 +74,7 @@ export default function StorefrontCheckoutPage() {
   const [notice, setNotice] = useState("");
   const [placementError, setPlacementError] = useState(null);
   const [placing, setPlacing] = useState(false);
+  const [attemptedSubmit, setAttemptedSubmit] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
   const formRef = useRef(null);
   const placementPending = useRef(false);
@@ -143,11 +145,22 @@ export default function StorefrontCheckoutPage() {
     };
   }, [identity, items, payload, placing, reconcileValidatedCart, retryCount]);
   const data = state.data;
+  const fieldErrors = data?.fieldErrors ?? {};
+  const visibleFieldErrors = attemptedSubmit
+    ? fieldErrors
+    : {
+        paymentMethod: fieldErrors.paymentMethod,
+        deliveryArea:
+          data?.deliveryOptions?.length === 0
+            ? fieldErrors.deliveryArea
+            : undefined,
+      };
   const setField = (field) => (event) =>
     setCustomer((value) => ({ ...value, [field]: event.target.value }));
   async function placeOrder(event) {
     event.preventDefault();
     if (placementPending.current) return;
+    setAttemptedSubmit(true);
     placementPending.current = true;
     setPlacing(true);
     setNotice("Placing your Order…");
@@ -286,7 +299,13 @@ export default function StorefrontCheckoutPage() {
         >
           <span className="storefront-state-mark" aria-hidden="true" />
           <h1>Your cart is empty.</h1>
-          <Link to="/shop">Continue Shopping</Link>
+          <button
+            type="button"
+            className="storefront-secondary-action"
+            onClick={() => navigate("/shop")}
+          >
+            Continue Shopping
+          </button>
         </main>
       </>
     );
@@ -298,7 +317,13 @@ export default function StorefrontCheckoutPage() {
         className="storefront-checkout-shell storefront-checkout-page"
       >
         <div className="storefront-checkout-title">
-          <Link to="/cart">‹ Back to Cart</Link>
+          <button
+            type="button"
+            className="storefront-secondary-action"
+            onClick={() => navigate("/cart")}
+          >
+            ‹ Back to Cart
+          </button>
           <h1>Checkout</h1>
         </div>
         <form
@@ -325,20 +350,20 @@ export default function StorefrontCheckoutPage() {
                     disabled={placing}
                     maxLength="120"
                     onChange={setField("fullName")}
-                    aria-invalid={Boolean(data?.fieldErrors.fullName)}
+                    aria-invalid={Boolean(visibleFieldErrors.fullName)}
                     aria-describedby={
-                      data?.fieldErrors.fullName
+                      visibleFieldErrors.fullName
                         ? "checkout-name-error"
                         : undefined
                     }
                   />
                 </label>
-                {data?.fieldErrors.fullName ? (
+                {visibleFieldErrors.fullName ? (
                   <p
                     id="checkout-name-error"
                     className="storefront-field-error"
                   >
-                    {data.fieldErrors.fullName}
+                    {visibleFieldErrors.fullName}
                   </p>
                 ) : null}
               </div>
@@ -360,21 +385,21 @@ export default function StorefrontCheckoutPage() {
                       inputMode="tel"
                       maxLength="12"
                       onChange={setField("phone")}
-                      aria-invalid={Boolean(data?.fieldErrors.phone)}
+                      aria-invalid={Boolean(visibleFieldErrors.phone)}
                       aria-describedby={
-                        data?.fieldErrors.phone
+                        visibleFieldErrors.phone
                           ? "checkout-phone-error"
                           : undefined
                       }
                     />
                   </div>
                 </label>
-                {data?.fieldErrors.phone ? (
+                {visibleFieldErrors.phone ? (
                   <p
                     id="checkout-phone-error"
                     className="storefront-field-error"
                   >
-                    {data.fieldErrors.phone}
+                    {visibleFieldErrors.phone}
                   </p>
                 ) : null}
               </div>
@@ -394,20 +419,20 @@ export default function StorefrontCheckoutPage() {
                     disabled={placing}
                     maxLength="254"
                     onChange={setField("email")}
-                    aria-invalid={Boolean(data?.fieldErrors.email)}
+                    aria-invalid={Boolean(visibleFieldErrors.email)}
                     aria-describedby={
-                      data?.fieldErrors.email
+                      visibleFieldErrors.email
                         ? "checkout-email-error"
                         : undefined
                     }
                   />
                 </label>
-                {data?.fieldErrors.email ? (
+                {visibleFieldErrors.email ? (
                   <p
                     id="checkout-email-error"
                     className="storefront-field-error"
                   >
-                    {data.fieldErrors.email}
+                    {visibleFieldErrors.email}
                   </p>
                 ) : null}
               </div>
@@ -426,18 +451,18 @@ export default function StorefrontCheckoutPage() {
                     disabled={placing}
                     maxLength="120"
                     onChange={setField("area")}
-                    aria-invalid={Boolean(data?.fieldErrors.area)}
+                    aria-invalid={Boolean(visibleFieldErrors.area)}
                     aria-describedby={
-                      data?.fieldErrors.area ? "checkout-area-error" : undefined
+                      visibleFieldErrors.area ? "checkout-area-error" : undefined
                     }
                   />
                 </label>
-                {data?.fieldErrors.area ? (
+                {visibleFieldErrors.area ? (
                   <p
                     id="checkout-area-error"
                     className="storefront-field-error"
                   >
-                    {data.fieldErrors.area}
+                    {visibleFieldErrors.area}
                   </p>
                 ) : null}
               </div>
@@ -459,20 +484,20 @@ export default function StorefrontCheckoutPage() {
                     disabled={placing}
                     maxLength="500"
                     onChange={setField("address")}
-                    aria-invalid={Boolean(data?.fieldErrors.address)}
+                    aria-invalid={Boolean(visibleFieldErrors.address)}
                     aria-describedby={
-                      data?.fieldErrors.address
+                      visibleFieldErrors.address
                         ? "checkout-address-error"
                         : undefined
                     }
                   />
                 </label>
-                {data?.fieldErrors.address ? (
+                {visibleFieldErrors.address ? (
                   <p
                     id="checkout-address-error"
                     className="storefront-field-error"
                   >
-                    {data.fieldErrors.address}
+                    {visibleFieldErrors.address}
                   </p>
                 ) : null}
               </div>
@@ -487,8 +512,17 @@ export default function StorefrontCheckoutPage() {
                     disabled={placing}
                     maxLength="500"
                     onChange={setField("notes")}
+                    aria-invalid={Boolean(visibleFieldErrors.notes)}
+                    aria-describedby={
+                      visibleFieldErrors.notes ? "checkout-notes-error" : undefined
+                    }
                   />
                 </label>
+                {visibleFieldErrors.notes ? (
+                  <p id="checkout-notes-error" className="storefront-field-error">
+                    {visibleFieldErrors.notes}
+                  </p>
+                ) : null}
               </div>
             </section>
             <fieldset className="storefront-checkout-card">
@@ -514,9 +548,9 @@ export default function StorefrontCheckoutPage() {
                       checked={deliveryArea === option.id}
                       disabled={placing}
                       onChange={() => setDeliveryArea(option.id)}
-                      aria-invalid={Boolean(data?.fieldErrors.deliveryArea)}
+                      aria-invalid={Boolean(visibleFieldErrors.deliveryArea)}
                       aria-describedby={
-                        data?.fieldErrors.deliveryArea
+                        visibleFieldErrors.deliveryArea
                           ? "checkout-delivery-error"
                           : undefined
                       }
@@ -540,12 +574,12 @@ export default function StorefrontCheckoutPage() {
                   </label>
                 ))}
               </div>
-              {data?.fieldErrors.deliveryArea ? (
+              {visibleFieldErrors.deliveryArea ? (
                 <p
                   id="checkout-delivery-error"
                   className="storefront-field-error"
                 >
-                  {data.fieldErrors.deliveryArea}
+                  {visibleFieldErrors.deliveryArea}
                 </p>
               ) : null}
             </fieldset>
@@ -575,6 +609,12 @@ export default function StorefrontCheckoutPage() {
                       <strong>
                         {row?.product?.name || "Unavailable item"}
                       </strong>
+                      {row?.status === "valid" ? (
+                        <small>
+                          <span className="visually-hidden">Unit price: </span>
+                          {money(row.unitPriceCents)}
+                        </small>
+                      ) : null}
                       {row?.selections?.length ? (
                         <small>
                           {row.selections
@@ -592,11 +632,16 @@ export default function StorefrontCheckoutPage() {
                             .join(" · ")}
                         </small>
                       ) : null}
+                      <span>Quantity</span>
                       <div className="storefront-quantity-control">
                         <button
                           type="button"
-                          aria-label={`Decrease ${row?.product?.name || "item"} quantity`}
-                          disabled={placing || item.quantity <= 1}
+                          aria-label={
+                            item.quantity <= 1
+                              ? `Remove ${row?.product?.name || "item"} from cart`
+                              : `Decrease ${row?.product?.name || "item"} quantity`
+                          }
+                          disabled={placing}
                           onClick={() => updateQuantity(key, item.quantity - 1)}
                         >
                           −
@@ -622,6 +667,12 @@ export default function StorefrontCheckoutPage() {
                           +
                         </button>
                       </div>
+                      {row?.status === "valid" ? (
+                        <small>
+                          <span className="visually-hidden">Line total: </span>
+                          {money(row.lineTotalCents)}
+                        </small>
+                      ) : null}
                       {shouldShowRemaining(remainingFor(key, item.quantity)) ? (
                         <p
                           className="storefront-quantity-remaining"
@@ -637,35 +688,12 @@ export default function StorefrontCheckoutPage() {
                           {row.message}
                         </small>
                       ) : null}
-                      {row?.status === "valid" ? (
-                        <small>
-                          {money(row.unitPriceCents)} each ·{" "}
-                          {money(row.lineTotalCents)}
-                        </small>
-                      ) : null}
                     </div>
-                    <button
-                      type="button"
-                      className="storefront-checkout-item-remove"
-                      aria-label={`Remove ${row?.product?.name || "item"}`}
+                    <CartRemoveButton
+                      productName={row?.product?.name}
                       disabled={placing}
                       onClick={() => removeItem(key)}
-                    >
-                      <svg
-                        viewBox="0 0 24 24"
-                        width="18"
-                        height="18"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.8"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        aria-hidden="true"
-                      >
-                        <path d="M4 7h16M9 7V4h6v3M6.5 7l1 14h9l1-14" />
-                        <path d="M10 11v6M14 11v6" />
-                      </svg>
-                    </button>
+                    />
                   </article>
                 );
               })}
@@ -698,13 +726,13 @@ export default function StorefrontCheckoutPage() {
                 <strong>Cash on Delivery</strong>
                 <small>Pay when your order arrives.</small>
               </p>
-              {data?.fieldErrors.paymentMethod ? (
+              {visibleFieldErrors.paymentMethod ? (
                 <p
                   id="checkout-payment-error"
                   className="storefront-field-error"
                   role="alert"
                 >
-                  {data.fieldErrors.paymentMethod}
+                  {visibleFieldErrors.paymentMethod}
                 </p>
               ) : null}
             </section>
@@ -741,10 +769,7 @@ export default function StorefrontCheckoutPage() {
             <button
               className="storefront-primary-action"
               disabled={
-                !data?.readyToPlace ||
-                state.loading ||
-                placing ||
-                Boolean(state.error)
+                !Array.isArray(data?.items) || !data?.allPurchasable || placing
               }
               type="submit"
             >

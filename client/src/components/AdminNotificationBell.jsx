@@ -5,6 +5,7 @@ import AdminIcon from "./AdminIcon.jsx";
 import { ToastContext } from "../hooks/useToast.js";
 import { useRealtime } from "../hooks/useRealtime.js";
 import * as notificationsApi from "../services/adminNotificationsApi.js";
+import { formatLocalDateTime } from "../utils/dateTime.js";
 
 // The realtime event is the primary trigger; this interval is only the
 // fallback for when the socket never connects (blocked, firewall, etc.), so
@@ -458,9 +459,9 @@ export default function AdminNotificationBell({ userId }) {
                             <time
                               className="admin-notification-time"
                               dateTime={notification.createdAt}
-                              title={new Date(
+                              title={formatLocalDateTime(
                                 notification.createdAt
-                              ).toLocaleString()}
+                              )}
                             >
                               {relativeTime(notification.createdAt)}
                             </time>

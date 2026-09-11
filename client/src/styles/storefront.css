@@ -114,13 +114,11 @@
   min-height: var(--header-height);
   margin-inline: auto;
   display: grid;
-  /* minmax(0, ...) rather than a bare 1fr. A bare `1fr` floors at its own
-     content, so a wide category bar refused to shrink, pushed the centre
-     track to the right and ran the last nav link straight through the
-     wordmark. Flooring at 0 makes the two side tracks always equal, which
-     is what actually keeps the wordmark centred -- and the bar is kept
-     inside its track by the More disclosure rather than by squeezing. */
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  /* Two tracks: everything identifying and navigating the shop groups on the
+     left (logo, categories, wordmark), the actions hold the right edge. The
+     left track floors at 0 so a wide category bar shrinks rather than
+     pushing Track Order and the cart off the bar. */
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--space-4);
   padding-inline: var(--gutter);
@@ -138,10 +136,48 @@
   gap: var(--space-1);
 }
 
-/* Live text, not an image: the approved artwork carries no lettering and its
-   strokes disappear at header scale. */
+.storefront-header-logo-slot {
+  display: contents;
+}
+
+/* The full-colour mark keeps its original black and pink artwork on a compact
+   softly rounded white tile. The image remains decorative because the adjacent
+   wordmark is the home link and accessible brand name. */
+.storefront-header-logo {
+  flex: 0 0 auto;
+  display: block;
+  width: 48px;
+  height: 56px;
+  padding: 4px;
+  border-radius: var(--radius-lg);
+  object-fit: contain;
+  background: #fff;
+  /* The row gap plus this local margin separates the white container from
+     Shop without moving the rest of the header group. */
+  margin-inline-end: var(--space-2);
+}
+
+@media (min-width: 1440px) {
+  .storefront-header-logo-slot {
+    display: block;
+    flex: 0 0 48px;
+    width: 48px;
+    height: 56px;
+    margin-inline-end: var(--space-2);
+  }
+
+  .storefront-header-logo {
+    position: absolute;
+    top: calc(50% - 28px);
+    left: 28px;
+    margin-inline-end: 0;
+  }
+}
+
+/* Live text beside the mark: the artwork carries no lettering, so the
+   wordmark is what actually names the shop. */
 .storefront-wordmark {
-  justify-self: center;
+  margin-inline-start: var(--space-3);
   color: var(--nav-text);
   font-family: var(--font-display);
   font-size: var(--text-xl);
@@ -171,17 +207,41 @@
 .storefront-track-link {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   min-height: 44px;
-  padding-inline: var(--space-2);
+  margin: 0;
+  padding: 0 var(--space-2);
+  border: 0;
   border-radius: var(--radius-sm);
   color: var(--nav-text);
+  background: transparent;
+  font-family: inherit;
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
+  line-height: 1.25;
+  text-decoration: none;
   white-space: nowrap;
+  cursor: pointer;
 }
-.storefront-track-link:hover {
+.storefront-track-link:hover,
+.storefront-track-link:focus-visible {
   background: var(--nav-hover-surface);
-  text-decoration: underline;
+}
+/* [glyph] DM US -- the text is the label, the glyph only says where it goes,
+   so it borrows the Track Order treatment rather than becoming a button. */
+.storefront-instagram-link {
+  gap: var(--space-1);
+  letter-spacing: var(--tracking-wide);
+}
+.storefront-instagram-link svg {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .storefront-icon-button svg {
   width: 24px;
@@ -255,6 +315,11 @@
   z-index: var(--z-popover);
   min-width: 16rem;
   max-width: min(60rem, calc(100vw - 2 * var(--gutter)));
+  /* Compact by default -- the tree starts collapsed to immediate children --
+     but bounded rather than trusting that: enough manual expanding still
+     scrolls inside the panel instead of growing an enormous one. */
+  max-height: calc(100vh - var(--header-height) - 2rem);
+  overflow-y: auto;
   padding: var(--space-5);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -291,7 +356,6 @@
   grid-column: 1 / -1;
   margin-top: var(--space-2);
   padding-top: var(--space-3);
-  border-top: 1px solid var(--border);
   color: var(--action);
   font-size: var(--text-sm);
   font-weight: var(--weight-semibold);
@@ -639,11 +703,7 @@
 .storefront-hero-content .storefront-kicker {
   color: var(--cream-300);
 }
-/* The primary storefront action. Unclassed buttons already resolve to
-   --action through base.css, so these two classes -- which are mostly links
-   dressed as buttons -- read the same role rather than a parallel colour.
-   Danger, secondary, ghost and icon-only controls are untouched: each already
-   declares its own treatment and stays visually distinct. */
+/* Shared primary actions for storefront navigation and product purchases. */
 .storefront-primary-action,
 .storefront-card-action {
   display: inline-flex;
@@ -672,6 +732,39 @@
 .storefront-primary-action:disabled {
   background: var(--action);
   opacity: 0.55;
+  cursor: default;
+}
+.storefront-secondary-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--action);
+  background: var(--action-quiet-surface);
+  font-family: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  text-decoration: none;
+}
+.storefront-secondary-action:hover:not(:disabled) {
+  background: var(--plum-100);
+}
+.storefront-primary-action,
+.storefront-secondary-action,
+.storefront-card-action,
+.storefront-category-card,
+.storefront-brand-action,
+.storefront-pagination-action,
+.storefront-footer-action {
+  text-decoration: none;
+  cursor: pointer;
+}
+.storefront-primary-action:disabled,
+.storefront-secondary-action:disabled,
+.storefront-card-action:disabled {
   cursor: default;
 }
 /* The hero stays one overlaid image at every width -- a stacked block was
@@ -747,6 +840,9 @@
   display: grid;
   grid-template-rows: 1fr auto;
   min-width: 0;
+  width: 100%;
+  padding: 0;
+  font: inherit;
   border-radius: 9px;
   color: var(--storefront-ink);
   background: var(--storefront-cream);
@@ -909,6 +1005,16 @@
 .storefront-product-copy h3 a {
   color: inherit;
 }
+/* Shop-only (see showRemainingStock on StorefrontProductCard): a red, bold,
+   compact line directly under the name -- a property of the product, not a
+   note tucked under the button. */
+.storefront-card-stock {
+  margin: 0.3rem 0 0;
+  color: var(--danger);
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.2;
+}
 .storefront-product-price {
   min-height: 3.4rem;
   display: grid;
@@ -998,12 +1104,14 @@
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: clamp(1.5rem, 3vw, 2.75rem);
 }
-.storefront-brand-tile a {
+.storefront-brand-tile button {
+  width: 100%;
   min-height: 44px;
   display: grid;
   place-items: center;
   padding: var(--space-3);
   border-radius: var(--radius-md);
+  background: transparent;
 }
 /* One to four logos: a centred row, not a grid. Five fixed tracks holding
    three marks leaves two empty cells that read as content that failed to
@@ -1022,13 +1130,13 @@
 /* No plate behind the mark. Every logo in the pack is already supplied on
    its own transparent ground, so a hover card just draws a white rectangle
    of a different shape around each one. Hover is carried by the mark. */
-.storefront-brand-tile a:hover img {
+.storefront-brand-tile button:hover img {
   opacity: 0.72;
 }
-.storefront-brand-tile a {
+.storefront-brand-tile button {
   transition: none;
 }
-.storefront-brand-tile a:hover {
+.storefront-brand-tile button:hover {
   background: none;
 }
 .storefront-brand-tile img {
@@ -1039,7 +1147,10 @@
 }
 .storefront-footer {
   color: var(--cream-200);
-  background: var(--surface-inverse);
+  /* The same token the bar reads, not a second plum: the shell should open
+     and close on one colour. Deeper plum-900 stays available as
+     --surface-inverse for surfaces that are meant to read as darker. */
+  background: var(--nav-surface);
 }
 /* auto-fit rather than three fixed columns: the previous grid declared three
    for four children, so Contact orphaned onto a second row. */
@@ -1084,6 +1195,37 @@
 .storefront-footer a:hover {
   text-decoration: underline;
 }
+.storefront-footer-action {
+  position: relative;
+  min-height: 44px;
+  padding: var(--space-1) 0;
+  border: 0;
+  border-radius: 0;
+  color: inherit;
+  background: transparent;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  text-align: left;
+  text-decoration: none;
+}
+.storefront-footer-action:hover,
+.storefront-footer-action:focus-visible {
+  color: var(--cream-300);
+  background: transparent;
+}
+.storefront-footer-action:focus-visible {
+  outline: none;
+}
+.storefront-footer-action:focus-visible::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: calc(-1 * var(--space-2));
+  width: 3px;
+  height: 1em;
+  background: var(--nav-focus-ring);
+  transform: translateY(-50%);
+}
 .storefront-footer-instagram {
   display: grid;
   gap: var(--space-1);
@@ -1095,8 +1237,27 @@
   color: var(--cream-300);
   font-size: var(--text-xs);
 }
-.storefront-footer-instagram a {
+/* [glyph] DM US: small text set on the glyph's own baseline, no pill. */
+.storefront-footer-instagram-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
   font-weight: var(--weight-semibold);
+}
+.storefront-footer-instagram-link svg {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.storefront-footer-instagram-link span {
+  color: inherit;
+  font-size: var(--text-sm);
+  letter-spacing: var(--tracking-wide);
 }
 .storefront-footer-base {
   border-top: 1px solid rgb(255 255 255 / 14%);
@@ -1112,10 +1273,10 @@
 .storefront-shop {
   width: min(var(--width-shell), 100%);
   margin-inline: auto;
-  padding: clamp(2.5rem, 5vw, 5rem) clamp(1rem, 3.5vw, 3rem) 6rem;
+  padding: clamp(1.5rem, 3vw, 2.5rem) clamp(1rem, 3.5vw, 3rem) 6rem;
 }
 .storefront-shop-title {
-  margin-bottom: 2.4rem;
+  margin-bottom: 1.25rem;
   text-align: center;
 }
 .storefront-shop-title h1 {
@@ -1144,7 +1305,7 @@
 .storefront-shop-toolbar {
   display: grid;
   grid-template-columns:
-    minmax(260px, 1fr) minmax(145px, 190px) minmax(145px, 190px)
+    minmax(260px, 1fr) minmax(160px, 200px) minmax(160px, 200px)
     minmax(180px, 220px);
   align-items: end;
   gap: 1rem;
@@ -1155,8 +1316,6 @@
   background: #fffdfc;
 }
 .storefront-shop-search,
-.storefront-shop-category,
-.storefront-shop-brand,
 .storefront-shop-sort {
   display: grid;
   gap: 0.35rem;
@@ -1165,8 +1324,6 @@
   font-weight: 700;
 }
 .storefront-shop-search input,
-.storefront-shop-category select,
-.storefront-shop-brand select,
 .storefront-shop-sort select {
   width: 100%;
   min-height: 46px;
@@ -1176,7 +1333,8 @@
   background: white;
 }
 .storefront-shop-search input {
-  width: min(600px, 100%);
+  min-width: 0;
+  flex: 1 1 auto;
 }
 .storefront-mobile-filter-button {
   display: none;
@@ -1184,6 +1342,7 @@
 .storefront-filter-chips {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 0.55rem;
   margin-bottom: 1.25rem;
 }
@@ -1196,10 +1355,18 @@
   background: #fbf7f9;
   font-size: 0.8rem;
 }
-.storefront-filter-chips button:last-child {
-  border-color: transparent;
-  text-decoration: underline;
+/* A real control, styled to read as one: solid outline, no underline, so it
+   never reads as a link the way the earlier transparent-underlined version
+   did even though the element was already a <button>. */
+.storefront-clear-filters {
+  border-color: var(--action);
+  color: var(--action);
   background: transparent;
+  font-weight: 700;
+}
+.storefront-clear-filters:hover {
+  color: var(--nav-text);
+  background: var(--action);
 }
 .storefront-shop-notice {
   margin: 0 0 1.25rem;
@@ -1317,7 +1484,7 @@
   align-items: center;
   gap: 0.55rem;
 }
-.storefront-shop-pagination a {
+.storefront-shop-pagination button {
   min-width: 44px;
   min-height: 44px;
   display: inline-grid;
@@ -1327,9 +1494,12 @@
   color: var(--storefront-plum-dark);
   background: white;
 }
-.storefront-shop-pagination a[aria-current="page"] {
+.storefront-shop-pagination button[aria-current="page"] {
   color: white;
   background: var(--storefront-plum);
+}
+.storefront-shop-pagination button:hover:not([aria-current="page"]) {
+  background: var(--action-quiet-surface);
 }
 .storefront-shop-filter-layer {
   position: fixed;
@@ -1812,10 +1982,11 @@
   .storefront-shop-search {
     grid-column: 1 / -1;
   }
-  .storefront-shop-category {
-    display: none;
-  }
-  .storefront-shop-brand {
+  /* Category and Brand are both reachable through the Filters drawer below
+     this width, which already carries the same tree and the same brand
+     choices -- showing the toolbar's own popovers here too would just be
+     two ways to open the same thing in less room. */
+  .storefront-filter-dropdown {
     display: none;
   }
   .storefront-mobile-filter-button {
@@ -2134,23 +2305,6 @@
   color: var(--disabled-text);
   opacity: 1;
 }
-.storefront-cart-drawer-remove {
-  align-self: start;
-  min-height: 40px;
-  padding: 0.35rem;
-  border: 0;
-  background: transparent;
-  color: #725664;
-  font-size: 0.75rem;
-  text-decoration: underline;
-}
-/* Hover feedback these three controls used to receive by accident, from the
-   element-level button rule that also broke the cart. Declared deliberately
-   now, in the treatment each control actually wants. */
-.storefront-cart-drawer-remove:hover:not(:disabled) {
-  color: var(--action);
-  background: transparent;
-}
 .storefront-cart-drawer-empty {
   min-height: 230px;
   display: grid;
@@ -2160,12 +2314,9 @@
   text-align: center;
 }
 .storefront-cart-add-more {
-  display: block;
-  margin: 1rem 0;
-  color: var(--storefront-plum);
-  font-weight: 700;
-  text-align: center;
-  text-decoration: underline !important;
+  display: flex;
+  width: fit-content;
+  margin: 1rem auto;
 }
 .storefront-cart-recommendations {
   margin-top: 1.25rem;
@@ -2330,18 +2481,24 @@
 .storefront-cart-line-copy p {
   margin: 0.25rem 0;
 }
+/* What the set is made of, indented under the set's own name so the line
+   still reads as one product with a price, not as several. */
+.storefront-cart-line-components {
+  display: grid;
+  gap: 0.1rem;
+  margin: var(--space-2) 0;
+  padding-inline-start: var(--space-3);
+  border-inline-start: 2px solid var(--border);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  list-style: none;
+}
 .storefront-cart-line-end {
   display: flex;
   min-width: 95px;
   flex-direction: column;
   align-items: flex-end;
   justify-content: space-between;
-}
-.storefront-cart-line-end button {
-  border: 0;
-  background: none;
-  color: #6d5261;
-  text-decoration: underline;
 }
 .storefront-cart-summary,
 .storefront-checkout-summary {
@@ -2380,7 +2537,25 @@
   background: #8a1833;
 }
 .storefront-checkout-page {
-  background: #fbfaf9;
+  background: var(--page);
+}
+.storefront-checkout-page .storefront-checkout-card {
+  background: var(--surface);
+}
+.storefront-checkout-page .storefront-checkout-title h1 {
+  color: var(--neutral-900);
+  font-weight: var(--weight-bold);
+}
+.storefront-checkout-page .storefront-delivery-options > .storefront-choice {
+  min-height: 44px;
+  padding: 0.25rem 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.storefront-checkout-page .storefront-checkout-items article > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .storefront-checkout-title {
   justify-content: flex-start;
@@ -2534,8 +2709,10 @@
 }
 /* Compact and visually secondary, but still a real 44px touch target on
    mobile -- the icon itself stays small (18px) and the button's box
-   provides the rest of the tap area. */
-.storefront-checkout-item-remove {
+   provides the rest of the tap area. Shared by Checkout, the Cart Drawer and
+   the Cart page (CartRemoveButton) so the three cannot drift into three
+   different "Remove" treatments again. */
+.storefront-cart-remove-button {
   width: 44px;
   height: 44px;
   min-width: 44px;
@@ -2547,7 +2724,7 @@
   color: #948a90;
   background: none;
 }
-.storefront-checkout-item-remove:hover:not(:disabled) {
+.storefront-cart-remove-button:hover:not(:disabled) {
   color: #8a1833;
   background: #fbf3f7;
 }
@@ -2784,7 +2961,7 @@
   justify-content: center;
   margin-top: var(--space-5);
 }
-.storefront-confirmation-actions > a {
+.storefront-confirmation-actions > button {
   min-height: 44px;
   display: inline-flex;
   align-items: center;
@@ -3124,7 +3301,7 @@
   .storefront-cart-drawer-image {
     width: 58px;
   }
-  .storefront-cart-drawer-remove {
+  .storefront-cart-drawer-scroll > section[aria-label="Cart items"] > article .storefront-cart-remove-button {
     grid-column: 2;
     justify-self: start;
   }
@@ -3232,6 +3409,14 @@
   .storefront-menu-button {
     display: inline-grid;
   }
+  /* The bar loses 8px here and the drawer button joins the row, so the mark
+     gives up height rather than the controls giving up their targets. */
+  .storefront-header-logo {
+    width: 36px;
+    height: 40px;
+    padding: 3px;
+    margin-inline-end: var(--space-2);
+  }
   /* Announcement copy goes rather than shrinking below the legible floor. */
   .storefront-announcement {
     display: none;
@@ -3255,9 +3440,21 @@
   .storefront-header-inner {
     gap: var(--space-2);
   }
+  .storefront-header-logo {
+    width: 28px;
+    height: 32px;
+    padding: 2px;
+    margin-inline-end: var(--space-1);
+  }
   .storefront-wordmark {
+    /* Menu, mark, wordmark and two actions share 390px: the wordmark takes
+       the reduction and may ellipsise rather than pushing the row wider. */
+    min-width: 0;
+    margin-inline-start: var(--space-2);
+    overflow: hidden;
     font-size: var(--text-lg);
     letter-spacing: var(--tracking-normal);
+    text-overflow: ellipsis;
   }
   /* Four controls plus a ~150px wordmark already fill 390px; a fifth would
      push every target under 44px. The drawer and footer carry Track Order
@@ -3283,18 +3480,63 @@
     gap: var(--space-5);
   }
 }
-.storefront-custom-set-choice {
-  align-items: center;
-  border: 1px solid var(--color-border, #d8d1cb);
-  cursor: pointer;
-  display: flex;
-  gap: 0.75rem;
-  min-height: 44px;
-  padding: 0.65rem 0.8rem;
+/* Custom Set builder.
+   One column of rows rather than wrapped chips: the rows carry a thumbnail,
+   a name, an option and a price, so they need the full measure and a shared
+   left edge with the "Included in your set" list above them. */
+.storefront-custom-set-group {
+  margin-top: var(--space-5);
+}
+/* The question, set like the Included label so the two sections read as one
+   scale -- this one heavier, because it is the half still awaiting an answer. */
+.storefront-custom-set-group legend {
+  margin-bottom: var(--space-2);
+  font-size: var(--text-sm);
+  font-weight: 800;
+  letter-spacing: var(--tracking-wide);
+  text-transform: uppercase;
+}
+.storefront-custom-set-group > div {
+  display: grid;
+  gap: var(--space-2);
 }
 
+.storefront-custom-set-choice {
+  align-items: center;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  display: flex;
+  gap: var(--space-3);
+  min-height: 44px;
+  padding: var(--space-2) var(--space-3);
+}
+.storefront-custom-set-choice:hover:not(:has(input:disabled)) {
+  border-color: var(--border-strong);
+}
+
+.storefront-custom-set-choice input {
+  flex: 0 0 auto;
+  accent-color: var(--storefront-plum);
+  width: 18px;
+  height: 18px;
+  margin: 0;
+}
+
+/* The native focus ring is on the 18px input; lifting it to the whole row
+   makes the keyboard position obvious at the size the eye is reading. */
+.storefront-custom-set-choice:has(input:focus-visible) {
+  outline: 2px solid var(--storefront-plum);
+  outline-offset: 2px;
+}
+
+/* Selected reads as a filled row, not only as a darker hairline: colour is
+   never the only marker, the tint carries it as well. */
 .storefront-custom-set-choice:has(input:checked) {
-  border-color: currentColor;
+  border-color: var(--storefront-plum);
+  box-shadow: inset 0 0 0 1px var(--storefront-plum);
+  background: var(--surface-warm);
 }
 
 .storefront-custom-set-choice:has(input:disabled) {
@@ -3306,42 +3548,77 @@
    the same box as a present one and the row never reflows. */
 .storefront-custom-set-thumbnail {
   flex: 0 0 auto;
-  width: 64px;
-  height: 72px;
+  width: 44px;
+  height: 50px;
   display: block;
   object-fit: contain;
-  font-size: 0.6rem;
-  padding: 0.35rem;
+  border-radius: var(--radius-sharp);
+  background: var(--surface-sunk);
+  font-size: 0.55rem;
+  padding: 0.25rem;
 }
 .storefront-custom-set-included {
-  margin-top: 1.5rem;
+  margin-top: var(--space-5);
 }
+/* Included is the quieter half of the pair: the same rhythm as a choice
+   legend, but a tint rather than a bordered card, so the eye lands on the
+   groups that still need an answer. */
 .storefront-custom-set-included h3 {
-  margin: 0 0 0.65rem;
+  margin: 0 0 0.5rem;
+  font-size: var(--text-sm);
   font-weight: 800;
+  letter-spacing: var(--tracking-wide);
+  text-transform: uppercase;
+  color: var(--text-muted);
 }
+/* Informational, so the rows sit on a tint with hairlines between them
+   rather than in bordered cards that would invite a click. */
 .storefront-custom-set-included ul {
   display: grid;
-  gap: 0.55rem;
   margin: 0;
-  padding: 0;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
   list-style: none;
 }
 .storefront-custom-set-item {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
-  padding: 0.65rem 0.8rem;
-  border: 1px solid var(--color-border, #d8d1cb);
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+  border: 0;
+}
+.storefront-custom-set-item + .storefront-custom-set-item {
+  border-top: 1px solid var(--border);
 }
 .storefront-custom-set-item-copy {
   min-width: 0;
+  flex: 1 1 auto;
   display: grid;
-  gap: 0.15rem;
+  gap: 0.1rem;
+  line-height: 1.35;
 }
-.storefront-custom-set-item-option,
+.storefront-custom-set-item-copy strong {
+  overflow-wrap: anywhere;
+}
+.storefront-custom-set-item-option {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
 .storefront-custom-set-item-price {
-  color: #665760;
+  color: var(--storefront-ink);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+/* Quantity, the remaining note, the error slot and the priced action are one
+   decision, so they sit on one rule-topped block instead of drifting apart. */
+.storefront-purchase-block {
+  margin-top: var(--space-5);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+.storefront-purchase-block .storefront-product-quantity-row {
+  margin-top: 0;
 }
 
 /* Sold out, on the product detail page.
@@ -3361,7 +3638,6 @@
   font-weight: 700;
   letter-spacing: 0.14em;
 }
-
 
 /* =====================================================================
    Cart -- compact quantity stepper.
@@ -3407,5 +3683,330 @@
     min-width: 44px;
     min-height: 44px;
     font-size: var(--text-md);
+  }
+}
+
+/* ---------------------------------------------------------------------
+   Batch 1: category tree, Shop search submit, and the internal controls
+   that became buttons.
+
+   Every rule below that names a button exists because a control that used
+   to be an <a> is now a <button>: the element changed, the appearance must
+   not. UA button styling (border, background, centred inherited-nothing
+   font) is reset back to the link presentation these rules already had.
+   --------------------------------------------------------------------- */
+
+.storefront-nav-link,
+.storefront-nav-category,
+.storefront-nav-shop-all,
+.storefront-menu-primary button,
+.storefront-menu-category,
+.storefront-category-name,
+.storefront-category-current,
+.storefront-category-toggle,
+.storefront-filter-listbox button {
+  margin: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+/* The disclosure chevron: a real SVG stroke, not the rotated-border-corner
+   trick, which could render as a bare diagonal line at this size. Shared by
+   the toolbar dropdowns and the category tree's own expand controls. */
+.storefront-filter-chevron,
+.storefront-tree-chevron {
+  width: 0.85rem;
+  height: 0.85rem;
+  flex: 0 0 auto;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.12s ease;
+}
+.storefront-filter-chevron.is-open,
+.storefront-tree-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+/* Category words carry the brand plum as *text*: no pill, no padded
+   background, no badge. On the white panel and the white drawer this is the
+   accessible reading of the Admin's quiet-plum direction -- a light purple
+   would be the one thing that fails contrast on white. The bar itself keeps
+   cream, which is the only legible colour on the plum surface. */
+.storefront-nav-category,
+.storefront-menu-category {
+  display: block;
+  width: 100%;
+  min-height: 40px;
+  padding: var(--space-1) 0;
+  color: var(--nav-category-text);
+  background: transparent;
+  font-size: var(--text-sm);
+}
+.storefront-nav-category:hover,
+.storefront-menu-category:hover {
+  color: var(--nav-category-text-hover);
+}
+.storefront-nav-category[aria-current],
+.storefront-menu-category[aria-current] {
+  font-weight: var(--weight-semibold);
+}
+.storefront-nav-column-heading {
+  color: var(--text);
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+}
+.storefront-nav-column-heading:hover {
+  color: var(--nav-category-text-hover);
+}
+/* Nesting is shown by indentation and a hairline, not by another box. */
+.storefront-nav-sublist,
+.storefront-category-tree {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.storefront-nav-sublist {
+  margin-left: var(--space-2);
+  padding-left: var(--space-2);
+  border-left: 1px solid var(--border);
+}
+.storefront-menu-category {
+  padding-left: calc(var(--menu-depth, 0) * var(--space-3));
+}
+
+.storefront-nav-shop-all {
+  grid-column: 1 / -1;
+  width: 100%;
+  margin-top: var(--space-2);
+  padding-top: var(--space-3);
+}
+
+/* ------------------------------------------------------------ Shop search */
+.storefront-shop-search-field {
+  width: min(600px, 100%);
+  display: flex;
+  align-items: stretch;
+  gap: 0.5rem;
+}
+.storefront-shop-search-field button {
+  min-height: 46px;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding-inline: 0.9rem;
+  border: 0;
+  border-radius: 9px;
+  color: var(--nav-text);
+  background: var(--action);
+  font-size: 0.85rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.storefront-shop-search-field button:hover {
+  background: var(--action-hover);
+}
+.storefront-shop-search-field button svg {
+  width: 1.05rem;
+  height: 1.05rem;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+/* --------------------------------------------- Category and Brand dropdowns
+   Both are button-triggered popovers anchored to their own trigger, so they
+   always open downward and never depend on the browser/OS placing a native
+   <select> list -- that placement is what put Brand's options above the
+   control on this layout. CategoryTree (the tree itself) is shared with the
+   mobile filter drawer; only where it is opened differs. */
+.storefront-filter-dropdown {
+  position: relative;
+  display: grid;
+  gap: 0.35rem;
+  color: #665760;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+.storefront-filter-trigger {
+  width: 100%;
+  min-height: 46px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-inline: 0.85rem;
+  border: 1px solid #d8cbd2;
+  border-radius: 9px;
+  color: var(--storefront-ink);
+  background: white;
+  font-size: 0.85rem;
+  font-weight: 500;
+  text-align: left;
+}
+.storefront-filter-trigger span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.storefront-filter-trigger[aria-expanded="true"] {
+  border-color: var(--action);
+}
+.storefront-filter-popover {
+  position: absolute;
+  top: calc(100% + 0.4rem);
+  left: 0;
+  z-index: var(--z-popover);
+  width: max(100%, 15rem);
+  max-height: 20rem;
+  overflow-y: auto;
+  padding: 0.6rem;
+  border: 1px solid #eee5e9;
+  border-radius: 12px;
+  background: white;
+  box-shadow: var(--elevation-2);
+}
+.storefront-filter-listbox {
+  margin: 0;
+  padding: 0.4rem;
+  list-style: none;
+}
+/* Same look as .storefront-category-name: plum text on a transparent/white
+   row, a light tint on hover, and the selected row marked with weight plus
+   an inset rule rather than a filled block -- never a solid plum pill. */
+.storefront-filter-listbox button {
+  width: 100%;
+  min-height: 40px;
+  padding: 0.3rem 0.5rem;
+  border-radius: 8px;
+  color: var(--nav-category-text);
+  font-size: 0.9rem;
+  line-height: 1.25;
+}
+.storefront-filter-listbox button:hover {
+  background: #faf3f7;
+}
+.storefront-filter-listbox button[aria-current] {
+  color: var(--storefront-plum-dark);
+  font-weight: 700;
+  box-shadow: inset 2px 0 0 var(--action);
+}
+
+.storefront-category-filter-label {
+  margin: 0 0 0.5rem;
+  color: #665760;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+.storefront-category-current {
+  width: 100%;
+  min-height: 40px;
+  margin-bottom: 0.35rem;
+  color: var(--storefront-plum-dark);
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+.storefront-category-current:disabled {
+  color: #665760;
+  cursor: default;
+}
+.storefront-category-row {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding-left: calc(var(--filter-depth, 0) * 0.75rem);
+}
+/* Expanding a branch and choosing it as a filter are two questions, so they
+   are two controls. One button doing both makes "everything in Skincare"
+   impossible to ask without also collapsing what is inside it. */
+.storefront-category-toggle {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  color: #6d5c67;
+}
+.storefront-category-toggle:hover {
+  background: #f7edf2;
+}
+.storefront-category-name {
+  flex: 1 1 auto;
+  min-height: 36px;
+  padding: 0.3rem 0.4rem;
+  border-radius: 8px;
+  color: var(--nav-category-text);
+  font-size: 0.9rem;
+  line-height: 1.25;
+}
+.storefront-category-name:hover {
+  background: #faf3f7;
+}
+.storefront-category-name[aria-current] {
+  color: var(--storefront-plum-dark);
+  font-weight: 700;
+  box-shadow: inset 2px 0 0 var(--action);
+}
+
+/* Product recommendations alone opt into a four-card, bounded carousel. */
+.storefront-recommendations-track {
+  min-width: 0;
+  grid-auto-columns: calc((100% - 3rem) / 4);
+  padding-inline: 0;
+}
+.storefront-recommendations-track .storefront-carousel-item {
+  min-width: 0;
+  display: flex;
+}
+.storefront-recommendations-track .storefront-product-card {
+  width: 100%;
+}
+.storefront-recommendations .storefront-carousel-actions {
+  flex-shrink: 0;
+}
+.storefront-recommendations .storefront-carousel-heading {
+  gap: 1rem;
+}
+.storefront-recommendations .storefront-carousel-actions button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.storefront-recommendations .storefront-product-grid {
+  grid-auto-flow: row;
+  grid-auto-columns: auto;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  overflow: visible;
+  scroll-snap-type: none;
+}
+@media (max-width: 960px) {
+  .storefront-recommendations-track {
+    grid-auto-columns: calc((100% - 1rem) / 2);
+  }
+  .storefront-recommendations .storefront-product-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 680px) {
+  .storefront-recommendations-track {
+    grid-auto-columns: min(100%, max(210px, 78vw));
+  }
+}
+@media (max-width: 420px) {
+  .storefront-recommendations .storefront-product-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 680px) {
+  .storefront-shop-search-field button span {
+    display: none;
   }
 }

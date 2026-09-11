@@ -1,7 +1,8 @@
-import { Link } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import PageTitle from "../components/PageTitle.jsx";
 
 export default function StorefrontMessagePage({ title, message }) {
+  const navigate = useNavigate();
   return (
     <>
       <PageTitle section={title} />
@@ -9,7 +10,13 @@ export default function StorefrontMessagePage({ title, message }) {
         <span className="storefront-state-mark" aria-hidden="true" />
         <h1>{title}</h1>
         <p>{message}</p>
-        <Link to="/shop">Continue Shopping</Link>
+        <button
+          type="button"
+          className="storefront-secondary-action"
+          onClick={() => navigate("/shop")}
+        >
+          Continue Shopping
+        </button>
       </main>
     </>
   );

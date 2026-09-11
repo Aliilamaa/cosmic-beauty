@@ -4,6 +4,7 @@ import AdminIcon from "../components/AdminIcon.jsx";
 import BackToOverviewLink from "../components/BackToOverviewLink.jsx";
 import { useRealtime } from "../hooks/useRealtime.js";
 import * as revenueApi from "../services/adminRevenueApi.js";
+import { formatLocalDateTime } from "../utils/dateTime.js";
 import { formatDisplayOrderNumber } from "../utils/orderDisplay.js";
 import { centsStringToDollars } from "../utils/money.js";
 import { paymentMethodLabel } from "../utils/orderLabels.js";
@@ -688,11 +689,21 @@ export default function AdminRevenuePage() {
                     <thead>
                       <tr>
                         <th scope="col">Payment method</th>
-                        <th scope="col">Revenue</th>
-                        <th scope="col">Amount received</th>
-                        <th scope="col">Delivery fees</th>
-                        <th scope="col">Payments</th>
-                        <th scope="col">Orders</th>
+                        <th scope="col" className="admin-revenue-money">
+                          Revenue
+                        </th>
+                        <th scope="col" className="admin-revenue-money">
+                          Amount received
+                        </th>
+                        <th scope="col" className="admin-revenue-money">
+                          Delivery fees
+                        </th>
+                        <th scope="col" className="admin-revenue-money">
+                          Payments
+                        </th>
+                        <th scope="col" className="admin-revenue-money">
+                          Orders
+                        </th>
                       </tr>
                     </thead>
                     <tbody>
@@ -791,9 +802,15 @@ export default function AdminRevenuePage() {
                     <tr>
                       <th scope="col">Order</th>
                       <th scope="col">Payment method</th>
-                      <th scope="col">Amount received</th>
-                      <th scope="col">Delivery fee</th>
-                      <th scope="col">Revenue contribution</th>
+                      <th scope="col" className="admin-revenue-money">
+                        Amount received
+                      </th>
+                      <th scope="col" className="admin-revenue-money">
+                        Delivery fee
+                      </th>
+                      <th scope="col" className="admin-revenue-money">
+                        Revenue contribution
+                      </th>
                       <th scope="col" className="admin-revenue-timestamp-col">
                         Timestamp
                       </th>
@@ -882,7 +899,7 @@ export default function AdminRevenuePage() {
                           data-label="Timestamp"
                         >
                           <time dateTime={entry.occurredAt}>
-                            {new Date(entry.occurredAt).toLocaleString()}
+                            {formatLocalDateTime(entry.occurredAt)}
                           </time>
                         </td>
                       </tr>

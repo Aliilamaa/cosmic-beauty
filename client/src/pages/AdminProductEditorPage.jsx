@@ -1,6 +1,5 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import {
-  Link,
   UNSAFE_DataRouterContext,
   useBeforeUnload,
   useBlocker,
@@ -20,20 +19,6 @@ import ProductOptionsEditor from "../components/ProductOptionsEditor.jsx";
 import ProductSetEditor from "../components/ProductSetEditor.jsx";
 import ProductThumbnail from "../components/ProductThumbnail.jsx";
 import ProductVariantEditor from "../components/ProductVariantEditor.jsx";
-import StagedImageQueue from "../components/StagedImageQueue.jsx";
-import {
-  FAILED,
-  UPLOADED,
-  UPLOADING,
-  createStagedImage,
-  failedEntries,
-  hasUnsavedStagedWork,
-  markEntry,
-  partialUploadMessage,
-  pruneUploaded,
-  remainingCapacity,
-  revokePreview,
-} from "../utils/stagedImages.js";
 import {
   createProduct,
   deleteProductOptionType,
@@ -51,13 +36,11 @@ import {
   saveSetConfiguration,
   transitionProduct,
   updateProduct,
-  uploadProductImage,
   updateProductVariant,
 } from "../services/catalogApi.js";
 import { emptyProduct } from "../utils/catalogForm.js";
 import { isVersionConflict } from "../services/api.js";
 import { AuthContext } from "../hooks/useAuth.js";
-import { useRealtime } from "../hooks/useRealtime.js";
 import { ToastContext } from "../hooks/useToast.js";
 import { mutationErrorToast } from "../utils/mutationFeedback.js";
 
@@ -476,8 +459,6 @@ export default function AdminProductEditorPage({
     /* Read through the context rather than useToast() so this page still
        renders without a provider, matching the other Admin surfaces. */
     toast = useContext(ToastContext),
-    { subscribe } = useRealtime(),
-    [remoteUpdateNotice, setRemoteUpdateNotice] = useState(false),
     [product, setProduct] = useState(null),
     [form, setForm] = useState(emptyProduct),
     [categories, setCategories] = useState([]),
@@ -488,14 +469,6 @@ export default function AdminProductEditorPage({
     [completeLook, setCompleteLook] = useState([]),
     [setComponents, setSetComponents] = useState([]),
     [imageOrderDirty, setImageOrderDirty] = useState(false),
-    /* Images chosen before they can be uploaded.
-
-       This lives on the page, not inside ProductImageManager, and that is
-       the whole trick: creating a product navigates /new -> /:id, which
-       remounts the manager (it is keyed on product.id). State held in the
-       manager would die exactly when the product came into existence,
-       taking the merchant's files with it. Held here it simply persists. */
-    [stagedImages, setStagedImages] = useState([]),
     [error, setError] = useState(""),
     [errorDetails, setErrorDetails] = useState(null),
     [activationErrors, setActivationErrors] = useState([]),
@@ -505,8 +478,6 @@ export default function AdminProductEditorPage({
       useState(null),
     [productImageFocusRequest, setProductImageFocusRequest] = useState(null),
     [productImageAnnouncement, setProductImageAnnouncement] = useState(null),
-    [message, setMessage] = useState(""),
-    [messageTone, setMessageTone] = useState("success"),
     [pendingAction, setPendingAction] = useState(null),
     [pendingDelete, setPendingDelete] = useState(null),
     [stockAllocations, setStockAllocations] = useState({}),
@@ -667,18 +638,6 @@ export default function AdminProductEditorPage({
     };
   }, [id, isNew, initialLoadRevision]);
 
-  // A push for THIS product never overwrites the open form -- Gate 2 left
-  // this page unwired for exactly that reason. Instead it raises a small
-  // notice; reloadPreservingEdits() (used below) is the one, already-tested
-  // path that reloads a product without discarding unsaved edits, so this
-  // reuses it rather than adding a second merge strategy.
-  useEffect(() => {
-    if (isNew) return undefined;
-    return subscribe("product.updated", (event) => {
-      if (event.entityId === id) setRemoteUpdateNotice(true);
-    });
-  }, [subscribe, id, isNew]);
-
   useEffect(() => {
     const updateVisibility = () => setShowBackToTop(window.scrollY > 480);
     updateVisibility();
@@ -728,12 +687,13 @@ export default function AdminProductEditorPage({
   const showToast = (options) =>
     toast?.showToast?.({ key: toastKey, announce: false, ...options });
 
-  /* One place to set the status message and its toast, so the two can never
-     disagree about what happened. */
+  /* One place for the terminal outcome of a mutation. Ordinary successes are
+     a toast and nothing else -- the inline green/yellow bar that used to
+     repeat every sentence here is gone -- so this toast is the only
+     announcement and is left to announce. Errors, validation and the
+     activation checklist below are untouched: they stay on the page. */
   function report(tone, text) {
-    setMessageTone(tone === "success" ? "success" : "warning");
-    setMessage(text);
-    showToast({ tone, message: text });
+    showToast({ tone, message: text, announce: true });
   }
 
   function handleError(
@@ -790,153 +750,11 @@ export default function AdminProductEditorPage({
   const activeImageCount = (product?.images ?? []).filter(
     (image) => !image.archivedAt
   ).length;
-  const stagedRemaining = remainingCapacity(activeImageCount, stagedImages);
-
-  /* Previews are object URLs, and the browser holds the blob until they are
-     revoked. Removing an entry and finishing an upload both revoke as they
-     go; this covers the last case -- leaving the page with files still in
-     the queue. The ref keeps the effect out of the render loop, so it runs
-     on unmount only rather than on every queue change. */
-  const stagedImagesRef = useRef(stagedImages);
-  stagedImagesRef.current = stagedImages;
-  useEffect(
-    () => () => {
-      for (const entry of stagedImagesRef.current) revokePreview(entry);
-    },
-    []
-  );
-
-  function pickStagedImages(files) {
-    if (!files.length) return;
-    setStagedImages((current) => {
-      /* The cap is the product's real one (6) and staged files count toward
-         it, so the merchant is stopped here rather than after the product
-         has already been created. */
-      const room = remainingCapacity(activeImageCount, current);
-      const accepted = files.slice(0, room).map(createStagedImage);
-      /* Anything past the cap is refused outright -- and its preview is
-         never created, so there is nothing to revoke. */
-      return [...current, ...accepted];
-    });
-  }
-
-  function changeStagedAltText(clientId, altText) {
-    setStagedImages((current) => markEntry(current, clientId, { altText }));
-  }
-
-  function removeStagedImage(clientId) {
-    setStagedImages((current) => {
-      const entry = current.find((item) => item.clientId === clientId);
-      if (entry) revokePreview(entry);
-      return current.filter((item) => item.clientId !== clientId);
-    });
-  }
-
-  /**
-   * Sends staged files to a product that now exists.
-   *
-   * Sequential on purpose: each upload returns the next expectedVersion, so
-   * they cannot be parallelised without losing the optimistic-concurrency
-   * chain. Every entry is marked in place -- an entry is removed only once
-   * the server has confirmed it, which is what keeps a failed file on screen
-   * and retryable instead of silently gone.
-   */
-  async function flushStagedImages(productId, startVersion, only = null) {
-    const queue = stagedImages.filter(
-      (entry) =>
-        entry.state !== UPLOADED &&
-        (!only || only.includes(entry.clientId)) &&
-        /* Not `!entry.error`: an entry that failed *uploading* carries an
-           error and is precisely what we are here to send again. Only a
-           file that failed validation is permanently unsendable. */
-        !entry.permanent
-    );
-    let version = startVersion;
-    let uploaded = 0;
-    let failed = 0;
-    for (const entry of queue) {
-      setStagedImages((current) =>
-        markEntry(current, entry.clientId, { state: UPLOADING, error: "" })
-      );
-      try {
-        const result = await uploadProductImage(productId, {
-          file: entry.file,
-          altText: entry.altText,
-          expectedVersion: version,
-        });
-        version = result.productVersion;
-        uploaded += 1;
-        setStagedImages((current) =>
-          markEntry(current, entry.clientId, { state: UPLOADED, error: "" })
-        );
-      } catch (uploadError) {
-        failed += 1;
-        /* Stays in the queue, carrying its reason, ready to retry. */
-        setStagedImages((current) =>
-          markEntry(current, entry.clientId, {
-            state: FAILED,
-            error: uploadError.message || "Upload failed.",
-          })
-        );
-      }
-    }
-    /* Only confirmed successes leave. */
-    setStagedImages((current) => pruneUploaded(current));
-    return { uploaded, failed, version };
-  }
-
-  /**
-   * Retry never re-creates the product: by the time anything can fail this
-   * way the product exists, so this uploads against the id we already have.
-   */
-  async function retryStagedImages(clientIds) {
-    if (!product || basicsSaving) return;
-    const retryable = clientIds.filter((clientId) => {
-      const entry = stagedImages.find((item) => item.clientId === clientId);
-      return entry && !entry.permanent;
-    });
-    /* A file rejected for type or size can never succeed; leave its reason
-       on screen rather than pretending a retry might help. */
-    if (!retryable.length) return;
-    setBasicsSaving(true);
-    setStagedImages((current) =>
-      retryable.reduce(
-        (list, clientId) => markEntry(list, clientId, { error: "" }),
-        current
-      )
-    );
-    try {
-      const result = await flushStagedImages(
-        product.id,
-        Number(product.version),
-        retryable
-      );
-      setProduct((current) => ({ ...current, version: result.version }));
-      if (result.failed) {
-        report(
-          "warning",
-          partialUploadMessage(result.uploaded, result.failed, false)
-        );
-      } else {
-        report(
-          "success",
-          result.uploaded === 1
-            ? "Image uploaded."
-            : `${result.uploaded} images uploaded.`
-        );
-      }
-      await load();
-    } finally {
-      setBasicsSaving(false);
-    }
-  }
-
   async function basics(event) {
     event.preventDefault();
     if (basicsSaving) return;
     setBasicsSaving(true);
     invalidateConflictReloadFocus();
-    setMessage("");
     setError("");
     setErrorDetails(null);
     setConflict(false);
@@ -947,38 +765,13 @@ export default function AdminProductEditorPage({
     const workingBaselines = { ...baselines };
     try {
       if (isNew) {
-        /* Create first. If this throws we fall to the catch with nothing
-           created and, critically, the staged queue untouched -- the
-           merchant's files are still on screen to try again with. */
+        /* Media cannot be managed before the product exists, so create is
+           just create: the full-page editor at /admin/products/:id owns
+           every image operation from here on. */
         const created = (await createProduct(form)).product;
-        /* From here the Draft exists and is never rolled back, whatever the
-           uploads do. */
-        const result = await flushStagedImages(
-          created.id,
-          Number(created.version)
-        );
         bypassNavigationRef.current = true;
         navigate(`/admin/products/${created.id}`, { replace: true });
-        if (result.failed) {
-          /* Deliberately not a success message: some of what the merchant
-             asked for did not happen, and saying otherwise would lose their
-             files in a green banner. */
-          report(
-            "warning",
-            partialUploadMessage(result.uploaded, result.failed, true)
-          );
-        } else if (result.uploaded) {
-          report(
-            "success",
-            result.uploaded === 1
-              ? "Draft created and 1 image uploaded."
-              : `Draft created and ${result.uploaded} images uploaded.`
-          );
-        } else {
-          /* Create with no staged images had no terminal feedback at all --
-             the navigation to the new Draft was the only signal. */
-          report("success", "Draft created.");
-        }
+        report("success", "Draft created.");
         return;
       }
       const basicFields = basicsPayload(form),
@@ -1135,10 +928,7 @@ export default function AdminProductEditorPage({
             issues = readiness.issues ?? [];
           setActivationErrors(issues.map(({ message }) => message));
           if (issues.length) {
-            report(
-              "warning",
-              "Draft saved. Fix the issues below before activation."
-            );
+            report("success", "Draft saved.");
           } else {
             report("success", "All changes saved.");
           }
@@ -1230,8 +1020,37 @@ export default function AdminProductEditorPage({
     setSetComponents(update);
   }
 
+  /* The single entry point for changing basePriceCents, whatever card the
+     edit came from. Clearing it to blank would otherwise silently strand
+     any Variation still priced automatically from it (calculated price
+     with no manual figure of its own), and the product-level field used to
+     bypass this guard entirely -- it wrote basePriceCents straight to form
+     state, only the Variant editor's own field asked first and flipped
+     those Variations to Manual. Routing both callers through one function
+     means a blank Base Price is always safe to save as a draft: every
+     Variation that depended on it is marked Manual at the moment it goes
+     blank, never left silently relying on a base price that no longer
+     exists. */
   function changeBasePrice(basePriceCents) {
+    if (
+      basePriceCents === null &&
+      variants.some(
+        (variant) =>
+          variant.isActive !== false && variant.isRegularPriceOverridden === false
+      ) &&
+      !window.confirm(
+        "Clear the automatic pricing basis? Current Automatic Variation prices will be preserved as Manual prices."
+      )
+    )
+      return;
     setForm((current) => ({ ...current, basePriceCents }));
+    if (basePriceCents === null)
+      setVariants((current) =>
+        current.map((variant) => ({
+          ...variant,
+          isRegularPriceOverridden: true,
+        }))
+      );
   }
 
   async function transition() {
@@ -1243,7 +1062,6 @@ export default function AdminProductEditorPage({
     setConflict(false);
     setConflictOrigin(null);
     setActivationErrors([]);
-    setMessage("");
     if (action === "activate") setBasicsSaving(true);
     try {
       const activationEdits =
@@ -1380,10 +1198,10 @@ export default function AdminProductEditorPage({
           current.filter((_variant, index) => index !== pending.index)
         );
         /* Never persisted, so this is a local removal rather than a
-           mutation: it is stated in the status region only. Toasting it
-           would be the same class of noise as toasting a field edit. */
-        setMessageTone("success");
-        setMessage(
+           mutation. The status region that used to state it is gone, so it
+           says so in the same toast every other outcome uses. */
+        report(
+          "success",
           `Unsaved Variation ${pending.variant.sku || "Draft"} removed.`
         );
         return;
@@ -1422,7 +1240,6 @@ export default function AdminProductEditorPage({
   }
 
   async function reloadPreservingEdits() {
-    setRemoteUpdateNotice(false);
     const restoreCompleteLookFocus = conflictOrigin === "complete-look",
       restoreImageFocus = conflictOrigin?.type === "image",
       restoreScopedFocus = restoreCompleteLookFocus || restoreImageFocus,
@@ -1436,10 +1253,8 @@ export default function AdminProductEditorPage({
       await load({ preserveEdits: true, conflictReloadToken: token });
       const reloaded =
         "Latest version loaded. Your unsaved form edits were preserved.";
-      setMessageTone("success");
-      setMessage(reloaded);
       /* Nothing was mutated: this is a refresh the user asked for. */
-      showToast({ tone: "info", message: reloaded });
+      showToast({ tone: "info", message: reloaded, announce: true });
       if (restoreScopedFocus && token === conflictReloadTokenRef.current) {
         setConflictReloadFocusRequest({
           token,
@@ -1492,6 +1307,7 @@ export default function AdminProductEditorPage({
     ),
     hasRetainedVariants = Boolean(product?.variants?.length),
     showProductInventory = variants.length === 0 && form.setType !== "custom",
+    showBasePrice = form.setType !== "custom" && variants.length === 0,
     needsStockAllocation = Boolean(
       product?.sellableMode === "simple" &&
       product?.variants?.length === 0 &&
@@ -1551,11 +1367,7 @@ export default function AdminProductEditorPage({
       activeVariantsDirty ||
       setConfigurationDirty ||
       completeLookDirty ||
-      imageOrderDirty ||
-      /* Files picked but not yet on the server are unsaved work like any
-         other -- leaving with them in the queue loses them, so the guard
-         has to know about them. */
-      hasUnsavedStagedWork(stagedImages);
+      imageOrderDirty;
 
   /* Drawer-only: X, Escape, backdrop and Cancel all route through here.
      Same guard message as DirtyRouteBlocker's route-level check below, so
@@ -1569,6 +1381,17 @@ export default function AdminProductEditorPage({
     bypassNavigationRef.current = true;
     onClose?.();
   }
+
+  const backToProductsButton = (
+    <button
+      type="button"
+      className="admin-back-link"
+      onClick={() => navigate("/admin/products")}
+    >
+      <AdminIcon name="chevron" className="admin-back-link-icon" />
+      Back to Products
+    </button>
+  );
 
   if (!isNew && !product) {
     const loadingContent = (
@@ -1601,7 +1424,10 @@ export default function AdminProductEditorPage({
         <section className="panel">{loadingContent}</section>
       </AdminDrawer>
     ) : (
-      <section className="panel">{loadingContent}</section>
+      <div className="editor-stack">
+        {backToProductsButton}
+        <section className="panel">{loadingContent}</section>
+      </div>
     );
   }
 
@@ -1623,12 +1449,7 @@ export default function AdminProductEditorPage({
         active={hasDirtyChanges}
         bypassRef={bypassNavigationRef}
       />
-      {isDrawer ? null : (
-        <Link className="admin-back-link" to="/admin/products">
-          <AdminIcon name="chevron" className="admin-back-link-icon" />
-          Back to products
-        </Link>
-      )}
+      {isDrawer ? null : backToProductsButton}
       {isDrawer ? null : (
         <div className="product-editor-header">
           <div className="product-editor-identity">
@@ -1652,13 +1473,15 @@ export default function AdminProductEditorPage({
               </span>
             )}
             <div className="product-editor-identity-text">
-              <h2>{isNew ? "New product" : product.name}</h2>
-              <div className="product-editor-identity-meta">
+              <div className="product-editor-title-row">
+                <h2>{isNew ? "New product" : product.name}</h2>
                 {product ? (
                   <CatalogStatusBadge status={product.status} />
                 ) : (
                   <span className="status-badge status-draft">Draft</span>
                 )}
+              </div>
+              <div className="product-editor-identity-meta">
                 {product ? null : (
                   <p className="product-editor-meta-note">
                     Not saved yet — Save creates the draft.
@@ -1670,60 +1493,17 @@ export default function AdminProductEditorPage({
           <div className="product-editor-header-actions">
             {saveButton}
             {product ? (
-              <>
-                <Link
-                  className="button-link secondary product-editor-back-action"
-                  to="/admin/products"
-                >
-                  Back to Products →
-                </Link>
-                <ProductEditorActionMenu
-                  product={product}
-                  user={user}
-                  basicsSaving={basicsSaving}
-                  onLifecycle={setPendingAction}
-                  onDelete={() => setPendingDelete({ kind: "product" })}
-                />
-              </>
-            ) : (
-              <Link
-                className="button-link secondary product-editor-back-action"
-                to="/admin/products"
-              >
-                Back to Products →
-              </Link>
-            )}
+              <ProductEditorActionMenu
+                product={product}
+                user={user}
+                basicsSaving={basicsSaving}
+                onLifecycle={setPendingAction}
+                onDelete={() => setPendingDelete({ kind: "product" })}
+              />
+            ) : null}
           </div>
         </div>
       )}
-      <div
-        className="status-region"
-        role="status"
-        aria-label="Product update status"
-        aria-live="polite"
-        aria-atomic="true"
-      >
-        {message ? (
-          <p
-            className={
-              messageTone === "warning" ? "warning-message" : "success-message"
-            }
-          >
-            {message}
-          </p>
-        ) : null}
-      </div>
-      {remoteUpdateNotice ? (
-        <div className="warning-message" role="status">
-          <p>
-            This product was updated elsewhere. Refreshing keeps your unsaved
-            edits.
-          </p>
-          <button className="secondary" onClick={reloadPreservingEdits}>
-            Refresh latest data
-          </button>
-        </div>
-      ) : null}
       {error ? (
         <div className="form-error" role="alert">
           <p>{error}</p>
@@ -1748,7 +1528,7 @@ export default function AdminProductEditorPage({
           </ul>
         </section>
       ) : null}
-      {mediaModalOpen ? (
+      {mediaModalOpen && product ? (
         <AdminModal
           title="Manage product media"
           size="wide"
@@ -1756,23 +1536,6 @@ export default function AdminProductEditorPage({
           busy={basicsSaving}
           onClose={() => void closeMediaModal()}
         >
-          {stagedImages.length || !product ? (
-            <StagedImageQueue
-              entries={stagedImages}
-              remaining={stagedRemaining}
-              busy={basicsSaving}
-              productExists={Boolean(product)}
-              onPick={pickStagedImages}
-              onAltTextChange={changeStagedAltText}
-              onRemove={removeStagedImage}
-              onRetry={(clientId) => void retryStagedImages([clientId])}
-              onRetryAll={() =>
-                void retryStagedImages(
-                  failedEntries(stagedImages).map((entry) => entry.clientId)
-                )
-              }
-            />
-          ) : null}
           {product ? (
             <ProductImageManager
               ref={productImageManagerRef}
@@ -1801,6 +1564,8 @@ export default function AdminProductEditorPage({
           isNew && !isDrawer ? " is-new-product" : ""
         }`}
       >
+        {/* Effective-price previews fail closed. Only an editor whose route
+            identifies an existing product opts in. */}
         <ProductBasicsForm
           key={`basics-${editorRevision}`}
           form={form}
@@ -1809,7 +1574,7 @@ export default function AdminProductEditorPage({
           brands={brands}
           onSubmit={basics}
           showProductInventory={showProductInventory}
-          showBasePrice={form.setType !== "custom" && variants.length === 0}
+          showBasePrice={showBasePrice}
           setTypeLocked={Boolean(product && product.status !== "draft")}
           onSetTypeChange={changeSetType}
           onBasePriceChange={changeBasePrice}
@@ -1819,103 +1584,45 @@ export default function AdminProductEditorPage({
           {/* Media is a launcher and nothing else: one row of icon, name,
               count and button. The gallery, the upload area and the ordering
               list all live in the modal, so image work never costs the
-              editor page vertical space it has to be scrolled past. On a
-              product that does not exist yet the manager cannot run (every
-              call it makes is keyed to a product id), so the staged queue
-              inside the modal stands in for it. */}
-          <section
-            className="editor-card product-media-launcher"
-            aria-labelledby="product-media-heading"
-          >
-            <div className="product-media-launcher-summary">
-              {product ? (
+              editor page vertical space it has to be scrolled past. Before
+              the product exists the manager cannot run at all (every call it
+              makes is keyed to a product id), so the launcher is simply not
+              offered -- Save first, then manage media. */}
+          {product ? (
+            <section
+              className="editor-card product-media-launcher"
+              aria-labelledby="product-media-heading"
+            >
+              <div className="product-media-launcher-summary">
                 <ProductThumbnail
                   image={product.images?.find((image) => !image.archivedAt)}
                   productName={product.name}
                   size="list"
                   lazy={false}
                 />
-              ) : (
-                <span className="editor-card-icon" aria-hidden="true">
-                  ▦
-                </span>
-              )}
-              <div className="product-media-launcher-text">
-                <h2 id="product-media-heading">Product media</h2>
-                <p className="product-media-launcher-count">
-                  {imageOrderDirty
-                    ? "Unsaved gallery order"
-                    : activeImageCount + stagedImages.length === 0
-                      ? "No images yet"
-                      : `${activeImageCount + stagedImages.length} image${
-                          activeImageCount + stagedImages.length === 1
-                            ? ""
-                            : "s"
-                        }`}
-                </p>
+                <div className="product-media-launcher-text">
+                  <h2 id="product-media-heading">Product media</h2>
+                  <p className="product-media-launcher-count">
+                    {imageOrderDirty
+                      ? "Unsaved gallery order"
+                      : activeImageCount === 0
+                        ? "No images yet"
+                        : `${activeImageCount} image${
+                            activeImageCount === 1 ? "" : "s"
+                          }`}
+                  </p>
+                </div>
               </div>
-            </div>
-            <button
-              type="button"
-              className="quiet-action"
-              onClick={() => setMediaModalOpen(true)}
-            >
-              Manage media
-            </button>
-          </section>
-          {/* Before the draft exists, Options and Variants cannot be edited --
-              every call they make is keyed to a product id. Rather than
-              leaving the right column with a single lonely card and a large
-              gap, the two launchers are shown as deliberate, non-interactive
-              empty states that say when they become available. Nothing about
-              when they actually unlock has changed. */}
-          {product ? null : (
-            <div className="product-config-launchers">
-              <section
-                className="editor-card product-config-launcher is-launcher-empty"
-                aria-labelledby="product-options-pending-heading"
+              <button
+                type="button"
+                className="quiet-action"
+                onClick={() => setMediaModalOpen(true)}
               >
-                <div className="editor-card-head">
-                  <span className="editor-card-icon" aria-hidden="true">
-                    ⚙
-                  </span>
-                  <div className="editor-card-heading">
-                    <h2 id="product-options-pending-heading">
-                      Product options
-                    </h2>
-                    <p className="editor-card-subtitle">
-                      Manage product options like size, flavor, etc.
-                    </p>
-                  </div>
-                </div>
-                <p className="product-config-launcher-empty">
-                  Available once this product is saved as a draft.
-                </p>
-              </section>
-              <section
-                className="editor-card product-config-launcher is-launcher-empty"
-                aria-labelledby="product-variants-pending-heading"
-              >
-                <div className="editor-card-head">
-                  <span className="editor-card-icon" aria-hidden="true">
-                    ⧉
-                  </span>
-                  <div className="editor-card-heading">
-                    <h2 id="product-variants-pending-heading">
-                      Product variants
-                    </h2>
-                    <p className="editor-card-subtitle">
-                      Manage product variants and their inventory.
-                    </p>
-                  </div>
-                </div>
-                <p className="product-config-launcher-empty">
-                  Available once this product is saved as a draft.
-                </p>
-              </section>
-            </div>
-          )}
-          {product ? (
+                Manage media
+              </button>
+            </section>
+          ) : null}
+          {!isNew && product ? (
             <>
               {form.setType === "custom" ? (
                 <ProductSetEditor
@@ -2070,28 +1777,7 @@ export default function AdminProductEditorPage({
                         images={product.images}
                         setVariants={setVariants}
                         basePriceCents={form.basePriceCents}
-                        onBasePriceChange={(basePriceCents) => {
-                          if (
-                            basePriceCents === null &&
-                            variants.some(
-                              (variant) =>
-                                variant.isActive !== false &&
-                                variant.isRegularPriceOverridden === false
-                            ) &&
-                            !window.confirm(
-                              "Clear the automatic pricing basis? Current Automatic Variation prices will be preserved as Manual prices."
-                            )
-                          )
-                            return;
-                          changeBasePrice(basePriceCents);
-                          if (basePriceCents === null)
-                            setVariants((current) =>
-                              current.map((variant) => ({
-                                ...variant,
-                                isRegularPriceOverridden: true,
-                              }))
-                            );
-                        }}
+                        onBasePriceChange={changeBasePrice}
                         structureReadOnly={product.status !== "draft"}
                         readOnly={product.status === "archived"}
                         canDelete={

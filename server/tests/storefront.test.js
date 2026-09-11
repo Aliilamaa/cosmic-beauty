@@ -114,7 +114,20 @@ function landingPool(
   };
 }
 
-function shopPool() {
+const MOON_BRAND = {
+  id: "10000000-0000-4000-8000-000000000001",
+  name: "Moon Brand",
+};
+const SUN_BRAND = {
+  id: "10000000-0000-4000-8000-000000000002",
+  name: "Sun Brand",
+};
+
+/**
+ * @param facetBrands the brands the category-aware facet query answers with.
+ * Defaults to the whole catalogue, which is what an unfiltered Shop sees.
+ */
+function shopPool({ facetBrands = [MOON_BRAND, SUN_BRAND] } = {}) {
   const queries = [];
   const lifecycle = [];
   const pool = {
@@ -150,16 +163,13 @@ function shopPool() {
           ],
         };
       }
-      if (sql.includes("FROM catalog_brands brand") && sql.includes("EXISTS")) {
-        return {
-          rows: [
-            {
-              id: "10000000-0000-4000-8000-000000000001",
-              name: "Moon Brand",
-            },
-          ],
-        };
-      }
+      // The category-aware choice list.
+      if (sql.includes("SELECT DISTINCT brand.id"))
+        return { rows: facetBrands };
+      // Identity only: every active brand, so a returned product can always
+      // be given its public slug.
+      if (sql.includes("FROM catalog_brands brand"))
+        return { rows: [MOON_BRAND, SUN_BRAND] };
       if (sql.includes("FROM store_details")) {
         return {
           rows: [
@@ -387,6 +397,162 @@ test("shop products apply sanitized recursive filters, exact prices, and paginat
   assert.match(pageQuery.sql, /product\.status='active'/);
   assert.match(pageQuery.sql, /available_quantity/);
   assert.deepEqual(pageQuery.values.slice(-2), [12, 12]);
+});
+
+/* -----------------------------------------------------------------------
+   The three brand-facet acceptance tests, required as their own cases:
+   1. the facet for a narrow category is the actual correct subset, not the
+      global list, and not merely a shorter one;
+   2. selecting one brand does not collapse the facet down to that brand --
+      its siblings in the same context stay offered;
+   3. the facet does not depend on which results page is being viewed.
+   ----------------------------------------------------------------------- */
+
+test("TEST 1 -- category facet is the real per-category set, not the global list", async () => {
+  // Unfiltered: every eligible brand in the catalogue, Moon and Sun alike.
+  const openPool = shopPool({ facetBrands: [MOON_BRAND, SUN_BRAND] });
+  const openResult = await createStorefrontService({
+    pool: openPool,
+  }).getProducts({});
+  assert.deepEqual(openResult.filters.brands, [
+    { name: "Moon Brand", slug: "moon-brand" },
+    { name: "Sun Brand", slug: "sun-brand" },
+  ]);
+  const openFacet = openPool.queries.find(({ sql }) =>
+    sql.includes("SELECT DISTINCT brand.id")
+  );
+  // No category condition when none is applied.
+  assert.doesNotMatch(openFacet.sql, /WITH RECURSIVE descendants/);
+
+  // A narrow category (Moisturizer, here "makeup" + its descendants) where
+  // only Moon Brand actually has eligible products.
+  const narrowPool = shopPool({ facetBrands: [MOON_BRAND] });
+  const narrowResult = await createStorefrontService({
+    pool: narrowPool,
+  }).getProducts({ category: "makeup" });
+  // The exact expected set for this category, not merely "fewer than
+  // before": Moon Brand present, Sun Brand -- eligible catalogue-wide but
+  // not in this category -- specifically and correctly excluded.
+  assert.deepEqual(narrowResult.filters.brands, [
+    { name: "Moon Brand", slug: "moon-brand" },
+  ]);
+  assert.equal(
+    narrowResult.filters.brands.some((brand) => brand.slug === "sun-brand"),
+    false
+  );
+  const narrowFacet = narrowPool.queries.find(({ sql }) =>
+    sql.includes("SELECT DISTINCT brand.id")
+  );
+  // The category (with descendants) is what actually narrowed it.
+  assert.match(narrowFacet.sql, /WITH RECURSIVE descendants/);
+});
+
+test("TEST 2 -- selecting a brand does not remove its valid siblings from the facet", async () => {
+  // A category where both Moon and Sun Brand have eligible products.
+  const pool = shopPool({ facetBrands: [MOON_BRAND, SUN_BRAND] });
+  const result = await createStorefrontService({ pool }).getProducts({
+    category: "makeup",
+    brand: "moon-brand",
+  });
+  // Moon Brand is applied, but Sun Brand -- the other valid brand in this
+  // same category -- is still offered. Switching brands must stay possible.
+  assert.deepEqual(result.filters.brands, [
+    { name: "Moon Brand", slug: "moon-brand" },
+    { name: "Sun Brand", slug: "sun-brand" },
+  ]);
+
+  const facet = pool.queries.find(({ sql }) =>
+    sql.includes("SELECT DISTINCT brand.id")
+  );
+  const page = pool.queries.find(({ sql }) =>
+    sql.includes("SELECT product.slug")
+  );
+  // The listing itself is scoped to the chosen brand...
+  assert.match(page.sql, /product\.brand_id=\$/);
+  // ...but the active brand predicate is never applied to the facet query,
+  // which is the actual mechanism that keeps siblings from collapsing away.
+  assert.doesNotMatch(facet.sql, /product\.brand_id=\$/);
+});
+
+test("TEST 3 -- the brand facet does not depend on which results page is open", async () => {
+  const filters = { category: "makeup", q: "serum", minPrice: "10" };
+  const pageOnePool = shopPool({ facetBrands: [MOON_BRAND, SUN_BRAND] });
+  const pageOneResult = await createStorefrontService({
+    pool: pageOnePool,
+  }).getProducts({ ...filters, page: "1" });
+
+  const pageTwoPool = shopPool({ facetBrands: [MOON_BRAND, SUN_BRAND] });
+  const pageTwoResult = await createStorefrontService({
+    pool: pageTwoPool,
+  }).getProducts({ ...filters, page: "2" });
+
+  // Same matching context, different page of it: the same brand facet.
+  assert.deepEqual(pageOneResult.filters.brands, pageTwoResult.filters.brands);
+
+  const pageOneFacet = pageOnePool.queries.find(({ sql }) =>
+    sql.includes("SELECT DISTINCT brand.id")
+  );
+  const pageTwoFacet = pageTwoPool.queries.find(({ sql }) =>
+    sql.includes("SELECT DISTINCT brand.id")
+  );
+  // Identical SQL text and identical parameters between the two pages --
+  // the page number never reaches the facet query at all.
+  assert.equal(pageOneFacet.sql, pageTwoFacet.sql);
+  assert.deepEqual(pageOneFacet.values, pageTwoFacet.values);
+  // And structurally: no LIMIT/OFFSET on the facet, full matching context.
+  assert.doesNotMatch(pageOneFacet.sql, /LIMIT|OFFSET/);
+});
+
+test("brand choices carry the listing's full matching context and eligibility, minus the brand itself", async () => {
+  const pool = shopPool({ facetBrands: [MOON_BRAND] });
+  const result = await createStorefrontService({ pool }).getProducts({
+    q: "serum",
+    category: "makeup",
+    brand: "moon-brand",
+    minPrice: "10",
+    maxPrice: "50",
+    page: "2",
+  });
+  assert.deepEqual(result.filters.brands, [
+    { name: "Moon Brand", slug: "moon-brand" },
+  ]);
+
+  const facet = pool.queries.find(({ sql }) =>
+    sql.includes("SELECT DISTINCT brand.id")
+  );
+  const page = pool.queries.find(({ sql }) =>
+    sql.includes("SELECT product.slug")
+  );
+  // Same context as the listing: search, category (descendants included) and
+  // price all narrow the facet.
+  assert.match(facet.sql, /WITH RECURSIVE descendants/);
+  assert.match(facet.sql, /WITH RECURSIVE ancestors/);
+  assert.match(facet.sql, /minimum_price_cents/);
+  // Same eligibility as the listing, which shows sold-out products: the facet
+  // must not invent a stock rule the results do not have.
+  assert.match(facet.sql, /product\.status='active'/);
+  assert.equal(
+    /available_quantity\s*\)?\s*>\s*0/.test(facet.sql),
+    /available_quantity\s*\)?\s*>\s*0/.test(page.sql)
+  );
+  // But never by the brand itself, or switching brands would be impossible.
+  assert.match(page.sql, /product\.brand_id=\$/);
+  assert.doesNotMatch(facet.sql, /product\.brand_id=\$/);
+  // The whole eligible set, never one page of it.
+  assert.doesNotMatch(facet.sql, /LIMIT|OFFSET/);
+  // The facet carries exactly the listing's parameters minus the brand, and
+  // minus the page window the listing adds on the end.
+  assert.equal(facet.values.length, page.values.length - 3);
+  assert.deepEqual(facet.values, page.values.slice(0, facet.values.length));
+});
+
+test("a brand with no products left in the catalogue still resolves its slug", async () => {
+  // The identity lookup covers every active brand, so narrowing the facet can
+  // never leave a returned product without a public brand slug.
+  const pool = shopPool({ facetBrands: [] });
+  const result = await createStorefrontService({ pool }).getProducts({});
+  assert.deepEqual(result.filters.brands, []);
+  assert.equal(result.products[0].brand.slug, "moon-brand");
 });
 
 test("shop sort contracts are stable and Best Sellers is retired", async () => {

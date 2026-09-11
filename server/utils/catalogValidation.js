@@ -364,6 +364,13 @@ export function validateBrandLogoFields(input) {
   };
 }
 
+export function validateCategoryImageFields(input) {
+  const raw = input?.expectedVersion;
+  return validateVersion(
+    typeof raw === "string" && /^\d+$/u.test(raw) ? Number(raw) : raw
+  );
+}
+
 export function validateVersion(value) {
   if (!Number.isInteger(value) || value < 1 || value > POSTGRES_INTEGER_MAX)
     fail("Version is required");

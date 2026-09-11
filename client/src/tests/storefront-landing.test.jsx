@@ -211,25 +211,26 @@ describe("public landing page", () => {
     expect(makeup).toHaveAttribute("aria-expanded", "false");
     await user.click(makeup);
     expect(makeup).toHaveAttribute("aria-expanded", "true");
-    expect(within(dialog).getByRole("link", { name: "Face" })).toHaveAttribute(
-      "href",
-      "/shop?category=makeup-face"
-    );
+    // Category and destination controls are buttons: they drive Shop's own
+    // filter through useNavigate rather than pretending to be documents.
+    expect(
+      within(dialog).getByRole("button", { name: "Face" })
+    ).toBeVisible();
     // Best Sellers was retired; no navigation may advertise a ranking.
     expect(
-      within(dialog).queryByRole("link", { name: "Best Sellers" })
+      within(dialog).queryByRole("button", { name: "Best Sellers" })
     ).toBeNull();
     expect(
-      within(dialog).getByRole("link", { name: "New Arrivals" })
-    ).toHaveAttribute("href", "/shop?sort=newest");
+      within(dialog).getByRole("button", { name: "New Arrivals" })
+    ).toBeVisible();
     // The label reads "About Us"; the route it reaches is still /about.
     expect(
-      within(dialog).getByRole("link", { name: "About Us" })
-    ).toHaveAttribute("href", "/about");
+      within(dialog).getByRole("button", { name: "About Us" })
+    ).toBeVisible();
     // Track Order is promoted into the primary group for guest checkout.
     expect(
-      within(dialog).getByRole("link", { name: "Track Order" })
-    ).toHaveAttribute("href", "/track-order");
+      within(dialog).getByRole("button", { name: "Track Order" })
+    ).toBeVisible();
     expect(document.body.style.overflow).toBe("hidden");
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();

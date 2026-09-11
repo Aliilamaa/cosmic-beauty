@@ -4,6 +4,21 @@ import {
   centsToDollars,
 } from "../utils/catalogForm.js";
 
+function combinationKey(variant, activeTypes) {
+  const selected = activeTypes.map((type) =>
+    type.values.find(
+      (value) =>
+        value.isActive !== false && variant.optionValueIds.includes(value.id)
+    )
+  );
+  return selected.every(Boolean)
+    ? selected
+        .map((value) => value.id)
+        .sort()
+        .join(",")
+    : null;
+}
+
 export default function ProductVariantEditor({
   optionTypes,
   variants,
@@ -24,7 +39,37 @@ export default function ProductVariantEditor({
     activeVariants = variants.filter((variant) => variant.isActive !== false),
     galleryImages = images.filter(
       (image) => !image.archivedAt && !image.purgedAt
-    );
+    ),
+    validCombinationCount = activeTypes.length
+      ? activeTypes.reduce(
+          (total, type) =>
+            Math.min(
+              501,
+              total *
+                type.values.filter((value) => value.isActive !== false).length
+            ),
+          1
+        )
+      : 0,
+    occupiedCombinations = new Set(
+      activeVariants
+        .map((variant) => combinationKey(variant, activeTypes))
+        .filter(Boolean)
+    ),
+    combinationsExhausted =
+      validCombinationCount > 0 &&
+      occupiedCombinations.size >= validCombinationCount,
+    addDisabledReason = readOnly
+      ? "Variations cannot be added while this product is read-only."
+      : structureReadOnly
+        ? "Return this product to Draft to add Variations."
+        : validCombinationCount === 0
+          ? "Add an active value to every active Option before adding a Variation."
+          : activeVariants.length >= 500
+            ? "The 500 active Variation limit has been reached."
+            : combinationsExhausted
+              ? "Every active option combination already has a Variation."
+              : "";
 
   function add() {
     setVariants([
@@ -57,18 +102,17 @@ export default function ProductVariantEditor({
   return (
     <section className="modal-editor variants-modal-editor">
       <div className="modal-section-head modal-section-toolbar">
-        <span className="modal-count-chip">{activeVariants.length} active</span>
+        <div className="variant-toolbar-summary">
+          <span className="modal-count-chip">{activeVariants.length} active</span>
+        </div>
         <div className="modal-section-head-actions">
           <button
             type="button"
             className="modal-add-button"
             aria-label="Add variation"
-            disabled={
-              readOnly ||
-              structureReadOnly ||
-              activeTypes.length === 0 ||
-              activeVariants.length >= 500 ||
-              (activeTypes.length === 0 && activeVariants.length >= 1)
+            disabled={Boolean(addDisabledReason)}
+            aria-describedby={
+              addDisabledReason ? "variation-add-disabled-reason" : undefined
             }
             onClick={add}
           >
@@ -79,6 +123,14 @@ export default function ProductVariantEditor({
           </button>
         </div>
       </div>
+      {addDisabledReason ? (
+        <p
+          id="variation-add-disabled-reason"
+          className="modal-status-note variation-add-disabled-reason"
+        >
+          {addDisabledReason}
+        </p>
+      ) : null}
       <details className="modal-disclosure">
         <summary>Advanced automatic pricing</summary>
         <div className="modal-disclosure-body">
@@ -312,7 +364,7 @@ export default function ProductVariantEditor({
                 <div className="variant-price-control">
                   <label className="variant-field variant-regular-price">
                     <span className="field-label">
-                      Effective / regular price (USD)
+                      Regular price (USD)
                     </span>
                     <CurrencyInput
                       key={`${variant.id || index}-regular-${variant.version ?? "new"}`}

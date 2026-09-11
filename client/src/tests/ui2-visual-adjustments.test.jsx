@@ -155,11 +155,14 @@ describe("Track Order in the navbar", () => {
       if (node.classList.contains("storefront-cart-link")) return "cart";
       return "search";
     });
-    expect(order).toEqual(["search", "instagram", "track", "cart"]);
+    /* No header search on Shop: the page has its own field, and two search
+       affordances on one screen is one too many. The rest of the cluster
+       keeps its order, with the cart last. */
+    expect(order).toEqual(["instagram", "track", "cart"]);
 
     expect(
-      within(actions).getByRole("link", { name: "Track Order" })
-    ).toHaveAttribute("href", "/track-order");
+      within(actions).getByRole("button", { name: "Track Order" })
+    ).toBeVisible();
   });
 
   it("drops Instagram before Track Order under horizontal pressure", () => {

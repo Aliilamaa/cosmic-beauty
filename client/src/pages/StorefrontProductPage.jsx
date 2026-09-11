@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import ProductGallery from "../components/ProductGallery.jsx";
+import DiscoveryCarousel from "../components/DiscoveryCarousel.jsx";
 import PageTitle from "../components/PageTitle.jsx";
 import StorefrontProductCard from "../components/StorefrontProductCard.jsx";
 import * as storefrontApi from "../services/storefrontApi.js";
@@ -96,10 +97,52 @@ function ComponentImage({ choice, decorative = false }) {
   );
 }
 
-function RelatedSection({ title, products }) {
-  if (!products.length) return null;
+/* Name, option and price in one column, shared by the included list and the
+   choice rows so both read on the same grid. */
+function ComponentCopy({ choice, requiredQuantity }) {
   return (
-    <section className="storefront-section storefront-related-products">
+    <span className="storefront-custom-set-item-copy">
+      <strong>{componentName(choice)}</strong>
+      {choice.optionLabel ? (
+        <span className="storefront-custom-set-item-option">
+          {choice.optionLabel}
+        </span>
+      ) : null}
+      <span className="storefront-custom-set-item-price">
+        {money(choice.effectivePriceCents)}
+        {requiredQuantity > 1 ? ` · ×${requiredQuantity}` : ""}
+      </span>
+      {choice.available ? null : (
+        <span className="storefront-field-error">Currently unavailable</span>
+      )}
+    </span>
+  );
+}
+
+function RelatedSection({ title, products, recommendations = false }) {
+  if (!products.length) return null;
+  if (recommendations && products.length > 4) {
+    return (
+      <DiscoveryCarousel
+        items={products}
+        getKey={(product) => product.slug}
+        renderItem={(product) => <StorefrontProductCard product={product} />}
+        heading={title}
+        headingId="product-recommendations-heading"
+        trackAriaLabel="You may also like products"
+        sectionClassName="storefront-section storefront-related-products storefront-recommendations"
+        trackClassName="storefront-carousel-track storefront-recommendations-track"
+        prevLabel="Previous recommendations"
+        nextLabel="Next recommendations"
+        autoplay={false}
+        loop={false}
+      />
+    );
+  }
+  return (
+    <section
+      className={`storefront-section storefront-related-products${recommendations ? " storefront-recommendations" : ""}`}
+    >
       <div className="storefront-section-heading">
         <h2>{title}</h2>
       </div>
@@ -262,7 +305,13 @@ export default function StorefrontProductPage() {
               : state.error.message}
           </p>
           {notFound ? (
-            <Link to="/shop">Return to Shop</Link>
+            <button
+              type="button"
+              className="storefront-secondary-action"
+              onClick={() => navigate("/shop")}
+            >
+              Return to Shop
+            </button>
           ) : (
             <button
               type="button"
@@ -281,11 +330,16 @@ export default function StorefrontProductPage() {
   /* A group offering a single allowed SKU leaves the customer no decision, so
      it is presented as an included item rather than a one-option question. */
   const customSetGroups = product.customSetGroups ?? [];
+  /* Availability decides it, on exactly the terms the preselect effect above
+     uses: a group whose only sellable SKU is already chosen for the customer
+     must not be dressed up as a question. */
+  const offered = (group) => group.choices.filter((choice) => choice.available);
   const includedComponents = customSetGroups
-    .filter((group) => group.choices.length === 1)
-    .map((group) => ({ group, choice: group.choices[0] }));
+    .filter((group) => offered(group).length <= 1)
+    .map((group) => ({ group, choice: offered(group)[0] ?? group.choices[0] }))
+    .filter(({ choice }) => choice);
   const chooseGroups = customSetGroups.filter(
-    (group) => group.choices.length > 1
+    (group) => offered(group).length > 1
   );
   const selectionComplete =
     (product.sellableMode !== "configurable" || Boolean(exactVariation)) &&
@@ -356,18 +410,6 @@ export default function StorefrontProductPage() {
     ? ""
     : "Enter a whole number of 1 or more.";
   const selectedCustomPrice = customSetPrice(product, componentSelections);
-  const effectivePrice =
-    selectedCustomPrice !== null
-      ? money(selectedCustomPrice)
-      : exactVariation
-        ? money(
-            exactVariation.salePriceCents ?? exactVariation.regularPriceCents
-          )
-        : product.setType === "custom" &&
-            product.customSetPricing &&
-            product.customSetPricing.mode !== "manual"
-          ? `From ${money(product.minimumPriceCents)}`
-          : priceRange(product);
   function goBack() {
     if ((window.history.state?.idx ?? 0) > 0) navigate(-1);
     else navigate("/shop");
@@ -405,7 +447,13 @@ export default function StorefrontProductPage() {
             }
           : {}),
       },
-      product.name
+      product.name,
+      // The exact ceiling for the exact thing being added -- the selected
+      // Variation or the chosen components, never the parent row -- so the
+      // same most-restrictive-wins rule CartContext applies to a Shop card's
+      // listing figure applies here too, for whichever configurable or
+      // Custom Set selection this happens to be.
+      { maxQuantity: quantityCeiling }
     );
   }
   return (
@@ -465,13 +513,10 @@ export default function StorefrontProductPage() {
                     <strong>{money(regularPrice)}</strong>
                   )
                 ) : (
-                  <strong>
-                    {product.setType === "custom" &&
-                    product.customSetPricing &&
-                    product.customSetPricing.mode !== "manual"
-                      ? `From ${money(product.minimumPriceCents)}`
-                      : priceRange(product)}
-                  </strong>
+                  /* priceRange already drops "From" when minimum and maximum
+                     agree, which is the only honest reading for a set that
+                     resolves to one fixed price however it is configured. */
+                  <strong>{priceRange(product)}</strong>
                 )}
               </div>
               <ProductDescription
@@ -511,32 +556,20 @@ export default function StorefrontProductPage() {
                     {includedComponents.map(({ group, choice }) => (
                       <li key={group.id} className="storefront-custom-set-item">
                         <ComponentImage choice={choice} />
-                        <span className="storefront-custom-set-item-copy">
-                          <strong>{componentName(choice)}</strong>
-                          {choice.optionLabel ? (
-                            <span className="storefront-custom-set-item-option">
-                              {choice.optionLabel}
-                            </span>
-                          ) : null}
-                          <span className="storefront-custom-set-item-price">
-                            {money(choice.effectivePriceCents)}
-                            {group.requiredQuantity > 1
-                              ? ` · ×${group.requiredQuantity}`
-                              : ""}
-                          </span>
-                          {choice.available ? null : (
-                            <span className="storefront-field-error">
-                              Currently unavailable
-                            </span>
-                          )}
-                        </span>
+                        <ComponentCopy
+                          choice={choice}
+                          requiredQuantity={group.requiredQuantity}
+                        />
                       </li>
                     ))}
                   </ul>
                 </section>
               ) : null}
               {chooseGroups.map((group) => (
-                <fieldset key={group.id} className="storefront-option-selector">
+                <fieldset
+                  key={group.id}
+                  className="storefront-option-selector storefront-custom-set-group"
+                >
                   <legend>
                     {group.name}
                     {group.requiredQuantity > 1
@@ -563,10 +596,10 @@ export default function StorefrontProductPage() {
                           }
                         />
                         <ComponentImage choice={choice} decorative />
-                        <span>
-                          {choice.displayName} ·{" "}
-                          {money(choice.effectivePriceCents)}
-                        </span>
+                        <ComponentCopy
+                          choice={choice}
+                          requiredQuantity={group.requiredQuantity}
+                        />
                       </label>
                     ))}
                   </div>
@@ -592,67 +625,68 @@ export default function StorefrontProductPage() {
                       : "An included item is currently unavailable."}
                 </p>
               ) : null}
-              <div className="storefront-product-quantity-row">
-                <span>Quantity</span>
-                <div className="storefront-quantity-control">
-                  <button
-                    type="button"
-                    aria-label="Decrease quantity"
-                    disabled={liveQuantity !== null && liveQuantity <= 1}
-                    onClick={() => changeQuantity(-1)}
-                  >
-                    −
-                  </button>
-                  <input
-                    inputMode="numeric"
-                    aria-label="Quantity"
-                    value={displayQuantity}
-                    aria-invalid={Boolean(quantityError)}
-                    aria-describedby="product-quantity-error"
-                    onChange={(event) => setQuantity(event.target.value)}
-                  />
-                  <button
-                    type="button"
-                    aria-label="Increase quantity"
-                    disabled={atQuantityCeiling}
-                    onClick={() => changeQuantity(1)}
-                  >
-                    +
-                  </button>
+              {/* Quantity, the stock note and the priced action read as one
+                  decision, so they share a block rather than floating apart. */}
+              <div className="storefront-purchase-block">
+                <div className="storefront-product-quantity-row">
+                  <span>Quantity</span>
+                  <div className="storefront-quantity-control">
+                    <button
+                      type="button"
+                      aria-label="Decrease quantity"
+                      disabled={liveQuantity !== null && liveQuantity <= 1}
+                      onClick={() => changeQuantity(-1)}
+                    >
+                      −
+                    </button>
+                    <input
+                      inputMode="numeric"
+                      aria-label="Quantity"
+                      value={displayQuantity}
+                      aria-invalid={Boolean(quantityError)}
+                      aria-describedby="product-quantity-error"
+                      onChange={(event) => setQuantity(event.target.value)}
+                    />
+                    <button
+                      type="button"
+                      aria-label="Increase quantity"
+                      disabled={atQuantityCeiling}
+                      onClick={() => changeQuantity(1)}
+                    >
+                      +
+                    </button>
+                  </div>
                 </div>
-              </div>
-              {shouldShowRemaining(quantityRemaining) ? (
-                <p className="storefront-quantity-remaining" aria-live="polite">
-                  <strong>{remainingLabel(quantityRemaining)}</strong>
+                {shouldShowRemaining(quantityRemaining) ? (
+                  <p className="storefront-quantity-remaining" aria-live="polite">
+                    <strong>{remainingLabel(quantityRemaining)}</strong>
+                  </p>
+                ) : null}
+                <p id="product-quantity-error" className="storefront-field-error">
+                  {quantityError}
                 </p>
-              ) : null}
-              <p id="product-quantity-error" className="storefront-field-error">
-                {quantityError}
-              </p>
-              <button
-                type="button"
-                className="storefront-primary-action"
-                disabled={
-                  Boolean(quantityError) ||
-                  !selectionComplete ||
-                  !available ||
-                  quantityCeiling === 0
-                }
-                onClick={addToCart}
-                aria-label={
-                  soldOut
-                    ? `${product.name} is sold out`
-                    : `Add ${product.name} to cart`
-                }
-              >
-                {soldOut ? (
-                  <span>Sold out</span>
-                ) : (
-                  <>
-                    <span>Add</span> <span>{effectivePrice}</span>
-                  </>
-                )}
-              </button>
+                <button
+                  type="button"
+                  className="storefront-primary-action"
+                  disabled={
+                    Boolean(quantityError) ||
+                    !selectionComplete ||
+                    !available ||
+                    quantityCeiling === 0
+                  }
+                  onClick={addToCart}
+                  aria-label={
+                    soldOut
+                      ? `${product.name} is sold out`
+                      : `Add ${product.name} to cart`
+                  }
+                >
+                  {/* No price inside the button: the price already has a home
+                      in the header, and concatenating it here produced
+                      "AddFrom USD 57.00" on an unresolved Custom Set. */}
+                  <span>{soldOut ? "Sold out" : "ADD TO CART"}</span>
+                </button>
+              </div>
               {product.quickFacts.length ? (
                 <dl className="storefront-quick-facts">
                   {product.quickFacts.map((fact) => (
@@ -719,6 +753,8 @@ export default function StorefrontProductPage() {
         <RelatedSection
           title="You may also like"
           products={state.data.similarProducts}
+          recommendations
+          key={state.data.product.slug}
         />
       </main>
     </>

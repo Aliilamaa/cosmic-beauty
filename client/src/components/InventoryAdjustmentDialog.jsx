@@ -127,16 +127,19 @@ export default function InventoryAdjustmentDialog({
       className="inventory-dialog"
       busy={busy}
       initialFocusRef={quantityInput}
-      describedBy="inventory-adjustment-summary inventory-adjustment-help"
+      describedBy="inventory-adjustment-summary"
       onClose={onCancel}
     >
-      <p id="inventory-adjustment-summary">
-        On hand: {item.onHandQuantity}; reserved: {item.reservedQuantity}.
-        Reserved quantity is read-only.
-      </p>
-      <p id="inventory-adjustment-help">
-        Use a positive amount for received stock and a negative amount for
-        damaged or lost stock. Examples: +5 received, -2 damaged.
+      {/* Context, not instructions: the two stock figures as a compact stat
+          line. Reserved is not editable here, which the absence of a field
+          for it already says. */}
+      <p id="inventory-adjustment-summary" className="inventory-dialog-stats">
+        <span>
+          On hand <strong>{item.onHandQuantity}</strong>
+        </span>
+        <span>
+          Reserved <strong>{item.reservedQuantity}</strong>
+        </span>
       </p>
       {error ? (
         <p id="inventory-adjustment-error" className="form-error" role="alert">
@@ -150,12 +153,13 @@ export default function InventoryAdjustmentDialog({
             ref={quantityInput}
             type="number"
             required
+            placeholder="e.g. +5 or -2"
             disabled={fieldsLocked}
             aria-invalid={errorField === "quantity"}
             aria-describedby={
               errorField === "quantity"
-                ? "inventory-adjustment-help inventory-adjustment-error"
-                : "inventory-adjustment-help"
+                ? "inventory-adjustment-error"
+                : undefined
             }
             value={quantityChange}
             onChange={(event) => setQuantityChange(event.target.value)}

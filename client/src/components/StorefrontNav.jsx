@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { Link, NavLink, useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
+import { CategoryTree, useCategoryExpansion } from "./CategoryTree.jsx";
 import {
   rootsWithChildren,
   shopPathForCategory,
@@ -38,32 +39,34 @@ function Disclosure({
   );
 }
 
-function CategoryColumns({ roots, onNavigate }) {
+/**
+ * A root's subtree inside a panel column: the root's own name as a heading,
+ * then its immediate children collapsed -- deeper levels disclose on click
+ * via the shared CategoryTree, the same collapsed-tree Shop's own category
+ * filter uses, so a large taxonomy can never dump every descendant into one
+ * flat panel.
+ */
+function CategoryColumns({ roots, onSelect, current, expanded, onToggle }) {
   return (
     <div className="storefront-nav-columns">
       {roots.map((root) => (
         <div className="storefront-nav-column" key={root.slug}>
-          <Link
-            className="storefront-nav-column-heading"
-            to={shopPathForCategory(root.slug)}
-            onClick={onNavigate}
+          <button
+            type="button"
+            className="storefront-nav-category storefront-nav-column-heading"
+            aria-current={current === root.slug ? "true" : undefined}
+            onClick={() => onSelect(root.slug)}
           >
             {root.name}
-          </Link>
-          {root.children.length ? (
-            <ul>
-              {root.children.map((child) => (
-                <li key={child.slug}>
-                  <Link
-                    to={shopPathForCategory(child.slug)}
-                    onClick={onNavigate}
-                  >
-                    {child.name}
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          ) : null}
+          </button>
+          <CategoryTree
+            nodes={root.children}
+            selected={current}
+            expanded={expanded}
+            onToggle={onToggle}
+            onSelect={onSelect}
+            depth={0}
+          />
         </div>
       ))}
     </div>
@@ -79,16 +82,31 @@ function CategoryColumns({ roots, onNavigate }) {
  * trigger; a route change closes it too, because the panel that opened it no
  * longer describes where the customer is.
  *
- * A panel shows a root's immediate children only. Deeper categories are not
- * removed from anything -- the taxonomy keeps its full depth and Shop filters
- * it recursively. "Shop all" is the door to what the header does not list.
+ * A panel shows a root's immediate children only; a child with its own
+ * children carries a chevron that discloses them in place, recursively, so
+ * a deep taxonomy never dumps every descendant into one flat panel. Every
+ * category is a button driving Shop's own `?category=` filter through
+ * useNavigate -- there is no second filtering mechanism in the header.
  */
 export default function StorefrontNav({ categories = [], compact = false }) {
   const [openKey, setOpenKey] = useState(null);
   const navRef = useRef(null);
   const triggerRefs = useRef(new Map());
   const baseId = useId();
-  const { key: locationKey } = useLocation();
+  const navigate = useNavigate();
+  const { key: locationKey, pathname, search } = useLocation();
+  const onShop = pathname === "/shop";
+  const currentCategory = onShop
+    ? new URLSearchParams(search).get("category")
+    : null;
+  // The same collapsed-tree expansion Shop's own category filter uses --
+  // shared rather than reimplemented, so both surfaces read one taxonomy
+  // the same way. Slugs are unique across the whole tree, so one Set can
+  // back every open panel without them colliding.
+  const [expandedCategories, toggleCategory] = useCategoryExpansion(
+    categories,
+    currentCategory
+  );
 
   // Adjusting state during render rather than in an effect: navigating is a
   // new question, so the open panel is no longer an answer to it.
@@ -131,7 +149,10 @@ export default function StorefrontNav({ categories = [], compact = false }) {
     else triggerRefs.current.delete(key);
   };
   const toggle = (id) => setOpenKey((current) => (current === id ? null : id));
-  const onNavigate = () => setOpenKey(null);
+  const selectCategory = (slug) => {
+    setOpenKey(null);
+    navigate(shopPathForCategory(slug));
+  };
 
   const disclosureProps = (id) => ({
     id,
@@ -146,15 +167,31 @@ export default function StorefrontNav({ categories = [], compact = false }) {
       ref={navRef}
       className={`storefront-nav ${compact ? "is-compact" : "is-full"}`}
     >
-      <NavLink className="storefront-nav-link" to="/shop" end>
+      {/* Internal destinations are buttons here on purpose -- see the
+          storefront control rule. aria-current carries what NavLink's active
+          class used to say, so the marker survives the change. */}
+      <button
+        type="button"
+        className={`storefront-nav-link${
+          onShop && !currentCategory ? " active" : ""
+        }`}
+        aria-current={onShop && !currentCategory ? "page" : undefined}
+        onClick={() => navigate("/shop")}
+      >
         Shop
-      </NavLink>
+      </button>
 
       {/* Compact desktop folds the whole taxonomy into one disclosure so the
           wordmark and the actions keep their room. */}
       {compact && roots.length ? (
         <Disclosure {...disclosureProps("categories")} label="Categories">
-          <CategoryColumns roots={roots} onNavigate={onNavigate} />
+          <CategoryColumns
+            roots={roots}
+            onSelect={selectCategory}
+            current={currentCategory}
+            expanded={expandedCategories}
+            onToggle={toggleCategory}
+          />
         </Disclosure>
       ) : null}
 
@@ -168,48 +205,62 @@ export default function StorefrontNav({ categories = [], compact = false }) {
             >
               <div className="storefront-nav-columns">
                 <div className="storefront-nav-column">
-                  <ul>
-                    {root.children.map((child) => (
-                      <li key={child.slug}>
-                        <Link
-                          to={shopPathForCategory(child.slug)}
-                          onClick={onNavigate}
-                        >
-                          {child.name}
-                        </Link>
-                      </li>
-                    ))}
-                  </ul>
+                  <CategoryTree
+                    nodes={root.children}
+                    selected={currentCategory}
+                    expanded={expandedCategories}
+                    onToggle={toggleCategory}
+                    onSelect={selectCategory}
+                    depth={0}
+                  />
                 </div>
-                <Link
+                <button
+                  type="button"
                   className="storefront-nav-shop-all"
-                  to={shopPathForCategory(root.slug)}
-                  onClick={onNavigate}
+                  aria-current={
+                    currentCategory === root.slug ? "true" : undefined
+                  }
+                  onClick={() => selectCategory(root.slug)}
                 >
                   Shop all {root.name}
-                </Link>
+                </button>
               </div>
             </Disclosure>
           ) : (
-            <NavLink
+            <button
               key={root.slug}
-              className="storefront-nav-link"
-              to={shopPathForCategory(root.slug)}
+              type="button"
+              className={`storefront-nav-link${
+                currentCategory === root.slug ? " active" : ""
+              }`}
+              aria-current={currentCategory === root.slug ? "page" : undefined}
+              onClick={() => selectCategory(root.slug)}
             >
               {root.name}
-            </NavLink>
+            </button>
           )
         )}
 
       {!compact && overflow.length ? (
         <Disclosure {...disclosureProps("more")} label="More">
-          <CategoryColumns roots={overflow} onNavigate={onNavigate} />
+          <CategoryColumns
+            roots={overflow}
+            onSelect={selectCategory}
+            current={currentCategory}
+            expanded={expandedCategories}
+            onToggle={toggleCategory}
+          />
         </Disclosure>
       ) : null}
 
-      <NavLink className="storefront-nav-link" to="/about">
+      <button
+        type="button"
+        className={`storefront-nav-link${pathname === "/about" ? " active" : ""}`}
+        aria-current={pathname === "/about" ? "page" : undefined}
+        onClick={() => navigate("/about")}
+      >
         About Us
-      </NavLink>
+      </button>
     </div>
   );
 }

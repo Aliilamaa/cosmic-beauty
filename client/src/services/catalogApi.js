@@ -19,6 +19,22 @@ export const deleteCategory = (id, version) =>
     method: "DELETE",
     body: { version },
   });
+export function uploadCategoryImage(id, file, expectedVersion) {
+  const body = new FormData();
+  body.append("image", file);
+  body.append("expectedVersion", String(expectedVersion));
+  return apiRequest(`/api/admin/catalog/categories/${id}/image`, {
+    method: "POST",
+    body,
+  });
+}
+export const removeCategoryImage = (id, expectedVersion) =>
+  apiRequest(`/api/admin/catalog/categories/${id}/image`, {
+    method: "DELETE",
+    body: { expectedVersion },
+  });
+export const adminCategoryImageUrl = (imageId, rendition = "thumbnail") =>
+  `${import.meta.env.VITE_API_URL}/api/admin/catalog/categories/images/${imageId}/${rendition}`;
 export const listBrands = () => apiRequest("/api/admin/catalog/brands");
 export const createBrand = (body) =>
   apiRequest("/api/admin/catalog/brands", { method: "POST", body });

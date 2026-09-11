@@ -2,10 +2,30 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { searchSetComponentSkus } from "../services/catalogApi.js";
 import CurrencyInput from "./CurrencyInput.jsx";
 import ProductThumbnail from "./ProductThumbnail.jsx";
-import SortableHandle from "./SortableHandle.jsx";
 
 const MAX_RESULTS = 8,
   MAX_CHOICES = 20;
+
+/* Same drawing conventions as AdminIcon (24 grid, 1.6 stroke, currentColor,
+   decorative). Two <path>s are not worth a new shared module. */
+function GlyphIcon({ d }) {
+  return (
+    <svg
+      className="admin-icon"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d={d} />
+    </svg>
+  );
+}
+const MinusIcon = () => <GlyphIcon d="M5 12h14" />,
+  PlusIcon = () => <GlyphIcon d="M12 5v14M5 12h14" />;
 
 const money = (cents) =>
   Number.isSafeInteger(cents)
@@ -64,13 +84,15 @@ function rangeFor(groups, pricing) {
    the component groups and choice rows the server actually stores. */
 function describe(group) {
   const catalog = group.catalog ?? group.choices,
-    first = catalog[0] ?? group.choices[0] ?? null;
+    entries = [...group.choices, ...catalog],
+    productEntry = entries.find((choice) => choice.productName),
+    imageEntry = entries.find((choice) => choice.primaryImage);
   return {
     catalog,
-    productId: group.productId ?? first?.productId ?? null,
-    productName: group.productName ?? first?.productName ?? group.name,
-    brandName: group.brandName ?? first?.brandName ?? "",
-    primaryImage: group.primaryImage ?? first?.primaryImage ?? null,
+    productId: group.productId ?? productEntry?.productId ?? null,
+    productName: group.productName ?? productEntry?.productName ?? group.name,
+    brandName: group.brandName ?? productEntry?.brandName ?? "",
+    primaryImage: group.primaryImage ?? imageEntry?.primaryImage ?? null,
     configurable:
       catalog.some((choice) => choice.variantId) || catalog.length > 1,
   };
@@ -263,7 +285,14 @@ export default function ProductSetEditor({
           ...(match
             ? {
                 catalog: [
-                  ...match.choices,
+                  ...match.choices.map((choice) => ({
+                    ...choice,
+                    productId: choice.productId ?? match.productId,
+                    productName: choice.productName ?? match.productName,
+                    brandName: choice.brandName ?? match.brandName,
+                    primaryImage:
+                      choice.primaryImage ?? match.primaryImage ?? null,
+                  })),
                   ...group.choices.filter(
                     (choice) =>
                       !match.choices.some((item) => item.sku === choice.sku)
@@ -318,15 +347,122 @@ export default function ProductSetEditor({
       <div className="section-heading">
         <h2>Items in this Set</h2>
       </div>
-      <p className="block-muted">
-        Add every product this Set includes. Customers pick one option from each
-        Choice. A Custom Set has no SKU or stock of its own — the products added
-        here carry both.
-      </p>
       {issue ? <p role="alert">{issue.message}</p> : null}
       <p className="visually-hidden" role="status" aria-live="polite">
         {announcement}
       </p>
+      {/* Search leads: adding is the job on this card, and keeping the input
+          directly under the heading puts the result rows next to the choices
+          they become instead of at the far end of the list. */}
+      {!readOnly ? (
+        <div className="set-choice-search">
+          <label htmlFor={fieldId}>Search product or SKU</label>
+          <input
+            id={fieldId}
+            ref={searchRef}
+            type="text"
+            role="combobox"
+            autoComplete="off"
+            maxLength="160"
+            disabled={full}
+            aria-expanded={open}
+            aria-controls={listboxId}
+            aria-autocomplete="list"
+            aria-activedescendant={
+              open && results[activeIndex]
+                ? `${listboxId}-option-${activeIndex}`
+                : undefined
+            }
+            placeholder="Search product or SKU"
+            value={search}
+            onKeyDown={searchKeyDown}
+            onChange={(event) => {
+              setSearch(event.target.value);
+              setError("");
+              /* An emptied field abandons its in-flight request and closes the
+                 list, rather than leaving the previous query's results open. */
+              if (!event.target.value.trim()) {
+                sequence.current += 1;
+                setResults([]);
+                setExactMatchSku(null);
+                setOpen(false);
+              }
+            }}
+          />
+          {full ? (
+            <p className="block-muted set-choice-search-hint">
+              A Custom Set may include up to {MAX_CHOICES} Choices.
+            </p>
+          ) : null}
+          {error ? <p role="alert">{error}</p> : null}
+          <ul
+            className="set-search-results"
+            id={listboxId}
+            role="listbox"
+            aria-label="Product search results"
+            hidden={!open || !results.length}
+          >
+            {results.map((product, index) => {
+              const exact = product.choices.some(
+                (choice) => choice.sku === exactMatchSku
+              );
+              return (
+                <li
+                  key={product.productId ?? product.choices[0]?.sku ?? index}
+                  role="presentation"
+                >
+                  {/* The row is the only control: the + is a glyph inside it,
+                      never a nested button. */}
+                  <button
+                    id={`${listboxId}-option-${index}`}
+                    type="button"
+                    role="option"
+                    className={`set-search-result${index === activeIndex ? " is-active" : ""}`}
+                    aria-selected={index === activeIndex}
+                    aria-label={`Add ${product.productName} to this Custom Set`}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => addProduct(product)}
+                  >
+                    <ProductThumbnail
+                      image={product.primaryImage}
+                      productName={product.productName}
+                    />
+                    <span className="set-search-result-identity">
+                      <strong>{product.productName}</strong>
+                      <small className="block-muted">
+                        {[
+                          product.brandName,
+                          product.choices.length > 1
+                            ? `${product.choices.length} variants`
+                            : `SKU ${product.choices[0]?.sku ?? ""}`,
+                          exact ? `matches SKU ${exactMatchSku}` : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </small>
+                    </span>
+                    <span className="set-search-result-price">
+                      {priceSummary(product.choices)}
+                    </span>
+                    <span className="set-search-result-add" aria-hidden="true">
+                      <PlusIcon />
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ) : null}
+      {groups.length ? (
+        <h3 className="set-choice-list-heading">
+          Choices in this Set ({groups.length})
+        </h3>
+      ) : (
+        <p className="block-muted set-choice-empty">
+          No products added yet.
+        </p>
+      )}
       <ol className="set-choice-list">
         {groups.map((group, index) => {
           const {
@@ -340,29 +476,8 @@ export default function ProductSetEditor({
             <li
               key={group.id}
               className="set-choice-card"
-              data-sort-list="custom-set-choices"
-              data-sort-id={group.id}
-              data-index={index}
             >
               <div className="set-choice-header">
-                {!readOnly ? (
-                  <SortableHandle
-                    itemId={group.id}
-                    index={index}
-                    itemCount={groups.length}
-                    label={`Choice ${index + 1}, ${productName}`}
-                    listId="custom-set-choices"
-                    surface
-                    onMove={(from, to) =>
-                      setGroups((current) => {
-                        const next = [...current],
-                          [moved] = next.splice(from, 1);
-                        next.splice(to, 0, moved);
-                        return next;
-                      })
-                    }
-                  />
-                ) : null}
                 <ProductThumbnail
                   image={primaryImage}
                   productName={productName}
@@ -370,15 +485,32 @@ export default function ProductSetEditor({
                 />
                 <div className="set-choice-identity">
                   <p className="set-choice-index">Choice {index + 1}</p>
-                  <h3
-                    tabIndex={-1}
-                    ref={(node) => {
-                      if (node) cardRefs.current.set(group.id, node);
-                      else cardRefs.current.delete(group.id);
-                    }}
-                  >
-                    {productName}
-                  </h3>
+                  <div className="set-choice-title-row">
+                    <h3
+                      tabIndex={-1}
+                      ref={(node) => {
+                        if (node) cardRefs.current.set(group.id, node);
+                        else cardRefs.current.delete(group.id);
+                      }}
+                    >
+                      {productName}
+                    </h3>
+                    <label className="set-choice-quantity">
+                      Quantity in set
+                      <input
+                        type="number"
+                        min="1"
+                        max="99"
+                        disabled={readOnly}
+                        value={group.requiredQuantity}
+                        onChange={(event) =>
+                          updateGroup(group.id, {
+                            requiredQuantity: Number(event.target.value),
+                          })
+                        }
+                      />
+                    </label>
+                  </div>
                   <p className="set-choice-meta">
                     {[brandName, priceSummary(group.choices)]
                       .filter(Boolean)
@@ -388,17 +520,27 @@ export default function ProductSetEditor({
                 {!readOnly ? (
                   <button
                     type="button"
-                    className="secondary danger set-choice-remove"
-                    aria-label={`Remove Choice ${index + 1}: ${productName}`}
+                    className="icon-minus-button"
+                    aria-label={`Remove ${productName}`}
+                    title={`Remove ${productName}`}
                     onClick={() => removeGroup(group, index)}
                   >
-                    Remove Choice
+                    <MinusIcon />
                   </button>
                 ) : null}
               </div>
               {configurable ? (
-                <fieldset className="set-variant-picker">
-                  <legend>Variants customers may choose</legend>
+                /* A <div role="group"> rather than a <fieldset>: the browser's
+                   own fieldset chrome is the only thing lost, and the group
+                   still carries its name for assistive technology. */
+                <div
+                  className="set-variant-picker"
+                  role="group"
+                  aria-label={`Variants customers may choose from ${productName}`}
+                >
+                  <p className="set-variant-picker-title">
+                    Variants customers may choose
+                  </p>
                   {catalog.map((choice) => {
                     const selected = group.choices.some(
                       (item) => item.sku === choice.sku
@@ -451,141 +593,14 @@ export default function ProductSetEditor({
                       Select at least one variant customers may choose.
                     </p>
                   ) : null}
-                </fieldset>
+                </div>
               ) : null}
-              <div className="set-choice-footer">
-                <label className="set-choice-quantity">
-                  Quantity in set
-                  <input
-                    type="number"
-                    min="1"
-                    max="99"
-                    disabled={readOnly}
-                    value={group.requiredQuantity}
-                    onChange={(event) =>
-                      updateGroup(group.id, {
-                        requiredQuantity: Number(event.target.value),
-                      })
-                    }
-                  />
-                </label>
-                {!readOnly ? (
-                  <details className="set-choice-label-editor">
-                    <summary>Edit customer label</summary>
-                    <label>
-                      Customer label
-                      <input
-                        maxLength="160"
-                        value={group.name}
-                        onChange={(event) =>
-                          updateGroup(group.id, { name: event.target.value })
-                        }
-                      />
-                    </label>
-                    <p className="block-muted">
-                      Shown above this Choice on the product page.
-                    </p>
-                  </details>
-                ) : null}
-              </div>
             </li>
           );
         })}
       </ol>
-      {!readOnly ? (
-        <div className="set-choice-search">
-          <h3 className="set-choice-search-heading">
-            {groups.length ? "Add another product" : "Add the first product"}
-          </h3>
-          <label htmlFor={fieldId}>Search product or SKU</label>
-          <input
-            id={fieldId}
-            ref={searchRef}
-            type="text"
-            role="combobox"
-            autoComplete="off"
-            maxLength="160"
-            disabled={full}
-            aria-expanded={open}
-            aria-controls={listboxId}
-            aria-autocomplete="list"
-            aria-activedescendant={
-              open && results[activeIndex]
-                ? `${listboxId}-option-${activeIndex}`
-                : undefined
-            }
-            placeholder="Search product or SKU"
-            value={search}
-            onKeyDown={searchKeyDown}
-            onChange={(event) => {
-              setSearch(event.target.value);
-              setError("");
-              /* An emptied field abandons its in-flight request and closes the
-                 list, rather than leaving the previous query's results open. */
-              if (!event.target.value.trim()) {
-                sequence.current += 1;
-                setResults([]);
-                setExactMatchSku(null);
-                setOpen(false);
-              }
-            }}
-          />
-          <p className="block-muted set-choice-search-hint">
-            {full
-              ? `A Custom Set may include up to ${MAX_CHOICES} Choices.`
-              : "Search by product name or SKU, then pick a product to add it as the next Choice."}
-          </p>
-          {error ? <p role="alert">{error}</p> : null}
-          <ul
-            className="set-search-results"
-            id={listboxId}
-            role="listbox"
-            aria-label="Product search results"
-            hidden={!open || !results.length}
-          >
-            {results.map((product, index) => {
-              const exact = product.choices.some(
-                (choice) => choice.sku === exactMatchSku
-              );
-              return (
-                <li
-                  key={product.productId ?? product.choices[0]?.sku ?? index}
-                  id={`${listboxId}-option-${index}`}
-                  role="option"
-                  className={`set-search-result${index === activeIndex ? " is-active" : ""}`}
-                  aria-selected={index === activeIndex}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => addProduct(product)}
-                >
-                  <ProductThumbnail
-                    image={product.primaryImage}
-                    productName={product.productName}
-                  />
-                  <span className="set-search-result-identity">
-                    <strong>{product.productName}</strong>
-                    <small className="block-muted">
-                      {[
-                        product.brandName,
-                        product.choices.length > 1
-                          ? `${product.choices.length} variants`
-                          : `SKU ${product.choices[0]?.sku ?? ""}`,
-                        exact ? `matches SKU ${exactMatchSku}` : "",
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </small>
-                  </span>
-                  <span className="set-search-result-price">
-                    {priceSummary(product.choices)}
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      ) : null}
-      <fieldset>
-        <legend>Customer price</legend>
+      <div className="set-pricing-block" role="group" aria-label="Customer price">
+        <h3 className="set-pricing-heading">Customer price</h3>
         <label>
           Pricing mode
           <select
@@ -646,20 +661,9 @@ export default function ProductSetEditor({
                 ? money(range.componentMin)
                 : `${money(range.componentMin)} – ${money(range.componentMax)}`}
             </dd>
-            <dt>Effective customer price</dt>
-            <dd>
-              {range.effectiveMin === range.effectiveMax
-                ? money(range.effectiveMin)
-                : `${money(range.effectiveMin)} – ${money(range.effectiveMax)}`}
-            </dd>
           </dl>
-        ) : (
-          <p className="block-muted">
-            Give every Choice at least one selected product to calculate the
-            range.
-          </p>
-        )}
-      </fieldset>
+        ) : null}
+      </div>
       {readOnly ? (
         <p className="block-muted">Return to Draft to edit this Custom Set.</p>
       ) : null}

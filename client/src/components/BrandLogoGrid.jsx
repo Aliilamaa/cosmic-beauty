@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { logoSources } from "../utils/storefrontBrandLogo.js";
 
 /* Below this a grid stops helping: four logos across five tracks leaves a
@@ -10,7 +10,7 @@ const COMPACT_ROW_MAX = 4;
 /**
  * One brand tile.
  *
- * The logo is decorative because the link is already named by its own text,
+ * The logo is decorative because the button has an accessible shop label,
  * so a screen reader announces the brand once rather than twice. A source
  * that fails to load steps to the next one in the chain -- an upload falls
  * back to the pack match if there is one -- and once the chain is exhausted
@@ -19,11 +19,17 @@ const COMPACT_ROW_MAX = 4;
  * here, it is a different design the section does not use.
  */
 function BrandTile({ brand, sources }) {
+  const navigate = useNavigate();
   const [index, setIndex] = useState(0);
   if (index >= sources.length) return null;
   return (
     <li className="storefront-brand-tile">
-      <Link to={`/shop?brand=${brand.slug}`} aria-label={`Shop ${brand.name}`}>
+      <button
+        type="button"
+        className="storefront-brand-action"
+        aria-label={`Shop ${brand.name}`}
+        onClick={() => navigate(`/shop?brand=${brand.slug}`)}
+      >
         {/* A declared box so the browser reserves the tile before the file
             arrives. The pack mixes wide wordmarks with square monograms, so
             no single ratio is true for all of them -- 120x30 states the
@@ -42,7 +48,7 @@ function BrandTile({ brand, sources }) {
           loading="lazy"
           onError={() => setIndex((current) => current + 1)}
         />
-      </Link>
+      </button>
     </li>
   );
 }

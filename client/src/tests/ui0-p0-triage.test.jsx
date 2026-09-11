@@ -295,24 +295,23 @@ describe("P0-3 configured categories", () => {
     const fragrance = within(menu).getByRole("button", { name: /Fragrance/ });
     expect(fragrance).toHaveAttribute("aria-expanded", "false");
     expect(
-      within(menu).queryByRole("link", { name: "Eau de Parfum" })
+      within(menu).queryByRole("button", { name: "Eau de Parfum" })
     ).toBeNull();
 
     await user.click(fragrance);
     expect(fragrance).toHaveAttribute("aria-expanded", "true");
     expect(
-      within(menu).getByRole("link", { name: "Eau de Parfum" })
+      within(menu).getByRole("button", { name: "Eau de Parfum" })
     ).toBeInTheDocument();
     expect(
-      within(menu).getByRole("link", { name: "Travel Sprays" })
+      within(menu).getByRole("button", { name: "Travel Sprays" })
     ).toBeInTheDocument();
 
-    // The third level is deliberately not listed in the shell...
+    // The third level is listed too, nested under its own parent: the
+    // shell renders the same tree Shop filters by, at the depth the data has.
     expect(
-      within(menu).queryByRole("link", { name: "Refill Bottles" })
-    ).toBeNull();
-    // ...but the taxonomy still carries it, and Shop is the door to it. The
-    // shell simplifies presentation; it never flattens the model.
+      within(menu).getByRole("button", { name: "Refill Bottles" })
+    ).toBeVisible();
     expect(
       TAXONOMY.some(
         (category) =>
@@ -321,8 +320,8 @@ describe("P0-3 configured categories", () => {
       )
     ).toBe(true);
     expect(
-      within(menu).getByRole("link", { name: "Shop all Fragrance" })
-    ).toHaveAttribute("href", "/shop?category=fragrance");
+      within(menu).getByRole("button", { name: "Shop all Fragrance" })
+    ).toBeVisible();
   });
 
   it("survives an empty taxonomy without crashing", async () => {
@@ -339,7 +338,7 @@ describe("P0-3 configured categories", () => {
     expect(rootControls(menu)).toEqual([]);
     // The fixed destinations are unaffected by an empty catalogue.
     for (const label of ["Shop All", "New Arrivals", "About Us", "Track Order"])
-      expect(within(menu).getByRole("link", { name: label })).toBeVisible();
+      expect(within(menu).getByRole("button", { name: label })).toBeVisible();
   });
 
   it("drives Shop by Category from the configured taxonomy", async () => {

@@ -920,11 +920,31 @@ export function createOrderService({
       values.push(query.paymentStatus);
       where.push(`payment_status=$${values.length}`);
     }
-    if (query.q) {
-      values.push(`%${String(query.q).trim().slice(0, 160)}%`);
-      where.push(
-        `(tracking_id ILIKE $${values.length} OR customer_name ILIKE $${values.length} OR customer_email ILIKE $${values.length} OR customer_phone ILIKE $${values.length})`
-      );
+    if (query.q !== undefined && typeof query.q !== "string")
+      throw publicError(400, "Order search is invalid.", "INVALID_ORDER_QUERY");
+    const q = query.q?.trim().slice(0, 160) ?? "";
+    if (q) {
+      const matches = [];
+      const orderNumber = q.match(/^#?(\d+)$/)?.[1];
+      if (orderNumber) {
+        values.push(orderNumber.replace(/^0+(?=\d)/, ""));
+        matches.push(`order_number::text=$${values.length}`);
+      }
+      if (!q.startsWith("#") && /^\+?[\d\s()-]+$/.test(q)) {
+        const digits = q.replace(/\D/g, "");
+        const national = digits.startsWith("961") ? digits.slice(3) : digits;
+        const phoneCandidates = new Set(national ? [national] : []);
+        if (national.length === 7) phoneCandidates.add(`0${national}`);
+        if (national.length === 8 && national.startsWith("0"))
+          phoneCandidates.add(national.slice(1));
+        for (const phone of phoneCandidates) {
+          values.push(`%${phone}%`);
+          matches.push(
+            `regexp_replace(customer_phone,'[^0-9]','','g') LIKE $${values.length}`
+          );
+        }
+      }
+      where.push(matches.length ? `(${matches.join(" OR ")})` : "FALSE");
     }
     const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
     const count = await pool.query(

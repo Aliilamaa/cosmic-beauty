@@ -1,6 +1,7 @@
 import { useCallback, useId, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useCart } from "../context/CartContext.jsx";
+import logoMark from "../assets/branding/cosmic-beauty-mark.png";
 import BrandWordmark from "./BrandWordmark.jsx";
 import CartDrawer from "./CartDrawer.jsx";
 import SearchOverlay from "./SearchOverlay.jsx";
@@ -59,6 +60,12 @@ export default function StorefrontHeader({
   announcement = null,
 }) {
   const { itemCount } = useCart();
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
+  /* Shop has its own search field, with a draft/apply flow the header's
+     suggest-as-you-type panel would only duplicate and contradict. Every
+     other storefront route keeps the header search unchanged. */
+  const searchInHeader = pathname !== "/shop";
   const [menuOpen, setMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [cartOpen, setCartOpen] = useState(false);
@@ -66,6 +73,15 @@ export default function StorefrontHeader({
   const searchButtonRef = useRef(null);
   const cartButtonRef = useRef(null);
   const searchPanelId = `${useId()}-search`;
+
+  // Adjusted during render, not in an effect: an open panel is an answer to
+  // the page it was opened on. This also closes it on the way into Shop,
+  // where the trigger no longer exists to close it with.
+  const [lastPathname, setLastPathname] = useState(pathname);
+  if (lastPathname !== pathname) {
+    setLastPathname(pathname);
+    if (searchOpen) setSearchOpen(false);
+  }
 
   const closeMenu = useCallback(() => setMenuOpen(false), []);
   const closeSearch = useCallback(() => setSearchOpen(false), []);
@@ -98,6 +114,18 @@ export default function StorefrontHeader({
             >
               <Icon name="menu" />
             </button>
+            {/* Decorative: the wordmark beside it is the home link and
+                carries the brand name, so a second "Cosmic Beauty" here
+                would only be repeated to a screen reader. */}
+            <span className="storefront-header-logo-slot">
+              <img
+                className="storefront-header-logo"
+                src={logoMark}
+                alt=""
+                width="409"
+                height="512"
+              />
+            </span>
             {/* One landmark, two layouts: the range decides which is
                 shown, so there is no viewport listener to get wrong and no
                 duplicate "Main navigation" for a screen reader to announce. */}
@@ -105,44 +133,53 @@ export default function StorefrontHeader({
               <StorefrontNav categories={categories} />
               <StorefrontNav categories={categories} compact />
             </nav>
+            <BrandWordmark />
           </div>
-
-          <BrandWordmark />
 
           <div className="storefront-header-actions">
             {/* A disclosure, so the trigger toggles and aria-expanded is the
                 truth rather than a one-way flag. */}
-            <button
-              ref={searchButtonRef}
-              type="button"
-              className="storefront-icon-button"
-              aria-label="Search products"
-              aria-expanded={searchOpen}
-              aria-controls={searchPanelId}
-              onClick={() => setSearchOpen((current) => !current)}
-            >
-              <Icon name="search" />
-            </button>
+            {searchInHeader ? (
+              <button
+                ref={searchButtonRef}
+                type="button"
+                className="storefront-icon-button"
+                aria-label="Search products"
+                aria-expanded={searchOpen}
+                aria-controls={searchPanelId}
+                onClick={() => setSearchOpen((current) => !current)}
+              >
+                <Icon name="search" />
+              </button>
+            ) : null}
             {/* Only rendered when the store actually has a configured
-                destination -- no social account is assumed. */}
+                destination -- no social account is assumed. The label is
+                spelled out beside the glyph: the icon alone said "Instagram",
+                not "you can message us here". The accessible name contains the
+                visible words, so the spoken and printed control agree. */}
             {instagramUrl ? (
               <a
-                className="storefront-icon-button storefront-instagram-link"
+                className="storefront-track-link storefront-instagram-link"
                 href={instagramUrl}
                 target="_blank"
                 rel="noreferrer"
-                aria-label="Cosmic Beauty on Instagram"
+                aria-label="DM us on Instagram"
               >
                 <Icon name="instagram" />
+                <span>DM US</span>
               </a>
             ) : null}
             {/* Text, not an invented glyph: nothing conventional signifies
                 order tracking, and an unlabelled icon would be a guess at
                 the one moment a guest most needs to be certain. It sits
                 beside the cart, which keeps the far-right anchor. */}
-            <Link className="storefront-track-link" to="/track-order">
+            <button
+              type="button"
+              className="storefront-track-link"
+              onClick={() => navigate("/track-order")}
+            >
               Track Order
-            </Link>
+            </button>
             <button
               ref={cartButtonRef}
               type="button"
@@ -165,12 +202,14 @@ export default function StorefrontHeader({
         {/* Inside the header on purpose: the header is the disclosure's
             containing block, so the panel stays anchored to the bar at any
             scroll position without a fixed layer covering the page. */}
-        <SearchOverlay
-          open={searchOpen}
-          onClose={closeSearch}
-          triggerRef={searchButtonRef}
-          panelId={searchPanelId}
-        />
+        {searchInHeader ? (
+          <SearchOverlay
+            open={searchOpen}
+            onClose={closeSearch}
+            triggerRef={searchButtonRef}
+            panelId={searchPanelId}
+          />
+        ) : null}
       </header>
 
       <StorefrontMenuDrawer

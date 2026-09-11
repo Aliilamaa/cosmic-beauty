@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import BrandLogoGrid from "../components/BrandLogoGrid.jsx";
 import { hasStorefrontLogo } from "../utils/storefrontBrandLogo.js";
 import DiscoveryCarousel from "../components/DiscoveryCarousel.jsx";
@@ -21,6 +21,7 @@ const EMPTY_LANDING = Object.freeze({
 });
 
 export default function StorefrontLandingPage() {
+  const navigate = useNavigate();
   const [landing, setLanding] = useState(EMPTY_LANDING);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -97,7 +98,6 @@ export default function StorefrontLandingPage() {
             </button>
           </section>
         ) : null}
-
         {!loading && !error ? (
           <>
             {categories.length ? (
@@ -112,17 +112,17 @@ export default function StorefrontLandingPage() {
                 nextLabel="Next categories"
                 autoplay={false}
                 renderItem={(category) => (
-                  <Link
+                  <button
+                    type="button"
                     className="storefront-category-card"
-                    to={`/shop?category=${category.slug}`}
+                    onClick={() => navigate(`/shop?category=${category.slug}`)}
                   >
                     <span className="storefront-category-image">
-                      {category.representativeImage ? (
+                      {category.image ? (
                         <img
-                          src={storefrontApi.storefrontImageUrl(
-                            category.representativeImage.id,
-                            "thumbnail",
-                            category.representativeImage.version
+                          src={storefrontApi.categoryImageUrl(
+                            category.image.id,
+                            "thumbnail"
                           )}
                           alt=""
                           width="300"
@@ -139,7 +139,7 @@ export default function StorefrontLandingPage() {
                       )}
                     </span>
                     <span>{category.name.toUpperCase()}</span>
-                  </Link>
+                  </button>
                 )}
               />
             ) : (

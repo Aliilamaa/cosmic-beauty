@@ -20,15 +20,79 @@ export default function DiscoveryCarousel({
   nextLabel = "Next items",
   autoplay = true,
   autoplayInterval = 7000,
+  loop = true,
 }) {
   const trackRef = useRef(null);
   const [paused, setPaused] = useState(false);
   const [reducedMotion, setReducedMotion] = useState(false);
+  const [boundaries, setBoundaries] = useState({
+    overflow: false,
+    atStart: true,
+    atEnd: true,
+  });
+
+  useEffect(() => {
+    if (loop) return undefined;
+    const track = trackRef.current;
+    if (!track) return undefined;
+    const update = () => {
+      const maximum = Math.max(0, track.scrollWidth - track.clientWidth);
+      const next = {
+        overflow: maximum > 2,
+        atStart: track.scrollLeft <= 2,
+        atEnd: track.scrollLeft >= maximum - 2,
+      };
+      setBoundaries((current) =>
+        current.overflow === next.overflow &&
+        current.atStart === next.atStart &&
+        current.atEnd === next.atEnd
+          ? current
+          : next
+      );
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(track);
+    for (const item of track.children) observer.observe(item);
+    track.addEventListener("scroll", update, { passive: true });
+    window.addEventListener("resize", update);
+    return () => {
+      observer.disconnect();
+      track.removeEventListener("scroll", update);
+      window.removeEventListener("resize", update);
+    };
+  }, [loop, items]);
 
   const move = useCallback(
     (direction) => {
       const track = trackRef.current;
       if (!track) return;
+      if (!loop) {
+        const first = track.children[0];
+        const second = track.children[1];
+        if (!first) return;
+        const width = first.getBoundingClientRect().width;
+        const stride = second
+          ? second.getBoundingClientRect().left - first.getBoundingClientRect().left
+          : width;
+        if (stride <= 0) return;
+        const gap = stride - width;
+        const visible = Math.max(
+          1,
+          Math.floor((track.clientWidth + gap + 1) / stride)
+        );
+        const maximum = Math.max(0, track.scrollWidth - track.clientWidth);
+        const current = Math.round(track.scrollLeft / stride);
+        const target = Math.max(
+          0,
+          Math.min(maximum, (current + direction * visible) * stride)
+        );
+        track.scrollTo({
+          left: target,
+          behavior: reducedMotion ? "instant" : "smooth",
+        });
+        return;
+      }
       const distance = Math.max(track.clientWidth * 0.8, 260);
       const maximum = Math.max(0, track.scrollWidth - track.clientWidth);
       const target =
@@ -44,7 +108,7 @@ export default function DiscoveryCarousel({
         behavior: reducedMotion ? "auto" : "smooth",
       });
     },
-    [reducedMotion]
+    [reducedMotion, loop]
   );
 
   useEffect(() => {
@@ -78,14 +142,26 @@ export default function DiscoveryCarousel({
     >
       <div className="storefront-section-heading storefront-carousel-heading">
         <h2 id={headingId}>{heading}</h2>
-        <div className="storefront-carousel-actions">
-          <button type="button" aria-label={prevLabel} onClick={() => move(-1)}>
-            ←
-          </button>
-          <button type="button" aria-label={nextLabel} onClick={() => move(1)}>
-            →
-          </button>
-        </div>
+        {loop || boundaries.overflow ? (
+          <div className="storefront-carousel-actions">
+            <button
+              type="button"
+              aria-label={prevLabel}
+              disabled={!loop && boundaries.atStart}
+              onClick={() => move(-1)}
+            >
+              ←
+            </button>
+            <button
+              type="button"
+              aria-label={nextLabel}
+              disabled={!loop && boundaries.atEnd}
+              onClick={() => move(1)}
+            >
+              →
+            </button>
+          </div>
+        ) : null}
       </div>
       <div
         ref={trackRef}
@@ -94,6 +170,7 @@ export default function DiscoveryCarousel({
         aria-label={trackAriaLabel}
         tabIndex="0"
         onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return;
           if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
             event.preventDefault();
             move(event.key === "ArrowRight" ? 1 : -1);

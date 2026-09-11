@@ -214,12 +214,21 @@ export function productView(row, resolvedBrandSlugs) {
       (row.has_sale === true || minimumPriceCents < minimumRegularPriceCents),
     // Availability is derived from the one authoritative computation in
     // PUBLIC_AVAILABLE_QUANTITY_SQL, which already understands simple
-    // products, configurable variants, Ready Sets and Custom Sets. Only the
-    // boolean crosses the public boundary: exact stock counts stay internal,
-    // matching the variant projection and the storefront privacy tests.
+    // products, configurable variants, Ready Sets and Custom Sets.
     available: Number.isInteger(row.available_quantity)
       ? row.available_quantity > 0
       : null,
+    // The basket ceiling for this row, on the same terms as product detail's
+    // own maxQuantity (see quantityCeiling): capped at the basket's 99-unit
+    // rule, never a warehouse total, no reserved/history data. Configurable
+    // and Custom Set publish none -- their row figure is a rollup across
+    // variants or components, not one purchasable quantity; each gets its
+    // real ceiling only once a variant is matched or components are chosen,
+    // which detail already handles and a browse card cannot.
+    maxQuantity:
+      configurable || customSet
+        ? null
+        : quantityCeiling(row.available_quantity),
     primaryImage: imageView(row),
   };
 }
@@ -259,7 +268,7 @@ export function createStorefrontService({ pool, random = Math.random }) {
           ORDER BY product.first_published_at DESC,product.slug
         `),
         pool.query(`
-          SELECT category.id,category.name,category.parent_id,
+          SELECT category.id,category.name,category.parent_id,category.image_id,
                  category.display_order,parent.name parent_name
           FROM catalog_categories category
           LEFT JOIN catalog_categories parent ON parent.id=category.parent_id
@@ -306,27 +315,7 @@ export function createStorefrontService({ pool, random = Math.random }) {
       .slice(0, HERO_SLIDE_LIMIT)
       .map(({ slug, name, primaryImage }) => ({ slug, name, primaryImage }));
 
-    const categoryRows = categoryResult.rows;
-    const categoryById = new Map(categoryRows.map((row) => [row.id, row]));
-    const categories = publicCategoryViews(categoryRows).map((category) => {
-      const representative = products.find((product) => {
-        let current = categoryById.get(product.categoryId);
-        while (current) {
-          if (current.id === category.id) return Boolean(product.primaryImage);
-          current = current.parent_id
-            ? categoryById.get(current.parent_id)
-            : null;
-        }
-        return false;
-      });
-      return {
-        name: category.name,
-        slug: category.slug,
-        parentSlug: category.parentSlug,
-        displayOrder: category.displayOrder,
-        representativeImage: representative?.primaryImage ?? null,
-      };
-    });
+    const categories = publicCategoryViews(categoryResult.rows);
 
     const cleanProduct = ({
       categoryId: _categoryId,
@@ -365,19 +354,21 @@ export function createStorefrontService({ pool, random = Math.random }) {
         "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
       );
       const categoryResult = await client.query(`
-          SELECT id,name,parent_id,display_order
+          SELECT id,name,parent_id,display_order,image_id
           FROM catalog_categories
           WHERE is_active
           ORDER BY parent_id NULLS FIRST,display_order,normalized_name
         `);
+      /* Every active brand, not the ones a filter would offer. This set only
+         resolves identity -- name -> public slug, and the `brand` filter's
+         slug -> id -- so it has to cover every brand a returned product can
+         carry, including one whose products are all sold out (Shop lists
+         those). The choice list customers see is the category-aware facet
+         built further down, after the filter conditions exist. */
       const brandResult = await client.query(`
           SELECT brand.id,brand.name
           FROM catalog_brands brand
-          WHERE brand.is_active AND EXISTS (
-            SELECT 1 FROM catalog_products product
-            WHERE product.brand_id=brand.id AND product.status='active'
-              AND (${PUBLIC_AVAILABLE_QUANTITY_SQL}) > 0
-          )
+          WHERE brand.is_active
           ORDER BY brand.normalized_name
         `);
       const storeResult = await client.query(
@@ -397,13 +388,13 @@ export function createStorefrontService({ pool, random = Math.random }) {
         internalCategories.map((category) => [category.slug, category])
       );
       const resolvedBrandSlugs = publicBrandSlugs(brandResult.rows);
-      const internalBrands = brandResult.rows.map((brand) => ({
+      const catalogBrands = brandResult.rows.map((brand) => ({
         id: brand.id,
         name: brand.name,
         slug: resolvedBrandSlugs.get(brand.id),
       }));
       const brandBySlug = new Map(
-        internalBrands.map((brand) => [brand.slug, brand])
+        catalogBrands.map((brand) => [brand.slug, brand])
       );
       const selectedCategory = filters.category
         ? categoryBySlug.get(filters.category)
@@ -453,10 +444,6 @@ export function createStorefrontService({ pool, random = Math.random }) {
           );
         }
       }
-      if (filters.brand) {
-        if (!selectedBrand) conditions.push("false");
-        else conditions.push(`product.brand_id=${parameter(selectedBrand.id)}`);
-      }
       if (filters.minPriceCents !== null)
         conditions.push(
           `${PUBLIC_MAXIMUM_PRICE_SQL} >= ${parameter(filters.minPriceCents)}`
@@ -465,6 +452,34 @@ export function createStorefrontService({ pool, random = Math.random }) {
         conditions.push(
           `${PUBLIC_MINIMUM_PRICE_SQL} <= ${parameter(filters.maxPriceCents)}`
         );
+
+      /* The brand facet is everything above -- search, category (descendants
+         included), price -- but deliberately not the brand predicate itself,
+         which is why the snapshot is taken here and the brand condition is
+         appended last. A facet that filtered by the chosen brand would list
+         exactly one brand and strand the customer on it; this way switching
+         between the brands valid for the current context stays possible.
+         Eligibility is the listing's own rule (`status='active'` and nothing
+         about stock), so the offered brands are precisely the brands the
+         result set can contain. */
+      const facetConditions = [...conditions];
+      const facetValues = [...values];
+
+      if (filters.brand) {
+        if (!selectedBrand) conditions.push("false");
+        else conditions.push(`product.brand_id=${parameter(selectedBrand.id)}`);
+      }
+
+      const brandFacetResult = await client.query(
+        `SELECT DISTINCT brand.id,brand.name,brand.normalized_name
+           FROM catalog_products product
+           JOIN catalog_brands brand
+             ON brand.id=product.brand_id AND brand.is_active
+           ${PUBLIC_PRICING_JOIN_SQL}
+          WHERE ${facetConditions.join(" AND ")}
+          ORDER BY brand.normalized_name`,
+        facetValues
+      );
 
       const whereSql = conditions.join(" AND ");
       const orderSql = {
@@ -530,7 +545,10 @@ export function createStorefrontService({ pool, random = Math.random }) {
           categories: internalCategories.map(
             ({ id: _id, ...category }) => category
           ),
-          brands: internalBrands.map(({ id: _id, ...brand }) => brand),
+          brands: brandFacetResult.rows.map((brand) => ({
+            name: brand.name,
+            slug: resolvedBrandSlugs.get(brand.id),
+          })),
           priceRange: {
             minimumPriceCents:
               priceRangeResult.rows[0]?.minimum_price_cents ?? null,
@@ -620,7 +638,7 @@ export function createStorefrontService({ pool, random = Math.random }) {
         completeLookResult,
         storeResult,
       ] = await Promise.all([
-        client.query(`SELECT id,name,parent_id,display_order FROM catalog_categories
+        client.query(`SELECT id,name,parent_id,display_order,image_id FROM catalog_categories
           WHERE is_active ORDER BY parent_id NULLS FIRST,display_order,normalized_name`),
         client.query(`SELECT id,name FROM catalog_brands WHERE is_active
           ORDER BY normalized_name`),

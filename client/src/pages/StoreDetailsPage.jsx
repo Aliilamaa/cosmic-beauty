@@ -21,7 +21,6 @@ export default function StoreDetailsPage() {
      matching the other Admin surfaces. */
   const toast = useContext(ToastContext);
   const [form, setForm] = useState(emptyForm);
-  const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   useEffect(() => {
     void getStoreDetails()
@@ -47,7 +46,6 @@ export default function StoreDetailsPage() {
   async function submit(event) {
     event.preventDefault();
     setError("");
-    setMessage("");
     try {
       await saveStoreDetails({
         supportEmail: form.supportEmail,
@@ -57,12 +55,10 @@ export default function StoreDetailsPage() {
         beirutDeliveryFeeCents: dollarsToCents(form.beirutFee),
         outsideBeirutDeliveryFeeCents: dollarsToCents(form.outsideFee),
       });
-      setMessage("Store Details saved.");
-      /* The success line above is a plain paragraph, not a live region, so
-         unlike the other surfaces this toast is the only announcement of the
-         outcome and is left to announce. There is no reload in this flow to
-         make the success conditional on, and no partial outcome: the save is
-         a single request that either commits or does not. */
+      /* The toast is the only feedback for this save -- the inline green line
+         is gone -- so it is left to announce. There is no reload in this flow
+         to make the success conditional on, and no partial outcome: the save
+         is a single request that either commits or does not. */
       toast?.showToast?.(
         successToast("Store Details saved.", { key: "store-details:save" })
       );
@@ -80,7 +76,6 @@ export default function StoreDetailsPage() {
     <section className="panel form-panel">
       <h2>Store Details</h2>
       <p>These values are stored for later customer and order phases.</p>
-      {message ? <p className="success-message">{message}</p> : null}
       {error ? (
         <p className="form-error" role="alert">
           {error}

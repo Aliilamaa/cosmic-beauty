@@ -330,7 +330,7 @@ export function CartProvider({ children }) {
     return () => window.removeEventListener("storage", sync);
   }, []);
   const addItem = useCallback(
-    (candidate, name = "Item") => {
+    (candidate, name = "Item", { maxQuantity } = {}) => {
       const item = canonical(candidate);
       if (!item) return false;
       const key = identity(item);
@@ -341,26 +341,69 @@ export function CartProvider({ children }) {
         setAnnouncement("Cart may contain at most 50 items.");
         return false;
       }
+      // A caller that already knows a ceiling -- the Shop card's own listing
+      // figure, the PDP's own computed ceiling -- hands it in here. It is
+      // merged with whatever this line has already learned from validation:
+      // the more restrictive of the two always wins, so a stale higher
+      // figure on either side can never let a click through the other one
+      // would have refused. The merged value is written back to the ref
+      // immediately, before this same click's own clamp runs a few lines
+      // down -- that is what stops a rapid burst of clicks from ever
+      // rendering a quantity above the ceiling and correcting it a round
+      // trip later, rather than a fix that only shortens the correction.
+      const seed = Number.isInteger(maxQuantity)
+        ? Math.min(99, Math.max(0, maxQuantity))
+        : null;
+      const known = limitsRef.current.get(key);
+      const ceiling =
+        seed !== null && Number.isInteger(known)
+          ? Math.min(known, seed)
+          : (seed ?? (Number.isInteger(known) ? known : null));
+      if (ceiling !== null && ceiling !== known) {
+        limitsRef.current.set(key, ceiling);
+        setLimits(new Map(limitsRef.current));
+      }
+      let added = false;
       setItems((current) => {
         const index = current.findIndex((value) => identity(value) === key);
+        // No ceiling known at all -- from this seed or from a previous
+        // validation -- falls back to the 99-unit basket cap only, exactly
+        // as before: nothing has authorised a number to defend yet, which is
+        // the case the very next validateCart response resolves.
+        const cap = Number.isInteger(ceiling) ? ceiling : 99;
         if (index >= 0) {
-          const quantity = Math.min(
-            99,
-            current[index].quantity + item.quantity
-          );
+          const currentQuantity = current[index].quantity;
+          if (currentQuantity >= cap) return current;
+          const quantity = Math.min(cap, currentQuantity + item.quantity);
+          if (quantity === currentQuantity) return current;
+          added = true;
           const next = [...current];
           next[index] = { ...current[index], quantity };
           return next;
         }
-        return current.length < MAX_LINES ? [...current, item] : current;
+        if (current.length >= MAX_LINES || cap < 1) return current;
+        added = true;
+        return [
+          ...current,
+          { ...item, quantity: Math.min(cap, item.quantity) },
+        ];
       });
-      setAnnouncement(`${name} added to cart.`);
-      return true;
+      if (added) setAnnouncement(`${name} added to cart.`);
+      return added;
     },
     [items]
   );
   const updateQuantity = useCallback((key, quantity) => {
-    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 99) return;
+    if (!Number.isInteger(quantity) || quantity > 99) return;
+    // Decrementing below 1 removes the line outright -- the minus button
+    // stays enabled at quantity 1 rather than handing that job to the trash
+    // button alone, and both routes reach the exact same rule here.
+    if (quantity < 1) {
+      setItems((current) =>
+        current.filter((item) => identity(item) !== key)
+      );
+      return;
+    }
     setItems((current) =>
       current.map((item) => {
         if (identity(item) !== key) return item;

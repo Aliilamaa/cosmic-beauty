@@ -4,8 +4,10 @@ import {
   createCategory,
   deleteCategory,
   listCategories,
+  removeCategoryImage,
   setCategoryActive,
   updateCategory,
+  uploadCategoryImage,
 } from "../services/catalogApi.js";
 import { isVersionConflict } from "../services/api.js";
 import { ToastContext } from "../hooks/useToast.js";
@@ -21,6 +23,23 @@ function upsertCategory(categories, category) {
     ? categories.map((item) => (item.id === category.id ? category : item))
     : [...categories, category];
 }
+
+function mergeCategory(categories, updated) {
+  return categories.map((item) =>
+    item.id === updated.id ? { ...item, ...updated } : item
+  );
+}
+
+const IMAGE_MESSAGES = {
+  CATEGORY_IMAGE_UPLOAD_LIMIT: "The image is larger than 3 MB.",
+  CATEGORY_IMAGE_TOO_LARGE: "That image could not be compressed enough to store.",
+  INVALID_CATEGORY_IMAGE: "Choose a JPEG, PNG, or WebP image.",
+  INVALID_CATEGORY_IMAGE_UPLOAD: "Choose a JPEG, PNG, or WebP image.",
+  CATEGORY_IMAGE_TYPE_MISMATCH:
+    "That file's contents do not match its type. Re-export it and try again.",
+  CATEGORY_IMAGE_REQUIRED: "Choose an image first.",
+  CATEGORY_IMAGE_NOT_FOUND: "This category has no image to remove.",
+};
 
 export default function AdminCategoriesPage() {
   /* Read through the context rather than useToast(), matching Brands: the
@@ -195,6 +214,48 @@ export default function AdminCategoriesPage() {
     }
   }
 
+  async function mutateImage(item, work, outcome, action) {
+    if (!beginMutation()) return { ok: false };
+    const key = `category:${item.id}:image`;
+    try {
+      const { category } = await work();
+      setCategories((current) => mergeCategory(current, category));
+      showToast(successToast(outcome, { key }));
+      return { ok: true, item: category };
+    } catch (mutationError) {
+      const conflict = isVersionConflict(mutationError);
+      const detail = IMAGE_MESSAGES[mutationError.code] ?? mutationError.message;
+      setError(mutationError.message);
+      setErrorKind(conflict ? "conflict" : "mutation");
+      showToast(
+        conflict
+          ? mutationErrorToast(action, mutationError, { key })
+          : { tone: "error", message: `Couldn't ${action}. ${detail}`, key }
+      );
+      return { ok: false, error: detail };
+    } finally {
+      finishMutation();
+    }
+  }
+
+  function saveImage(item, file) {
+    return mutateImage(
+      item,
+      () => uploadCategoryImage(item.id, file, item.version),
+      item.image ? `${item.name} image replaced.` : `${item.name} image uploaded.`,
+      item.image ? `replace the ${item.name} image` : `upload the ${item.name} image`
+    );
+  }
+
+  function clearImage(item) {
+    return mutateImage(
+      item,
+      () => removeCategoryImage(item.id, item.version),
+      `${item.name} image removed.`,
+      `remove the ${item.name} image`
+    );
+  }
+
   async function remove(item) {
     if (!beginMutation()) return { ok: false };
     try {
@@ -262,6 +323,8 @@ export default function AdminCategoriesPage() {
           onSave={save}
           onToggle={toggle}
           onDelete={remove}
+          onImageUpload={saveImage}
+          onImageRemove={clearImage}
         />
       ) : null}
     </>

@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import {
+  CategoryTree,
+  ChevronIcon,
+  useCategoryExpansion,
+} from "../components/CategoryTree.jsx";
 import PageTitle from "../components/PageTitle.jsx";
 import StorefrontProductCard from "../components/StorefrontProductCard.jsx";
 import { useScrollLock } from "../hooks/useScrollLock.js";
 import * as storefrontApi from "../services/storefrontApi.js";
+import { buildCategoryTree } from "../utils/storefrontNavigation.js";
 
 /* The widest shop grid is four columns, so this is one full row. */
 const SHOP_EAGER_IMAGE_COUNT = 4;
@@ -32,12 +38,21 @@ const SHOP_QUERY_KEYS = [
   "page",
   "limit",
 ];
+/* Sorting is a price control now. The server still accepts the sorts it
+   always did, so an old bookmark is not an error -- but a value the select
+   cannot represent would leave the control lying about the order on screen,
+   so anything outside this set is dropped on the way in and the listing
+   falls back to the server's default order. */
+const SUPPORTED_SORTS = new Set(["price-asc", "price-desc"]);
 
 function canonicalShopParams(searchParams) {
   const canonical = new URLSearchParams();
   for (const key of SHOP_QUERY_KEYS) {
     const values = searchParams.getAll(key);
-    if (values.length) canonical.set(key, values.at(-1));
+    if (!values.length) continue;
+    const value = values.at(-1);
+    if (key === "sort" && !SUPPORTED_SORTS.has(value)) continue;
+    canonical.set(key, value);
   }
   return canonical;
 }
@@ -46,152 +61,295 @@ function paramsObject(searchParams) {
   return Object.fromEntries(searchParams.entries());
 }
 
-function DebouncedSearch({ initialValue, onSearch }) {
-  const [value, setValue] = useState(initialValue);
-  // What this field last handed to Shop. The query it sets comes straight back
-  // through `initialValue`, and without this the field could not tell its own
-  // echo from a reset arriving from outside: it overwrote the live text with
-  // its own trimmed value, deleting the space the customer had just pressed
-  // and dropping anything typed inside the debounce window.
-  const [sent, setSent] = useState(initialValue);
-  // The field used to be remounted whenever the query changed, which reset it
-  // from the outside at the cost of throwing the caret out mid-word. Syncing
-  // during render keeps the same reset without ever tearing the field down.
-  const [lastInitialValue, setLastInitialValue] = useState(initialValue);
-  if (lastInitialValue !== initialValue) {
-    setLastInitialValue(initialValue);
-    // Only a change this field did not cause resets it. Clearing the Search
-    // chip still empties the input; an echo of its own query never touches it.
-    if (initialValue !== sent) {
-      setValue(initialValue);
-      setSent(initialValue);
-    }
-  }
+function SearchIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <circle cx="11" cy="11" r="7" />
+      <path d="m16 16 4 4" />
+    </svg>
+  );
+}
+
+/**
+ * Closes an open popover on Escape or on a pointerdown outside it.
+ *
+ * Escape and an outside click are different events for the caller: losing
+ * focus to a page click should not fight the click, but Escape is a request
+ * to return to the control that opened the panel. `onDismiss` receives which
+ * one happened so CategoryDropdown and BrandDropdown can refocus only then.
+ */
+function useOutsideDismiss(containerRef, active, onDismiss) {
   useEffect(() => {
-    // Trimming belongs to the request, not to the visible field: a trailing
-    // space mid-phrase is meaningful to the person typing it.
-    const query = value.trim();
-    if (query === sent) return undefined;
-    const timeout = window.setTimeout(() => {
-      setSent(query);
-      onSearch(query);
-    }, 350);
-    return () => window.clearTimeout(timeout);
-  }, [onSearch, sent, value]);
-  return (
-    <label className="storefront-shop-search">
-      <span>Search products</span>
-      <input
-        type="search"
-        maxLength="100"
-        value={value}
-        placeholder="Search products, brands, or categories"
-        onChange={(event) => setValue(event.target.value)}
-      />
-    </label>
-  );
+    if (!active) return undefined;
+    const onKeyDown = (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      onDismiss("escape");
+    };
+    const onPointerDown = (event) => {
+      if (!containerRef.current?.contains(event.target)) onDismiss("outside");
+    };
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [active, containerRef, onDismiss]);
 }
 
-function CategoryChoices({ categories, selected, onChange, prefix }) {
-  const children = new Map();
-  for (const category of categories) {
-    const key = category.parentSlug ?? "root";
-    children.set(key, [...(children.get(key) ?? []), category]);
+/**
+ * Shop's search field: a draft the customer edits, and an applied query.
+ *
+ * Typing asks the server nothing. The query is applied on submit -- the
+ * button, or Enter, which a real <form> gives for free -- so a phrase is
+ * searched once, when it is finished, instead of once per pause in typing.
+ */
+function ShopSearch({ appliedQuery, onSearch }) {
+  const [draft, setDraft] = useState(appliedQuery);
+  const inputRef = useRef(null);
+  // The applied query is the field's reset signal: clearing the search from
+  // anywhere else empties the field, and submitting simply agrees with what
+  // the field already shows. Adjusted during render rather than in an effect
+  // so no intermediate frame shows the stale text.
+  const [lastApplied, setLastApplied] = useState(appliedQuery);
+  if (lastApplied !== appliedQuery) {
+    setLastApplied(appliedQuery);
+    setDraft(appliedQuery);
   }
-  function renderBranch(parentSlug = "root", depth = 0, trail = new Set()) {
-    return (children.get(parentSlug) ?? []).map((category) => {
-      if (trail.has(category.slug)) return null;
-      const nextTrail = new Set(trail).add(category.slug);
-      return (
-        <div key={category.slug}>
-          <label
-            className="storefront-filter-choice"
-            style={{ "--filter-depth": depth }}
-          >
-            <input
-              id={`${prefix}-category-${category.slug}`}
-              type="radio"
-              name={`${prefix}-category`}
-              checked={selected === category.slug}
-              onChange={() => onChange(category.slug)}
-            />
-            <span>{category.name}</span>
-          </label>
-          {renderBranch(category.slug, depth + 1, nextTrail)}
-        </div>
-      );
-    });
-  }
+
+  // input[type=search]'s native clear (x) control fires the platform
+  // "search" DOM event with an empty value. React has no synthetic prop for
+  // it (an onSearch prop is silently dropped), so it is wired directly as a
+  // native listener. This event is what distinguishes the x from an
+  // ordinary backspace-to-empty, which reaches only onChange and must NOT
+  // search yet -- the x is the one search interaction meant to apply
+  // immediately, without another press of Search.
+  useEffect(() => {
+    const node = inputRef.current;
+    if (!node) return undefined;
+    const handleNativeClear = (event) => {
+      if (event.target.value === "") onSearch("");
+    };
+    node.addEventListener("search", handleNativeClear);
+    return () => node.removeEventListener("search", handleNativeClear);
+  }, [onSearch]);
+
   return (
-    <fieldset>
-      <legend>Category</legend>
-      <label className="storefront-filter-choice">
+    <form
+      className="storefront-shop-search"
+      role="search"
+      onSubmit={(event) => {
+        event.preventDefault();
+        // Trimming belongs to the request, not to the visible field.
+        onSearch(draft.trim());
+      }}
+    >
+      <label htmlFor="storefront-shop-search-input">Search products</label>
+      <div className="storefront-shop-search-field">
         <input
-          type="radio"
-          name={`${prefix}-category`}
-          checked={!selected}
-          onChange={() => onChange("")}
+          ref={inputRef}
+          id="storefront-shop-search-input"
+          type="search"
+          maxLength="100"
+          value={draft}
+          placeholder="Search products, brands, or categories"
+          onChange={(event) => setDraft(event.target.value)}
         />
-        <span>All categories</span>
-      </label>
-      {renderBranch()}
-    </fieldset>
+        <button type="submit" aria-label="Search products">
+          <SearchIcon />
+          <span aria-hidden="true">Search</span>
+        </button>
+      </div>
+    </form>
   );
 }
 
-function categorySelectOptions(categories) {
-  const children = new Map();
-  for (const category of categories) {
-    const key = category.parentSlug ?? "root";
-    children.set(key, [...(children.get(key) ?? []), category]);
-  }
-  const options = [];
-  function appendBranch(parentSlug = "root", depth = 0, trail = new Set()) {
-    for (const category of children.get(parentSlug) ?? []) {
-      if (trail.has(category.slug)) continue;
-      options.push({ ...category, depth });
-      appendBranch(category.slug, depth + 1, new Set(trail).add(category.slug));
-    }
-  }
-  appendBranch();
-  return options;
-}
-
-function CategorySelect({ categories, selected, onChange }) {
+function CategoryFilter({ categories, selected, onChange, idPrefix }) {
+  const tree = useMemo(() => buildCategoryTree(categories), [categories]);
+  const [expanded, toggle] = useCategoryExpansion(categories, selected);
+  const selectedName =
+    categories.find((category) => category.slug === selected)?.name ??
+    "All categories";
   return (
-    <label className="storefront-shop-category">
-      <span>Category</span>
-      <select
-        value={selected}
-        onChange={(event) => onChange(event.target.value)}
+    <div className="storefront-category-filter">
+      <p className="storefront-category-filter-label" id={`${idPrefix}-label`}>
+        Category
+      </p>
+      <button
+        type="button"
+        className="storefront-category-current"
+        onClick={() => onChange("")}
+        disabled={!selected}
       >
-        <option value="">All categories</option>
-        {categorySelectOptions(categories).map((category) => (
-          <option key={category.slug} value={category.slug}>
-            {`${"— ".repeat(category.depth)}${category.name}`}
-          </option>
-        ))}
-      </select>
-    </label>
+        {selected ? `${selectedName} — show all` : selectedName}
+      </button>
+      <CategoryTree
+        nodes={tree}
+        selected={selected}
+        expanded={expanded}
+        onToggle={toggle}
+        onSelect={onChange}
+        depth={0}
+      />
+    </div>
   );
 }
 
-function BrandSelect({ brands, selected, onChange }) {
+/**
+ * Category, as a button-triggered popover in the toolbar rather than a
+ * permanent rail -- the tree itself (CategoryTree, useCategoryExpansion) is
+ * the same one the mobile drawer uses, so there is still one hierarchy
+ * mechanism, just two places that open it.
+ */
+function CategoryDropdown({ categories, selected, onChange }) {
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef(null);
+  const triggerRef = useRef(null);
+  const tree = useMemo(() => buildCategoryTree(categories), [categories]);
+  const [expanded, toggle] = useCategoryExpansion(categories, selected);
+  const selectedName =
+    categories.find((category) => category.slug === selected)?.name ??
+    "All categories";
+
+  const close = useCallback((reason) => {
+    setOpen(false);
+    if (reason === "escape") triggerRef.current?.focus();
+  }, []);
+  useOutsideDismiss(containerRef, open, close);
+
+  const handleSelect = (slug) => {
+    onChange(slug);
+    setOpen(false);
+    triggerRef.current?.focus();
+  };
+
   return (
-    <label className="storefront-shop-brand">
-      <span>Brand</span>
-      <select
-        value={selected}
-        onChange={(event) => onChange(event.target.value)}
+    <div className="storefront-filter-dropdown" ref={containerRef}>
+      <span className="storefront-filter-label" id="shop-category-label">
+        Category
+      </span>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="storefront-filter-trigger"
+        aria-haspopup="true"
+        aria-expanded={open}
+        aria-labelledby="shop-category-label shop-category-value"
+        onClick={() => setOpen((current) => !current)}
       >
-        <option value="">All brands</option>
-        {brands.map((brand) => (
-          <option key={brand.slug} value={brand.slug}>
-            {brand.name}
-          </option>
-        ))}
-      </select>
-    </label>
+        <span id="shop-category-value">{selectedName}</span>
+        <ChevronIcon
+          className={`storefront-filter-chevron${open ? " is-open" : ""}`}
+        />
+      </button>
+      {open ? (
+        <div className="storefront-filter-popover" aria-label="Category">
+          <button
+            type="button"
+            className="storefront-category-current"
+            onClick={() => handleSelect("")}
+            disabled={!selected}
+          >
+            All categories
+          </button>
+          <CategoryTree
+            nodes={tree}
+            selected={selected}
+            expanded={expanded}
+            onToggle={toggle}
+            onSelect={handleSelect}
+            depth={0}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Brand, as an accessible custom listbox instead of a native <select> --
+ * the browser decides which way a native select's options open, which on
+ * this layout was opening upward. A popover we position ourselves always
+ * opens below the trigger.
+ */
+function BrandDropdown({ brands, selected, onChange }) {
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef(null);
+  const triggerRef = useRef(null);
+  const selectedName =
+    brands.find((brand) => brand.slug === selected)?.name ?? "All brands";
+
+  const close = useCallback((reason) => {
+    setOpen(false);
+    if (reason === "escape") triggerRef.current?.focus();
+  }, []);
+  useOutsideDismiss(containerRef, open, close);
+
+  const handleSelect = (slug) => {
+    onChange(slug);
+    setOpen(false);
+    triggerRef.current?.focus();
+  };
+
+  return (
+    <div className="storefront-filter-dropdown" ref={containerRef}>
+      <span className="storefront-filter-label" id="shop-brand-label">
+        Brand
+      </span>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="storefront-filter-trigger"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-labelledby="shop-brand-label shop-brand-value"
+        onClick={() => setOpen((current) => !current)}
+      >
+        <span id="shop-brand-value">{selectedName}</span>
+        <ChevronIcon
+          className={`storefront-filter-chevron${open ? " is-open" : ""}`}
+        />
+      </button>
+      {open ? (
+        <ul
+          className="storefront-filter-popover storefront-filter-listbox"
+          role="listbox"
+          aria-label="Brand"
+        >
+          {/* role="option" sits on the button, the element that is actually
+              focusable and clickable -- the ARIA "option" role belongs on
+              the interactive node, not on an inert <li> wrapper a pointer or
+              assistive tech would never land on. The <li> is
+              role="presentation" so it drops out of the accessibility tree
+              and the button reads as the listbox's direct option. */}
+          <li role="presentation">
+            <button
+              type="button"
+              role="option"
+              aria-selected={!selected}
+              aria-current={!selected ? "true" : undefined}
+              onClick={() => handleSelect("")}
+            >
+              All brands
+            </button>
+          </li>
+          {brands.map((brand) => (
+            <li key={brand.slug} role="presentation">
+              <button
+                type="button"
+                role="option"
+                aria-selected={selected === brand.slug}
+                aria-current={selected === brand.slug ? "true" : undefined}
+                onClick={() => handleSelect(brand.slug)}
+              >
+                {brand.name}
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
   );
 }
 
@@ -199,10 +357,10 @@ function FilterPanel({ data, onFilter, prefix }) {
   const applied = data.appliedFilters;
   return (
     <div className="storefront-filter-panel">
-      <CategoryChoices
+      <CategoryFilter
         categories={data.filters.categories}
         selected={applied.category?.slug || ""}
-        prefix={prefix}
+        idPrefix={`${prefix}-category`}
         onChange={(category) => onFilter({ category })}
       />
       <fieldset>
@@ -260,7 +418,9 @@ function MobileFilterDialog({ data, onClose, onFilter }) {
   useEffect(() => {
     const focusable = () =>
       Array.from(
-        dialogRef.current?.querySelectorAll("button,input,select,a[href]") ?? []
+        dialogRef.current?.querySelectorAll(
+          "button:not(:disabled),input,select,a[href]"
+        ) ?? []
       );
     focusable()[0]?.focus();
     const keydown = (event) => {
@@ -318,6 +478,7 @@ function MobileFilterDialog({ data, onClose, onFilter }) {
 }
 
 function Pagination({ pagination, searchParams }) {
+  const navigate = useNavigate();
   if (pagination.totalPages < 2) return null;
   const visible = new Set([1, pagination.totalPages]);
   for (
@@ -336,23 +497,37 @@ function Pagination({ pagination, searchParams }) {
   return (
     <nav className="storefront-shop-pagination" aria-label="Product pages">
       {pagination.page > 1 ? (
-        <Link to={href(pagination.page - 1)}>Previous</Link>
+        <button
+          type="button"
+          className="storefront-pagination-action"
+          onClick={() => navigate(href(pagination.page - 1))}
+        >
+          Previous
+        </button>
       ) : null}
       {pages.map((page, index) => (
         <span key={page}>
           {index > 0 && page - pages[index - 1] > 1 ? (
             <span aria-hidden="true">…</span>
           ) : null}
-          <Link
-            to={href(page)}
+          <button
+            type="button"
+            className="storefront-pagination-action"
             aria-current={page === pagination.page ? "page" : undefined}
+            onClick={() => navigate(href(page))}
           >
             {page}
-          </Link>
+          </button>
         </span>
       ))}
       {pagination.page < pagination.totalPages ? (
-        <Link to={href(pagination.page + 1)}>Next</Link>
+        <button
+          type="button"
+          className="storefront-pagination-action"
+          onClick={() => navigate(href(pagination.page + 1))}
+        >
+          Next
+        </button>
       ) : null}
     </nav>
   );
@@ -404,13 +579,12 @@ export default function StorefrontShopPage() {
   }, [canonicalKey, canonicalParams, queryKey, retryCount, setSearchParams]);
 
   // Memoised so an unrelated re-render -- a fetch settling, say -- cannot
-  // restart the search debounce and make its timing depend on network luck.
+  // make the filter callbacks identity-unstable for the fields holding them.
   const updateFilters = useCallback(
     (changes, { replace = false } = {}) => {
       const next = new URLSearchParams(canonicalParams);
       for (const [name, value] of Object.entries(changes)) {
-        if (value === "" || value === null || value === "recommended")
-          next.delete(name);
+        if (value === "" || value === null) next.delete(name);
         else next.set(name, value);
       }
       next.delete("page");
@@ -424,14 +598,31 @@ export default function StorefrontShopPage() {
     [updateFilters]
   );
 
+  /* The brand facet is category-aware, so narrowing the category can strip
+     the brand the customer had chosen out of the choices. Dropping it here
+     -- rather than leaving a selection the control cannot show -- keeps the
+     rest of the Shop state exactly as it was. `replace` because this is a
+     correction to the navigation that just happened, not a step of its own
+     for Back to land on. */
+  const appliedBrand = canonicalParams.get("brand") || "";
+  const brandFacet = data.filters.brands;
+  useEffect(() => {
+    if (loading || error || !appliedBrand) return;
+    if (brandFacet.some((brand) => brand.slug === appliedBrand)) return;
+    updateFilters({ brand: "" }, { replace: true });
+  }, [appliedBrand, brandFacet, error, loading, updateFilters]);
+
   function closeFilters() {
     setFiltersOpen(false);
     window.setTimeout(() => filtersButtonRef.current?.focus(), 0);
   }
 
   const applied = data.appliedFilters;
+  /* Search is not a filter. It has its own field, its own submit, and its
+     own reset; putting it in this row was what made "Clear filters" clear a
+     query nobody asked it to touch, and made the chip beneath the field a
+     second, slower echo of what the field already showed. */
   const chips = [
-    applied.q ? { key: "q", label: `Search: ${applied.q}` } : null,
     applied.category
       ? {
           key: "category",
@@ -466,20 +657,18 @@ export default function StorefrontShopPage() {
           </h1>
         </header>
         <div className="storefront-shop-toolbar">
-          {/* Not keyed on the query it sets: remounting on every debounce
-              settle threw the caret out of the field mid-word. */}
-          <DebouncedSearch
-            initialValue={canonicalParams.get("q") || ""}
+          <ShopSearch
+            appliedQuery={canonicalParams.get("q") || ""}
             onSearch={handleSearch}
           />
-          <CategorySelect
+          <CategoryDropdown
             categories={data.filters.categories}
             selected={canonicalParams.get("category") || ""}
             onChange={(category) => updateFilters({ category })}
           />
-          <BrandSelect
+          <BrandDropdown
             brands={data.filters.brands}
-            selected={canonicalParams.get("brand") || ""}
+            selected={appliedBrand}
             onChange={(brand) => updateFilters({ brand })}
           />
           <button
@@ -491,64 +680,66 @@ export default function StorefrontShopPage() {
             Filters
           </button>
           <label className="storefront-shop-sort">
-            <span>Sort by</span>
+            <span>Sort</span>
             <select
-              value={
-                canonicalParams.get("sort") || applied.sort || "recommended"
-              }
+              value={canonicalParams.get("sort") || ""}
               onChange={(event) => updateFilters({ sort: event.target.value })}
             >
-              <option value="recommended">Recommended</option>
-              <option value="newest">Newest</option>
+              {/* Neutral, and neutral is the default: removing the other
+                  sorts is not a reason to start imposing one. Empty means no
+                  `sort` param, which is the server's own ordering. */}
+              <option value="">Sort by price</option>
               <option value="price-asc">Price: Low to High</option>
               <option value="price-desc">Price: High to Low</option>
-              <option value="name">Name: A to Z</option>
             </select>
           </label>
         </div>
 
-        {chips.length ? (
-          <div className="storefront-filter-chips" aria-label="Active filters">
-            {chips.map((chip) => (
-              <button
-                key={chip.key}
-                type="button"
-                onClick={() => updateFilters({ [chip.key]: "" })}
-                aria-label={`Remove ${chip.label} filter`}
-              >
-                {chip.label} <span aria-hidden="true">×</span>
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={() =>
-                updateFilters({
-                  q: "",
-                  category: "",
-                  brand: "",
-                  minPrice: "",
-                  maxPrice: "",
-                })
-              }
-            >
-              Clear filters
-            </button>
-          </div>
-        ) : null}
-
-        {data.notice ? (
-          <p className="storefront-shop-notice" role="status">
-            {data.notice}
-          </p>
-        ) : null}
-
         <section className="storefront-shop-results">
+          {chips.length ? (
+            <div
+              className="storefront-filter-chips"
+              aria-label="Active filters"
+            >
+              {chips.map((chip) => (
+                <button
+                  key={chip.key}
+                  type="button"
+                  onClick={() => updateFilters({ [chip.key]: "" })}
+                  aria-label={`Remove ${chip.label} filter`}
+                >
+                  {chip.label} <span aria-hidden="true">×</span>
+                </button>
+              ))}
+              <button
+                type="button"
+                className="storefront-clear-filters"
+                onClick={() =>
+                  updateFilters({
+                    category: "",
+                    brand: "",
+                    minPrice: "",
+                    maxPrice: "",
+                  })
+                }
+              >
+                Clear filters
+              </button>
+            </div>
+          ) : null}
+
+          {data.notice ? (
+            <p className="storefront-shop-notice" role="status">
+              {data.notice}
+            </p>
+          ) : null}
+
           {/* Announced but not shown. The visible tally was removed from the
-              storefront, but it was also the only thing telling a screen
-              reader that a filter or a search had changed the result set, so
-              the live region stays and only its paint is dropped. Sighted
-              users get the same news from the grid itself, and from the
-              loading state below. */}
+                storefront, but it was also the only thing telling a screen
+                reader that a filter or a search had changed the result set, so
+                the live region stays and only its paint is dropped. Sighted
+                users get the same news from the grid itself, and from the
+                loading state below. */}
           <p
             className="storefront-shop-count storefront-sr-only"
             role="status"
@@ -581,10 +772,10 @@ export default function StorefrontShopPage() {
           {!loading && !error && data.products.length ? (
             <div className="storefront-shop-grid">
               {/* The widest grid is four across, so the first four cards are
-                  the row that is on screen when the page settles. Lazy-
-                  loading those defers the largest thing the viewport shows
-                  until after layout, which is the one case the attribute is
-                  not meant for. */}
+                    the row that is on screen when the page settles. Lazy-
+                    loading those defers the largest thing the viewport shows
+                    until after layout, which is the one case the attribute is
+                    not meant for. */}
               {data.products.map((product, index) => (
                 <StorefrontProductCard
                   key={product.slug}

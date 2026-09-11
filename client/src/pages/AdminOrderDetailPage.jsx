@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import AdminIcon from "../components/AdminIcon.jsx";
 import ConfirmActionDialog from "../components/ConfirmActionDialog.jsx";
 import OrderStatusBadge from "../components/OrderStatusBadge.jsx";
@@ -7,6 +7,7 @@ import { useAuth } from "../hooks/useAuth.js";
 import { useRealtime } from "../hooks/useRealtime.js";
 import { ToastContext } from "../hooks/useToast.js";
 import * as ordersApi from "../services/adminOrdersApi.js";
+import { formatLocalDateTime } from "../utils/dateTime.js";
 import { formatDisplayOrderNumber } from "../utils/orderDisplay.js";
 import { centsToDollars } from "../utils/money.js";
 import {
@@ -89,19 +90,19 @@ function historyLabel(event) {
 
 export default function AdminOrderDetailPage() {
   const { id } = useParams();
+  const navigate = useNavigate();
   const { user } = useAuth();
   const { subscribe } = useRealtime();
   /* Read through the context rather than useToast(): the hook throws when no
-     ToastProvider is mounted. The inline status region below is what actually
-     announces every outcome, so the toast is a courtesy on top of it and a
-     missing provider degrades instead of crashing. */
+     ToastProvider is mounted, and a missing provider should degrade instead
+     of crashing. A success is now the toast and nothing else -- the inline
+     green line is gone -- so it announces; failures stay announce:false at
+     their call sites, where the focused error block already speaks them. */
   const toast = useContext(ToastContext);
-  const showToast = (options) =>
-    toast?.showToast?.({ announce: false, ...options });
+  const showToast = (options) => toast?.showToast?.({ ...options });
   const [detail, setDetail] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
   const [pending, setPending] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [confirmRefund, setConfirmRefund] = useState(false);
@@ -154,8 +155,8 @@ export default function AdminOrderDetailPage() {
   /* Every Order mutation goes through here -- status progression, Mark
      Paid, Deny, Refund -- so this is the one place that knows the true
      terminal outcome and the only place that raises a toast for one. The
-     inline notice and the focused error block already announce that outcome,
-     so the toasts are visual copies of it and are raised announce:false.
+     focused error block already announces a failure, so failure toasts are
+     raised announce:false.
 
      `action` is the verb phrase used when the mutation fails, written to
      read after "Couldn't". */
@@ -164,7 +165,6 @@ export default function AdminOrderDetailPage() {
     const key = `order:${id}:mutate`;
     setPending(true);
     setError("");
-    setNotice("");
     try {
       await work(detail.order.version);
       /* The reload is required by this flow: the badges, the available
@@ -172,7 +172,6 @@ export default function AdminOrderDetailPage() {
          it settled would point at a screen that no longer matches the
          Order, so a failed reload downgrades the outcome to a warning. */
       const refreshed = await load();
-      setNotice(successMessage);
       showToast(
         refreshed
           ? successToast(successMessage, { key })
@@ -258,10 +257,14 @@ export default function AdminOrderDetailPage() {
       <div className="section-heading admin-order-heading">
         <div>
           <div className="admin-order-heading-row">
-            <Link className="admin-back-link" to="/admin/orders">
+            <button
+              type="button"
+              className="admin-back-link"
+              onClick={() => navigate("/admin/orders")}
+            >
               <AdminIcon name="chevron" className="admin-back-link-icon" />
               Back to Orders
-            </Link>
+            </button>
             {/* The tracking id is carried in the accessible name rather than
                 the visible text. It has to be there: the summary card below
                 is also headed "Order", and two headings answering to the
@@ -286,7 +289,7 @@ export default function AdminOrderDetailPage() {
           <p className="admin-order-placed">
             Placed{" "}
             <time dateTime={order.placedAt}>
-              {new Date(order.placedAt).toLocaleString()}
+              {formatLocalDateTime(order.placedAt)}
             </time>
           </p>
           <div className="admin-order-heading-badges">
@@ -371,9 +374,6 @@ export default function AdminOrderDetailPage() {
             and refunds.
           </p>
         ) : null}
-      </div>
-      <div className="status-region" role="status" aria-live="polite">
-        {notice ? <p className="success-message">{notice}</p> : null}
       </div>
       {error ? (
         <p className="form-error" role="alert" tabIndex={-1} ref={errorRef}>
@@ -600,7 +600,7 @@ export default function AdminOrderDetailPage() {
                       className="admin-order-history-time"
                       dateTime={event.occurred_at}
                     >
-                      {new Date(event.occurred_at).toLocaleString()}
+                      {formatLocalDateTime(event.occurred_at)}
                     </time>
                     {event.reason ? (
                       <p className="admin-order-wrap admin-order-history-reason">

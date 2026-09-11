@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { useContext, useEffect, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import AdminProductEditorPage from "./AdminProductEditorPage.jsx";
 import CatalogFilters from "../components/CatalogFilters.jsx";
 import CatalogStatusBadge from "../components/CatalogStatusBadge.jsx";
 import ProductThumbnail from "../components/ProductThumbnail.jsx";
 import { useRealtime } from "../hooks/useRealtime.js";
+import { ToastContext } from "../hooks/useToast.js";
+import { successToast } from "../utils/mutationFeedback.js";
 import {
   listBrands,
   listCategories,
@@ -13,10 +15,8 @@ import {
 
 const PAGE_SIZE = 10;
 
-/* Session-only: restores pagination, non-search filters and scroll position
-   when returning from the Product Editor via Back to Products, without
-   persisting anything beyond the tab's lifetime. Search is deliberately
-   excluded from restoration -- it always comes back empty. */
+/* Session-only: restores pagination, filters and scroll position when
+   returning from the Product Editor, without persisting beyond this tab. */
 const LIST_STATE_KEY = "admin-products-list-state";
 
 function readStoredListState() {
@@ -63,8 +63,8 @@ export default function AdminProductsPage({ drawerProductId = null }) {
       brandId: "",
       featured: "",
       stockState: "",
-      ...restoredState?.filters,
       search: "",
+      ...restoredState?.filters,
     })),
     [page, setPage] = useState(() => restoredState?.page || 1),
     [pagination, setPagination] = useState({ page: 1, totalPages: 1 }),
@@ -82,6 +82,17 @@ export default function AdminProductsPage({ drawerProductId = null }) {
 
   // The event carries no product data -- it only means "this list may be
   // stale", so it bumps the same trigger a filter change already uses.
+  /* An outcome handed over by the surface that navigated here (a deletion,
+     say). It used to land as a green line on this page; it is a toast now,
+     like every other Admin success, and this is its only announcement. */
+  const toast = useContext(ToastContext);
+  useEffect(() => {
+    if (notice)
+      toast?.showToast?.(successToast(notice, { key: "products:notice" }));
+    // Once, for the message this page was navigated with.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   useEffect(
     () =>
       subscribe("product.updated", () => {
@@ -99,7 +110,7 @@ export default function AdminProductsPage({ drawerProductId = null }) {
     return () => {
       window.removeEventListener("scroll", trackScroll);
       writeStoredListState({
-        filters: { ...filters, search: undefined },
+        filters,
         page,
         scrollY: scrollPositionRef.current,
       });
@@ -181,12 +192,12 @@ export default function AdminProductsPage({ drawerProductId = null }) {
             activation.
           </p>
         </div>
-        <Link className="button-link" to="/admin/products/new">
+        <button
+          type="button"
+          onClick={() => navigate("/admin/products/new")}
+        >
           New product
-        </Link>
-      </div>
-      <div className="status-region" role="status" aria-live="polite">
-        {notice ? <p className="success-message">{notice}</p> : null}
+        </button>
       </div>
       <CatalogFilters
         search={filters.search}
@@ -256,12 +267,14 @@ export default function AdminProductsPage({ drawerProductId = null }) {
                   </small>
                 </td>
                 <td>
-                  <Link
+                  <button
+                    type="button"
+                    className="secondary"
                     aria-label={`Edit ${product.name}`}
-                    to={`/admin/products/${product.id}`}
+                    onClick={() => navigate(`/admin/products/${product.id}`)}
                   >
                     Edit
-                  </Link>
+                  </button>
                 </td>
               </tr>
             ))}

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useLocation, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import BackToOverviewLink from "../components/BackToOverviewLink.jsx";
 import OrderStatusBadge from "../components/OrderStatusBadge.jsx";
 import { useRealtime } from "../hooks/useRealtime.js";
 import * as ordersApi from "../services/adminOrdersApi.js";
+import { formatLocalDateTime } from "../utils/dateTime.js";
 import { formatDisplayOrderNumber } from "../utils/orderDisplay.js";
 import { centsToDollars } from "../utils/money.js";
 import {
@@ -19,8 +20,10 @@ const money = (value) => `USD ${centsToDollars(value)}`;
 
 export default function AdminOrdersPage() {
   const location = useLocation();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [orders, setOrders] = useState([]);
+  const [searchDraft, setSearchDraft] = useState("");
   const [filters, setFilters] = useState(() => {
     const status = searchParams.get("status");
     const paymentStatus = searchParams.get("paymentStatus");
@@ -126,6 +129,19 @@ export default function AdminOrdersPage() {
     setPage(1);
   }
 
+  function applySearch(event) {
+    event.preventDefault();
+    const q = searchDraft.trim();
+    setFilters((current) => (current.q === q ? current : { ...current, q }));
+    setPage(1);
+  }
+
+  function clearSearch() {
+    setSearchDraft("");
+    setFilters((current) => (current.q ? { ...current, q: "" } : current));
+    setPage(1);
+  }
+
   return (
     <section className="panel admin-orders-page admin-wide" aria-labelledby="orders-title">
       <BackToOverviewLink />
@@ -135,16 +151,32 @@ export default function AdminOrdersPage() {
           <p>Review customer Orders and their fulfillment state.</p>
         </div>
       </div>
-      <div className="catalog-filters admin-order-filters">
+      <form
+        className="catalog-filters admin-order-filters"
+        role="search"
+        onSubmit={applySearch}
+      >
         <label>
           Search
           <input
             type="search"
-            value={filters.q}
-            placeholder="Tracking ID, customer, email, or phone"
-            onChange={(event) => filter("q", event.target.value)}
+            value={searchDraft}
+            placeholder="Order number or phone"
+            onChange={(event) => setSearchDraft(event.target.value)}
           />
         </label>
+        <button type="submit" className="admin-order-search-button">
+          Search
+        </button>
+        {searchDraft || filters.q ? (
+          <button
+            type="button"
+            className="secondary admin-order-search-button"
+            onClick={clearSearch}
+          >
+            Clear search
+          </button>
+        ) : null}
         <label>
           Order status
           <select
@@ -152,11 +184,13 @@ export default function AdminOrdersPage() {
             onChange={(event) => filter("status", event.target.value)}
           >
             <option value="">All statuses</option>
-            {ORDER_STATUS_VALUES.map((status) => (
-              <option key={status} value={status}>
-                {orderStatusLabel(status)}
-              </option>
-            ))}
+            {ORDER_STATUS_VALUES.filter((status) => status !== "denied").map(
+              (status) => (
+                <option key={status} value={status}>
+                  {orderStatusLabel(status)}
+                </option>
+              )
+            )}
           </select>
         </label>
         <label>
@@ -173,7 +207,7 @@ export default function AdminOrdersPage() {
             ))}
           </select>
         </label>
-      </div>
+      </form>
       <div className="status-region" role="status" aria-live="polite">
         {resultSummary ? <p>{resultSummary}</p> : null}
       </div>
@@ -202,27 +236,35 @@ export default function AdminOrdersPage() {
               <tr>
                 <th scope="col">Order</th>
                 <th scope="col">Customer</th>
-                <th scope="col">Placed</th>
                 <th scope="col">Total</th>
                 <th scope="col">Payment</th>
+                <th scope="col">Placed</th>
                 <th scope="col">Order status</th>
               </tr>
             </thead>
             <tbody>
               {orders.map((order) => (
-                <tr key={order.id}>
+                <tr
+                  key={order.id}
+                  className="admin-order-row"
+                  onClick={() => navigate(`/admin/orders/${order.id}`)}
+                >
                   <td
                     className="admin-mobile-record-primary"
                     data-label="Order"
                   >
-                    <Link
+                    <button
+                      type="button"
                       className="admin-order-tracking admin-id-chip"
-                      to={`/admin/orders/${order.id}`}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        navigate(`/admin/orders/${order.id}`);
+                      }}
                     >
                       {order.displayOrderNumber
                         ? formatDisplayOrderNumber(order.displayOrderNumber)
                         : order.trackingId}
-                    </Link>
+                    </button>
                   </td>
                   <td
                     className="admin-mobile-record-primary"
@@ -231,11 +273,6 @@ export default function AdminOrdersPage() {
                     <span className="admin-order-customer">
                       {order.customer.fullName}
                     </span>
-                  </td>
-                  <td data-label="Placed">
-                    <time dateTime={order.placedAt}>
-                      {new Date(order.placedAt).toLocaleString()}
-                    </time>
                   </td>
                   <td data-label="Total">{money(order.totalCents)}</td>
                   <td className="admin-order-payment-cell" data-label="Payment">
@@ -246,6 +283,11 @@ export default function AdminOrdersPage() {
                       kind="payment"
                       value={order.paymentStatus}
                     />
+                  </td>
+                  <td data-label="Placed">
+                    <time dateTime={order.placedAt}>
+                      {formatLocalDateTime(order.placedAt)}
+                    </time>
                   </td>
                   <td className="admin-order-status-cell" data-label="Status">
                     <OrderStatusBadge value={order.status} />

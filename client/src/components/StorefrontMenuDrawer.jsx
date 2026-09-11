@@ -1,11 +1,32 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Link } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { useScrollLock } from "../hooks/useScrollLock.js";
 import {
   rootsWithChildren,
   shopPathForCategory,
 } from "../utils/storefrontNavigation.js";
+
+/** A child category and its own descendants, indented by depth. */
+function DrawerBranch({ nodes, onSelect, depth = 0 }) {
+  return nodes.map((node) => (
+    <div key={node.slug}>
+      <button
+        type="button"
+        className="storefront-menu-category"
+        style={{ "--menu-depth": depth }}
+        onClick={() => onSelect(node.slug)}
+      >
+        {node.name}
+      </button>
+      <DrawerBranch
+        nodes={node.children}
+        onSelect={onSelect}
+        depth={depth + 1}
+      />
+    </div>
+  ));
+}
 
 /**
  * The small-screen navigation drawer.
@@ -15,11 +36,10 @@ import {
  * animation that yields to prefers-reduced-motion. That interaction was
  * already the best in the codebase; only its contents change.
  *
- * What changes is hierarchy. Every root and every child used to render flat
- * and fully expanded, which a real catalogue turns into an unreadable wall.
- * Roots are now collapsed disclosures, and the destinations a guest actually
- * needs -- Shop, About, Track Order -- sit above the taxonomy rather than
- * below it.
+ * Roots are collapsed disclosures -- a real catalogue is a wall when it is
+ * fully expanded -- and a root's whole subtree, not just one level, sits
+ * inside. Every destination is a button routed with useNavigate, because
+ * these are in-app filter and navigation controls rather than documents.
  */
 export default function StorefrontMenuDrawer({
   open,
@@ -31,6 +51,7 @@ export default function StorefrontMenuDrawer({
   const drawerRef = useRef(null);
   const closingRef = useRef(false);
   const [expanded, setExpanded] = useState(null);
+  const navigate = useNavigate();
 
   const close = useCallback(() => {
     if (closingRef.current) return;
@@ -98,6 +119,14 @@ export default function StorefrontMenuDrawer({
 
   if (!open) return null;
   const roots = rootsWithChildren(categories);
+  /* Closing is what makes the drawer's navigation feel like navigation: the
+     route change alone would leave the layer covering the page it just
+     opened. `close` runs the same exit animation as the close button. */
+  const go = (path) => {
+    navigate(path);
+    close();
+  };
+  const selectCategory = (slug) => go(shopPathForCategory(slug));
 
   /* Portalled for the same reason CartDrawer now is: rendered inline this
      was a position:fixed layer inside `.storefront-page` (overflow-x: clip),
@@ -148,21 +177,23 @@ export default function StorefrontMenuDrawer({
 
         <nav aria-label="Mobile navigation">
           <div className="storefront-menu-primary">
-            <Link to="/shop" onClick={close}>
+            <button type="button" onClick={() => go("/shop")}>
               Shop All
-            </Link>
-            <Link to="/shop?sort=newest" onClick={close}>
+            </button>
+            {/* Was `?sort=newest`. Sort is a price control now, so the link
+                would have carried a value the Shop select cannot show. */}
+            <button type="button" onClick={() => go("/shop")}>
               New Arrivals
-            </Link>
-            <Link to="/about" onClick={close}>
+            </button>
+            <button type="button" onClick={() => go("/about")}>
               About Us
-            </Link>
+            </button>
             {/* Guest checkout makes tracking the main post-purchase action,
                 so it sits with the primary destinations rather than at the
                 bottom of the taxonomy. */}
-            <Link to="/track-order" onClick={close}>
+            <button type="button" onClick={() => go("/track-order")}>
               Track Order
-            </Link>
+            </button>
           </div>
 
           {roots.length ? (
@@ -186,33 +217,29 @@ export default function StorefrontMenuDrawer({
                     </button>
                     {expanded === root.slug ? (
                       <div className="storefront-menu-children">
-                        <Link
-                          to={shopPathForCategory(root.slug)}
-                          onClick={close}
+                        <button
+                          type="button"
+                          className="storefront-menu-category"
+                          onClick={() => selectCategory(root.slug)}
                         >
                           Shop all {root.name}
-                        </Link>
-                        {root.children.map((child) => (
-                          <Link
-                            key={child.slug}
-                            to={shopPathForCategory(child.slug)}
-                            onClick={close}
-                          >
-                            {child.name}
-                          </Link>
-                        ))}
+                        </button>
+                        <DrawerBranch
+                          nodes={root.children}
+                          onSelect={selectCategory}
+                        />
                       </div>
                     ) : null}
                   </div>
                 ) : (
-                  <Link
+                  <button
                     key={root.slug}
+                    type="button"
                     className="storefront-menu-accordion-link"
-                    to={shopPathForCategory(root.slug)}
-                    onClick={close}
+                    onClick={() => selectCategory(root.slug)}
                   >
                     {root.name}
-                  </Link>
+                  </button>
                 )
               )}
             </div>
@@ -234,13 +261,14 @@ export default function StorefrontMenuDrawer({
                 {expanded === "brands" ? (
                   <div className="storefront-menu-children">
                     {brands.map((brand) => (
-                      <Link
+                      <button
                         key={brand.slug}
-                        to={`/shop?brand=${brand.slug}`}
-                        onClick={close}
+                        type="button"
+                        className="storefront-menu-category"
+                        onClick={() => go(`/shop?brand=${brand.slug}`)}
                       >
                         {brand.name}
-                      </Link>
+                      </button>
                     ))}
                   </div>
                 ) : null}

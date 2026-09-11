@@ -1,6 +1,11 @@
 import { useLayoutEffect, useRef } from "react";
 import FormField from "./FormField.jsx";
 import CurrencyInput from "./CurrencyInput.jsx";
+import {
+  AdminBrandPicker,
+  AdminCategoryPicker,
+} from "./CatalogFilters.jsx";
+import { centsToDollars } from "../utils/catalogForm.js";
 
 /* The two left-column cards of the product editor. Both live inside one
    <form id="product-basics-form"> so the header's Save button keeps
@@ -36,9 +41,32 @@ export default function ProductBasicsForm({
   onBasePriceChange,
   issues = [],
 }) {
-  const categoryNames = new Map(
-    categories.map((category) => [category.id, category.name])
-  );
+  const categoriesById = new Map(
+      categories.map((category) => [category.id, category])
+    ),
+    retainedCategoryIds = (() => {
+      const retained = new Set();
+      const seen = new Set();
+      let current = categoriesById.get(form.categoryId);
+      while (current && !seen.has(current.id)) {
+        seen.add(current.id);
+        retained.add(current.id);
+        current = categoriesById.get(current.parentId);
+      }
+      return retained;
+    })(),
+    editorCategories = categories
+      .filter(
+        (category) => category.isActive || retainedCategoryIds.has(category.id)
+      )
+      .map((category) => ({
+        ...category,
+        name: category.isActive ? category.name : `${category.name} (Inactive)`,
+        selectable: category.isActive,
+      })),
+    editorBrands = brands.filter(
+      (brand) => brand.isActive || brand.id === form.brandId
+    );
   const descriptionRef = useRef(null);
   useAutosizeTextarea(descriptionRef, form.description);
   function field(key) {
@@ -94,32 +122,29 @@ export default function ProductBasicsForm({
             />
           </FormField>
           <div className="form-columns-2">
-            <FormField label="Brand">
-              <select {...field("brandId")}>
-                <option value="">Select brand</option>
-                {brands
-                  .filter((b) => b.isActive || b.id === form.brandId)
-                  .map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name}
-                    </option>
-                  ))}
-              </select>
-            </FormField>
-            <FormField label="Category">
-              <select {...field("categoryId")}>
-                <option value="">Select category</option>
-                {categories
-                  .filter((c) => c.isActive || c.id === form.categoryId)
-                  .map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.parentId
-                        ? `${categoryNames.get(c.parentId)} / ${c.name}`
-                        : c.name}
-                    </option>
-                  ))}
-              </select>
-            </FormField>
+            <div className="form-field">
+              <AdminBrandPicker
+                brandId={form.brandId}
+                onBrand={(brandId) => setForm({ ...form, brandId })}
+                brands={editorBrands}
+                emptyLabel="Select brand"
+              />
+            </div>
+            <div className="form-field">
+              <AdminCategoryPicker
+                categoryId={form.categoryId}
+                onCategory={(categoryId) => setForm({ ...form, categoryId })}
+                categories={editorCategories}
+                label="Category"
+                emptyLabel="Select category"
+                triggerProps={inputErrorProps("categoryId")}
+              />
+              {issue("categoryId") ? (
+                <small id="product-categoryId-error" className="field-error">
+                  {issue("categoryId").message}
+                </small>
+              ) : null}
+            </div>
           </div>
           {/* SKU, base price and sale price on one row: the three figures a
               merchant checks together. Each is its own grid column, so they

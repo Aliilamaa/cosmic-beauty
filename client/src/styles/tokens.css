@@ -299,6 +299,14 @@
   --nav-badge-surface: var(--cream-200);
   --nav-badge-text: var(--plum-900);
 
+  /* Category words in the menus and in Shop's filter tree. The menus open on
+     white, so the Admin's quiet-plum direction has to be taken at a value
+     that actually reads there: --action is 8:1 on white, where a genuinely
+     light purple would be around 2:1. Text only -- no pill, no padding, no
+     background. */
+  --nav-category-text: var(--action);
+  --nav-category-text-hover: var(--action-hover);
+
   /* Compatibility aliases for the existing storefront rules. */
   --storefront-plum: var(--action);
   --storefront-plum-dark: var(--plum-900);

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { useRealtime } from "../hooks/useRealtime.js";
 import * as transactionsApi from "../services/adminTransactionsApi.js";
+import { formatLocalDateTime } from "../utils/dateTime.js";
 import { formatDisplayOrderNumber } from "../utils/orderDisplay.js";
 import { centsStringToDollars } from "../utils/money.js";
 import { paymentMethodLabel } from "../utils/orderLabels.js";
@@ -31,6 +32,7 @@ function dateBoundary(value, endOfDay) {
 }
 
 export default function AdminTransactionsPage() {
+  const navigate = useNavigate();
   const [transactions, setTransactions] = useState([]);
   const [filters, setFilters] = useState({
     q: "",
@@ -244,13 +246,19 @@ export default function AdminTransactionsPage() {
             </caption>
             <thead>
               <tr>
-                <th scope="col">Timestamp</th>
                 <th scope="col">Order</th>
                 <th scope="col">Type</th>
                 <th scope="col">Payment method</th>
-                <th scope="col">Products subtotal</th>
-                <th scope="col">Delivery fee</th>
-                <th scope="col">Amount received</th>
+                <th scope="col" className="admin-transaction-money">
+                  Products subtotal
+                </th>
+                <th scope="col" className="admin-transaction-money">
+                  Delivery fee
+                </th>
+                <th scope="col" className="admin-transaction-money">
+                  Amount received
+                </th>
+                <th scope="col">Timestamp</th>
               </tr>
             </thead>
             <tbody>
@@ -263,26 +271,21 @@ export default function AdminTransactionsPage() {
                   >
                     <td
                       className="admin-mobile-record-primary"
-                      data-label="Timestamp"
-                    >
-                      <time dateTime={transaction.occurredAt}>
-                        {new Date(transaction.occurredAt).toLocaleString()}
-                      </time>
-                    </td>
-                    <td
-                      className="admin-mobile-record-primary"
                       data-label="Order"
                     >
-                      <Link
+                      <button
+                        type="button"
                         className="admin-id-chip"
-                        to={`/admin/transactions/${transaction.id}`}
+                        onClick={() =>
+                          navigate(`/admin/transactions/${transaction.id}`)
+                        }
                       >
                         {transaction.displayOrderNumber
                           ? formatDisplayOrderNumber(
                               transaction.displayOrderNumber
                             )
                           : transaction.trackingId}
-                      </Link>
+                      </button>
                     </td>
                     <td data-label="Type">
                       <span
@@ -326,6 +329,11 @@ export default function AdminTransactionsPage() {
                       >
                         {money(transaction.amountCents, transaction.currency)}
                       </strong>
+                    </td>
+                    <td data-label="Timestamp">
+                      <time dateTime={transaction.occurredAt}>
+                        {formatLocalDateTime(transaction.occurredAt)}
+                      </time>
                     </td>
                   </tr>
                 );

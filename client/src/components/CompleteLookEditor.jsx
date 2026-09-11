@@ -7,7 +7,28 @@ import {
 } from "react";
 import { listProducts } from "../services/catalogApi.js";
 import ProductThumbnail from "./ProductThumbnail.jsx";
-import SortableHandle from "./SortableHandle.jsx";
+
+/* Same drawing conventions as AdminIcon (24 grid, 1.6 stroke, currentColor,
+   decorative): the sprite has no minus, and one <path> is not worth a new
+   shared module. */
+function GlyphIcon({ d }) {
+  return (
+    <svg
+      className="admin-icon"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d={d} />
+    </svg>
+  );
+}
+const MinusIcon = () => <GlyphIcon d="M5 12h14" />,
+  PlusIcon = () => <GlyphIcon d="M12 5v14M5 12h14" />;
 
 function setMappedRef(map, key, node) {
   if (node) map.current.set(key, node);
@@ -96,8 +117,7 @@ const CompleteLookEditor = forwardRef(function CompleteLookEditor(
     retryRef = useRef(null),
     saveRef = useRef(null),
     addButtonRefs = useRef(new Map()),
-    removeButtonRefs = useRef(new Map()),
-    moveButtonRefs = useRef(new Map());
+    removeButtonRefs = useRef(new Map());
   const selected = controlledSelected ?? localSelected,
     setSelected = setControlledSelected ?? setLocalSelected,
     globallySaved = !onSave;
@@ -174,16 +194,6 @@ const CompleteLookEditor = forwardRef(function CompleteLookEditor(
         .map((id) => removeButtonRefs.current.get(id))
         .find(Boolean);
       target ||= searchRef.current;
-    } else if (pending.kind === "move") {
-      const requested = moveButtonRefs.current.get(
-          `${pending.id}:${pending.direction}`
-        ),
-        alternate = moveButtonRefs.current.get(
-          `${pending.id}:${pending.direction * -1}`
-        );
-      target = requested && !requested.disabled ? requested : null;
-      target ||= alternate && !alternate.disabled ? alternate : null;
-      target ||= removeButtonRefs.current.get(pending.id);
     } else if (pending.kind === "retry") {
       if (candidateLoading) return;
       if (candidateError) target = retryRef.current;
@@ -267,29 +277,6 @@ const CompleteLookEditor = forwardRef(function CompleteLookEditor(
     requestFocus({ kind: "remove", removedId: id, fallbackIds });
   }
 
-  function move(index, direction) {
-    const item = selected[index];
-    setSelected((current) => {
-      const next = [...current],
-        target = index + direction;
-      [next[index], next[target]] = [next[target], next[index]];
-      return next;
-    });
-    setAnnouncement(`Moved ${item.name} ${direction < 0 ? "up" : "down"}.`);
-    requestFocus({ kind: "move", id: item.id, direction });
-  }
-
-  function moveTo(index, target) {
-    const item = selected[index];
-    setSelected((current) => {
-      const next = [...current],
-        [moved] = next.splice(index, 1);
-      next.splice(target, 0, moved);
-      return next;
-    });
-    setAnnouncement(`Moved ${item.name} to position ${target + 1}.`);
-  }
-
   async function save() {
     if (savingRef.current) return;
     savingRef.current = true;
@@ -338,29 +325,13 @@ const CompleteLookEditor = forwardRef(function CompleteLookEditor(
           {saveError}
         </p>
       ) : null}
-      <h3 id="complete-look-selected-heading">Selected order</h3>
+      <h3 id="complete-look-selected-heading">Selected products</h3>
       <ol
         className="ordered-selection"
         aria-labelledby="complete-look-selected-heading"
       >
-        {selected.map((item, index) => (
-          <li
-            key={item.id}
-            data-sort-list="complete-look"
-            data-sort-id={item.id}
-            data-index={index}
-          >
-            {globallySaved ? (
-              <SortableHandle
-                itemId={item.id}
-                index={index}
-                itemCount={selected.length}
-                label={item.name}
-                listId="complete-look"
-                surface
-                onMove={moveTo}
-              />
-            ) : null}
+        {selected.map((item) => (
+          <li key={item.id}>
             <ProductThumbnail
               image={item.primaryImage}
               productName={item.name}
@@ -368,47 +339,16 @@ const CompleteLookEditor = forwardRef(function CompleteLookEditor(
             <span className="complete-look-product-label">
               {item.name} <small>({item.status})</small>
             </span>
-            <div className="action-list complete-look-actions">
-              {!globallySaved ? (
-                <button
-                  ref={(node) =>
-                    setMappedRef(moveButtonRefs, `${item.id}:-1`, node)
-                  }
-                  type="button"
-                  className="secondary move-button"
-                  aria-label={`Move ${item.name} up`}
-                  title="Move up"
-                  disabled={index === 0}
-                  onClick={() => move(index, -1)}
-                >
-                  <span aria-hidden="true">↑</span>
-                </button>
-              ) : null}
-              {!globallySaved ? (
-                <button
-                  ref={(node) =>
-                    setMappedRef(moveButtonRefs, `${item.id}:1`, node)
-                  }
-                  type="button"
-                  className="secondary move-button"
-                  aria-label={`Move ${item.name} down`}
-                  title="Move down"
-                  disabled={index === selected.length - 1}
-                  onClick={() => move(index, 1)}
-                >
-                  <span aria-hidden="true">↓</span>
-                </button>
-              ) : null}
-              <button
-                ref={(node) => setMappedRef(removeButtonRefs, item.id, node)}
-                type="button"
-                className="danger"
-                aria-label={`Remove ${item.name}`}
-                onClick={() => remove(item.id)}
-              >
-                Remove
-              </button>
-            </div>
+            <button
+              ref={(node) => setMappedRef(removeButtonRefs, item.id, node)}
+              type="button"
+              className="icon-minus-button"
+              aria-label={`Remove ${item.name}`}
+              title={`Remove ${item.name}`}
+              onClick={() => remove(item.id)}
+            >
+              <MinusIcon />
+            </button>
           </li>
         ))}
       </ol>
@@ -481,7 +421,7 @@ const CompleteLookEditor = forwardRef(function CompleteLookEditor(
                     <button
                       ref={(node) => setMappedRef(addButtonRefs, item.id, node)}
                       type="button"
-                      className="secondary complete-look-candidate-action"
+                      className="complete-look-candidate-action"
                       disabled={selected.length >= 12}
                       aria-label={
                         globallySaved
@@ -490,11 +430,7 @@ const CompleteLookEditor = forwardRef(function CompleteLookEditor(
                       }
                       onClick={() => add(item)}
                     >
-                      {globallySaved ? (
-                        <span aria-hidden="true">+</span>
-                      ) : (
-                        "Add"
-                      )}
+                      {globallySaved ? <PlusIcon /> : "Add"}
                     </button>
                   </li>
                 );

@@ -45,10 +45,35 @@ test("availability is derived from the authoritative computed quantity", () => {
   assert.equal(productView(baseRow, new Map()).available, null);
 });
 
-test("exact stock counts never cross the public boundary", () => {
-  const view = productView({ ...baseRow, available_quantity: 7 }, new Map());
-  assert.equal(Object.hasOwn(view, "availableQuantity"), false);
-  assert.equal(JSON.stringify(view).includes("7"), false);
+test("listing publishes a basket ceiling, not a warehouse total, and only for simple/ready-set rows", () => {
+  // Simple (and Ready Set, which is stored as sellable_mode "simple"): the
+  // row figure is a purchasable quantity, capped at the basket's own rule --
+  // the same number product detail already publishes for these modes.
+  const simple = productView({ ...baseRow, available_quantity: 7 }, new Map());
+  assert.equal(simple.maxQuantity, 7);
+  assert.equal(Object.hasOwn(simple, "availableQuantity"), false);
+
+  const deep = productView(
+    { ...baseRow, available_quantity: 5000 },
+    new Map()
+  );
+  assert.equal(deep.maxQuantity, 99);
+
+  // Configurable and Custom Set publish none: their row figure is a rollup
+  // across variants or components, never a single purchasable quantity --
+  // exactly why detail also withholds it until a variant is matched or
+  // components are chosen.
+  const configurable = productView(
+    { ...baseRow, sellable_mode: "configurable", available_quantity: 12 },
+    new Map()
+  );
+  assert.equal(configurable.maxQuantity, null);
+
+  const customSet = productView(
+    { ...baseRow, set_type: "custom", available_quantity: 12 },
+    new Map()
+  );
+  assert.equal(customSet.maxQuantity, null);
 });
 
 test("every product view is fed a computed availability column", () => {
@@ -70,17 +95,22 @@ test("every product view is fed a computed availability column", () => {
 });
 
 test("sold-out products remain addressable while discovery guards stay intact", () => {
-  // Landing and the two Shop-filter summaries remain in-stock discovery
+  // Landing and the Shop price-range summary remain in-stock discovery
   // surfaces. Product detail intentionally has no availability guard so a
   // live sold-out product remains addressable, and related/recommended rows
   // continue to filter through their explicit aliases.
+  //
+  // The Shop brand choices are no longer among them: the facet is derived
+  // from the listing's own conditions, and Shop lists sold-out products. A
+  // stock rule here and not there is what used to drop a fully sold-out
+  // brand out of the filter while its products were still on the page.
   const guards = SERVICE_SOURCE.match(
     /PUBLIC_AVAILABLE_QUANTITY_SQL\}\)\s*>\s*0/g
   );
   assert.equal(
     guards.length,
-    3,
-    "landing and the two Shop-filter summaries still filter"
+    2,
+    "landing and the Shop price-range summary still filter"
   );
   for (const alias of ["related", "candidate"])
     assert.ok(

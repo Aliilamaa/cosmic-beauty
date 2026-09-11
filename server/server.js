@@ -8,6 +8,7 @@ import { createLocalImageStorageAdapter } from "./services/localImageStorageAdap
 import { createCatalogImageCleanupService } from "./services/catalogImageCleanupService.js";
 import { createContentImageCleanupService } from "./services/contentImageCleanupService.js";
 import { createBrandImageCleanupService } from "./services/brandImageCleanupService.js";
+import { createCategoryImageCleanupService } from "./services/categoryImageCleanupService.js";
 import { createResendEmailProvider } from "./services/resendEmailProvider.js";
 import { createConsoleEmailProvider } from "./services/consoleEmailProvider.js";
 import { createEmailPayloadCrypto } from "./utils/emailPayloadCrypto.js";
@@ -78,11 +79,16 @@ async function startServer() {
     pool,
     imageStorage: contentImageStorage,
   });
+  const categoryImageCleanupService = createCategoryImageCleanupService({
+    pool,
+    imageStorage: contentImageStorage,
+  });
   const stopMaintenance = startMaintenanceService({
     pool,
     imageCleanupService,
     contentImageCleanupService,
     brandImageCleanupService,
+    categoryImageCleanupService,
     emailDeliveryService,
   });
   if (emailDeliveryService) {

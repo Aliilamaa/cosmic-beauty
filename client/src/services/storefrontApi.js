@@ -48,5 +48,8 @@ export const storefrontImageUrl = (imageId, rendition, version) =>
 export const brandLogoImageUrl = (imageId, rendition = "thumbnail") =>
   `${import.meta.env.VITE_API_URL}/api/storefront/brands/images/${imageId}/${rendition}`;
 
+export const categoryImageUrl = (imageId, rendition = "thumbnail") =>
+  `${import.meta.env.VITE_API_URL}/api/storefront/categories/images/${imageId}/${rendition}`;
+
 export const contentImageUrl = (imageId, rendition, version) =>
   `${import.meta.env.VITE_API_URL}/api/storefront/content/images/${imageId}/${rendition}${Number.isInteger(version) ? `?v=${version}` : ""}`;

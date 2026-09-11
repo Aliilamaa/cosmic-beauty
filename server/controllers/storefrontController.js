@@ -3,6 +3,7 @@ export function createStorefrontController({
   cartService,
   imageService,
   brandImageService = null,
+  categoryImageService = null,
   contentService = null,
 }) {
   // Footers on every storefront page need the published policy slugs. Pages
@@ -86,6 +87,21 @@ export function createStorefrontController({
     async brandImage(request, response, next) {
       try {
         const body = await brandImageService.readPublicImage(
+          request.params.imageId,
+          request.params.rendition
+        );
+        response
+          .type("image/webp")
+          .set("Cross-Origin-Resource-Policy", "same-site")
+          .set("Cache-Control", "public, max-age=300")
+          .send(body);
+      } catch (error) {
+        next(error);
+      }
+    },
+    async categoryImage(request, response, next) {
+      try {
+        const body = await categoryImageService.readPublicImage(
           request.params.imageId,
           request.params.rendition
         );

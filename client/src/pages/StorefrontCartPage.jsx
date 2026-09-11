@@ -1,4 +1,5 @@
-import { Link } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
+import CartRemoveButton from "../components/CartRemoveButton.jsx";
 import PageTitle from "../components/PageTitle.jsx";
 import { useCart } from "../context/CartContext.jsx";
 import * as storefrontApi from "../services/storefrontApi.js";
@@ -12,6 +13,7 @@ import { centsToDollars } from "../utils/money.js";
 const money = (value) => `USD ${centsToDollars(value)}`;
 
 export default function StorefrontCartPage() {
+  const navigate = useNavigate();
   const {
     items,
     updateQuantity,
@@ -41,9 +43,13 @@ export default function StorefrontCartPage() {
             <span className="storefront-state-mark" aria-hidden="true" />
             <h2>Your cart is empty</h2>
             <p>Discover something you’ll love.</p>
-            <Link className="storefront-primary-action" to="/shop">
+            <button
+              type="button"
+              className="storefront-primary-action"
+              onClick={() => navigate("/shop")}
+            >
               Continue Shopping
-            </Link>
+            </button>
           </section>
         ) : (
           <>
@@ -114,15 +120,20 @@ export default function StorefrontCartPage() {
                               .join(" · ")}
                           </p>
                         ) : null}
+                        {/* The components, not the questions that produced
+                            them: a group is named "Choose your X", which is
+                            builder wording with nothing left to choose here. */}
                         {row?.componentSelections?.length ? (
-                          <p>
-                            {row.componentSelections
-                              .map(
-                                (choice) =>
-                                  `${choice.groupName}: ${choice.productName}`
-                              )
-                              .join(" · ")}
-                          </p>
+                          <ul className="storefront-cart-line-components">
+                            {row.componentSelections.map((choice) => (
+                              <li key={choice.sku}>
+                                {choice.productName}
+                                {choice.requiredQuantity > 1
+                                  ? ` ×${choice.requiredQuantity}`
+                                  : ""}
+                              </li>
+                            ))}
+                          </ul>
                         ) : null}
                         {row?.status === "unavailable" ? (
                           <p className="storefront-field-error" role="alert">
@@ -142,8 +153,11 @@ export default function StorefrontCartPage() {
                         <div className="storefront-quantity-control">
                           <button
                             type="button"
-                            aria-label={`Decrease ${row?.product?.name || "item"} quantity`}
-                            disabled={item.quantity <= 1}
+                            aria-label={
+                              item.quantity <= 1
+                                ? `Remove ${row?.product?.name || "item"} from cart`
+                                : `Decrease ${row?.product?.name || "item"} quantity`
+                            }
                             onClick={() =>
                               updateQuantity(key, item.quantity - 1)
                             }
@@ -183,9 +197,10 @@ export default function StorefrontCartPage() {
                         ) : null}
                       </div>
                       <div className="storefront-cart-line-end">
-                        <button type="button" onClick={() => removeItem(key)}>
-                          Remove
-                        </button>
+                        <CartRemoveButton
+                          productName={row?.product?.name}
+                          onClick={() => removeItem(key)}
+                        />
                         {row?.status === "valid" ? (
                           <strong>{money(row.lineTotalCents)}</strong>
                         ) : null}
@@ -204,9 +219,13 @@ export default function StorefrontCartPage() {
                 {data?.allPurchasable &&
                 !validation.loading &&
                 !validation.error ? (
-                  <Link className="storefront-primary-action" to="/checkout">
+                  <button
+                    type="button"
+                    className="storefront-primary-action"
+                    onClick={() => navigate("/checkout")}
+                  >
                     PROCEED TO CHECKOUT
-                  </Link>
+                  </button>
                 ) : (
                   <button
                     className="storefront-primary-action"

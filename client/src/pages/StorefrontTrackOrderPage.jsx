@@ -98,9 +98,8 @@ export default function StorefrontTrackOrderPage() {
         {!order ? (
           <section className="storefront-checkout-card storefront-track-form-card">
             <header>
-              <span className="storefront-state-mark" aria-hidden="true" />
               <h1>Track Your Order</h1>
-              <p>
+              <p> 
                 Enter your Tracking ID and the phone number used at Checkout.
               </p>
             </header>

@@ -30,11 +30,16 @@ export default function AdminLayout() {
     await logout();
     navigate("/admin/login", { replace: true });
   }
-  const title = pathname.startsWith("/admin/orders/")
+  const normalizedPath = pathname.replace(/\/+$/, "") || "/";
+  const title = normalizedPath.startsWith("/admin/orders/")
     ? "Order details"
-    : pathname.startsWith("/admin/transactions/")
+    : normalizedPath.startsWith("/admin/transactions/")
       ? "Transaction details"
-      : titles[pathname] || "Admin";
+      : normalizedPath === "/admin/products/new"
+        ? "Products"
+        : normalizedPath.startsWith("/admin/products/")
+          ? "Edit product"
+          : titles[normalizedPath] || "Admin";
   return (
     <RealtimeProvider>
       <ToastProvider>

@@ -174,9 +174,10 @@ describe("Track Order routing stays independent", () => {
     renderShell();
     await screen.findByRole("navigation", { name: "Main" });
     const actions = document.querySelector(".storefront-header-actions");
+    // A button in the header: internal navigation, driven by useNavigate.
     expect(
-      within(actions).getByRole("link", { name: "Track Order" })
-    ).toHaveAttribute("href", "/track-order");
+      within(actions).getByRole("button", { name: "Track Order" })
+    ).toBeVisible();
 
     const footer = within(screen.getByRole("contentinfo")).getByRole(
       "navigation",
@@ -204,18 +205,22 @@ describe("About Us label", () => {
     await screen.findByRole("navigation", { name: "Main" });
 
     // Both desktop layouts render; each carries the same label.
-    const links = screen.getAllByRole("link", { name: "About Us" });
-    expect(links.length).toBeGreaterThanOrEqual(2);
-    for (const link of links) expect(link).toHaveAttribute("href", "/about");
-    expect(screen.queryByRole("link", { name: "About" })).toBeNull();
+    const controls = screen.getAllByRole("button", { name: "About Us" });
+    expect(controls.length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByRole("button", { name: "About" })).toBeNull();
+    expect(
+      within(screen.getByRole("contentinfo")).getByRole("link", {
+        name: "About Us",
+      })
+    ).toHaveAttribute("href", "/about");
 
     await user.click(
       screen.getByRole("button", { name: "Open navigation menu" })
     );
     const drawer = screen.getByRole("dialog", { name: "Main navigation" });
     expect(
-      within(drawer).getByRole("link", { name: "About Us" })
-    ).toHaveAttribute("href", "/about");
+      within(drawer).getByRole("button", { name: "About Us" })
+    ).toBeVisible();
   });
 });
 
@@ -554,6 +559,10 @@ describe("Shop search preserves what is being typed", () => {
       () => expect(screen.getByLabelText("Query")).toHaveTextContent(value),
       { timeout: 3000 }
     );
+  /* Searching is an act now, not a pause in typing: nothing below waits for
+     a timer, because there is no longer one to wait for. */
+  const submit = (user) =>
+    user.click(screen.getByRole("button", { name: "Search products" }));
 
   it.each([
     ["hair care"],
@@ -567,8 +576,10 @@ describe("Shop search preserves what is being typed", () => {
     await shopReady();
 
     await user.type(field(), phrase);
-    // Visible immediately, before any debounce boundary.
+    // Visible immediately, and no request has been made for any prefix of it.
     expect(field()).toHaveValue(phrase);
+    expect(screen.getByLabelText("Query")).toHaveTextContent("");
+    await submit(user);
     await settled(phrase);
     // And still exactly this after the query it set echoes back.
     expect(field()).toHaveValue(phrase);
@@ -580,6 +591,7 @@ describe("Shop search preserves what is being typed", () => {
     await shopReady();
 
     await user.type(field(), "hair");
+    await submit(user);
     await settled("hair");
     // The URL now holds the trimmed "hair". Pressing space must not be undone
     // by that value being written back into the field.
@@ -590,20 +602,23 @@ describe("Shop search preserves what is being typed", () => {
 
     await user.type(field(), "care");
     expect(field()).toHaveValue("hair care");
+    await submit(user);
     await settled("hair care");
     expect(field()).toHaveValue("hair care");
   });
 
-  it("survives typing that continues across a debounce boundary", async () => {
+  it("survives typing that continues after a search was applied", async () => {
     const user = userEvent.setup();
     renderShop();
     await shopReady();
 
     await user.type(field(), "skin");
+    await submit(user);
     await settled("skin");
     // Keep typing while the previous query is already in the URL.
     await user.type(field(), " care products");
     expect(field()).toHaveValue("skin care products");
+    await submit(user);
     await settled("skin care products");
     expect(field()).toHaveValue("skin care products");
   });
@@ -621,6 +636,7 @@ describe("Shop search preserves what is being typed", () => {
     expect(field()).toHaveValue("body ");
     await user.type(field(), "mist");
     expect(field()).toHaveValue("body mist");
+    await submit(user);
     await settled("body mist");
     expect(field()).toHaveValue("body mist");
   });
@@ -632,6 +648,7 @@ describe("Shop search preserves what is being typed", () => {
 
     const node = field();
     await user.type(node, "hair care");
+    await submit(user);
     await settled("hair care");
     // Same DOM node across the settle: the fix that made the space bug
     // possible was replacing a remount, and it must not come back.
@@ -639,18 +656,24 @@ describe("Shop search preserves what is being typed", () => {
     expect(node.selectionStart).toBe("hair care".length);
   });
 
-  it("still clears when the Search chip is removed from outside", async () => {
+  it("clears the query by submitting an empty field", async () => {
     const user = userEvent.setup();
     renderShop("/shop?q=hair%20care");
     await shopReady();
     await waitFor(() => expect(field()).toHaveValue("hair care"));
 
-    await user.click(
-      await screen.findByRole("button", {
-        name: "Remove Search: hair care filter",
-      })
+    /* The chip that used to echo the field is gone -- it only ever repeated
+       what the field already showed, one round trip late. Emptying the field
+       and submitting is the way out. */
+    expect(
+      screen.queryByRole("button", { name: /Remove Search:/ })
+    ).toBeNull();
+    await user.clear(field());
+    await submit(user);
+    await waitFor(() =>
+      expect(screen.getByLabelText("Query")).toHaveTextContent("")
     );
-    await waitFor(() => expect(field()).toHaveValue(""));
+    expect(field()).toHaveValue("");
   });
 
   it("trims only at the request boundary", async () => {
@@ -659,11 +682,13 @@ describe("Shop search preserves what is being typed", () => {
     await shopReady();
 
     await user.type(field(), "  hair care  ");
+    // Untouched while it is still a draft: the padding is the customer's.
     expect(field()).toHaveValue("  hair care  ");
-    // The request and the URL get the trimmed phrase; the field keeps what
-    // the customer actually typed.
+    await submit(user);
+    // The request and the URL get the trimmed phrase, and the field agrees
+    // with what was actually searched for.
     await settled("hair care");
-    expect(field()).toHaveValue("  hair care  ");
+    expect(field()).toHaveValue("hair care");
   });
 
   it("receives a query handed over by the shell search disclosure", async () => {

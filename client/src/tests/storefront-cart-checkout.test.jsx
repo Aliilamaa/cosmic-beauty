@@ -735,10 +735,11 @@ describe("guest cart and checkout", () => {
     // Both navigations are in the markup and the viewport range decides which
     // is shown, so scope the assertion to the drawer this test opened.
     const menu = await screen.findByRole("dialog", { name: "Main navigation" });
-    expect(within(menu).getByRole("link", { name: "Makeup" })).toHaveAttribute(
-      "href",
-      "/shop?category=makeup"
-    );
+    // A button: the drawer's category controls drive Shop's filter through
+    // useNavigate rather than posing as documents.
+    expect(
+      within(menu).getByRole("button", { name: "Makeup" })
+    ).toBeVisible();
   });
 
   it("recovers from malformed storage and ignores invalid references", async () => {

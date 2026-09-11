@@ -1,5 +1,25 @@
 import { FAILED, STAGED, UPLOADING } from "../utils/stagedImages.js";
 
+/* Same drawing conventions as AdminIcon (24 grid, 1.6 stroke, currentColor,
+   decorative): the sprite has no minus, and one <path> is not worth a new
+   shared module. */
+function MinusIcon() {
+  return (
+    <svg
+      className="admin-icon"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d="M5 12h14" />
+    </svg>
+  );
+}
+
 const STATE_LABEL = {
   [STAGED]: "Pending",
   [UPLOADING]: "Uploading…",
@@ -35,11 +55,18 @@ export default function StagedImageQueue({
   return (
     <div className="staged-queue">
       <div className="staged-queue-bar">
-        <label className="staged-queue-pick">
-          <span className="button-link secondary staged-queue-pick-label">
-            + Add images
-          </span>
+        <label
+          className="staged-queue-pick media-upload-dropzone"
+          onDragOver={(event) => event.preventDefault()}
+          onDrop={(event) => {
+            event.preventDefault();
+            if (!busy && !atCapacity) onPick([...event.dataTransfer.files]);
+          }}
+        >
+          <strong>Drop images here or click to select</strong>
+          <span>JPEG, PNG, or WebP · 3 MB maximum per image</span>
           <input
+            className="visually-hidden"
             type="file"
             accept="image/jpeg,image/png,image/webp"
             multiple
@@ -57,13 +84,16 @@ export default function StagedImageQueue({
             : `${remaining} more image${remaining === 1 ? "" : "s"} can be added.`}
         </p>
         {/* Says why nothing has uploaded yet, so a queue full of "Pending"
-            on a new product reads as expected rather than as stuck. */}
-        {!productExists && entries.length ? (
+            on a new product reads as expected rather than as stuck. Shown
+            before anything is picked too, so the rule is known up front. */}
+        {!productExists ? (
           <p className="staged-queue-note">
-            These upload when you save the product.
+            Images will upload when the product is saved.
           </p>
         ) : null}
-        {failedCount > 1 ? (
+        {/* Retry uploads against a product id, so it cannot do anything
+            before the first save -- no dead action on that screen. */}
+        {productExists && failedCount > 1 ? (
           <button
             type="button"
             className="secondary"
@@ -76,7 +106,14 @@ export default function StagedImageQueue({
       </div>
 
       {entries.length ? (
-        <ul className="staged-queue-list">
+        <>
+          <h3 className="staged-queue-heading" id="staged-queue-heading">
+            {productExists ? "Waiting to upload" : "Ready to upload on save"}
+          </h3>
+          <ul
+            className="staged-queue-list"
+            aria-labelledby="staged-queue-heading"
+          >
           {entries.map((entry) => (
             <li
               key={entry.clientId}
@@ -119,7 +156,7 @@ export default function StagedImageQueue({
               </div>
 
               <div className="inline-actions staged-queue-actions">
-                {entry.state === FAILED ? (
+                {productExists && entry.state === FAILED ? (
                   <button
                     type="button"
                     className="secondary"
@@ -131,17 +168,19 @@ export default function StagedImageQueue({
                 ) : null}
                 <button
                   type="button"
-                  className="secondary"
+                  className="icon-minus-button"
                   disabled={busy || entry.state === UPLOADING}
                   aria-label={`Remove ${entry.file.name} from the queue`}
+                  title={`Remove ${entry.file.name}`}
                   onClick={() => onRemove(entry.clientId)}
                 >
-                  Remove
+                  <MinusIcon />
                 </button>
               </div>
             </li>
           ))}
-        </ul>
+          </ul>
+        </>
       ) : null}
     </div>
   );

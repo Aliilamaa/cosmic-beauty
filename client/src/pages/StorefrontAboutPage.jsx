@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import PageTitle from "../components/PageTitle.jsx";
 import * as storefrontApi from "../services/storefrontApi.js";
 
 export default function StorefrontAboutPage() {
+  const navigate = useNavigate();
   const [about, setAbout] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -80,7 +81,13 @@ export default function StorefrontAboutPage() {
             <span className="storefront-state-mark" aria-hidden="true" />
             <h1>About Cosmic Beauty</h1>
             <p>Our story is coming soon.</p>
-            <Link to="/shop">Continue Shopping</Link>
+            <button
+              type="button"
+              className="storefront-secondary-action"
+              onClick={() => navigate("/shop")}
+            >
+              Continue Shopping
+            </button>
           </section>
         ) : null}
       </main>

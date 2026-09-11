@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import PageTitle from "../components/PageTitle.jsx";
 import { useCart } from "../context/CartContext.jsx";
 import { centsToDollars } from "../utils/money.js";
@@ -167,12 +167,20 @@ export default function StorefrontOrderConfirmationPage() {
           </ul>
         </section>
         <div className="storefront-confirmation-actions">
-          <Link className="storefront-primary-action" to="/track-order">
+          <button
+            type="button"
+            className="storefront-primary-action"
+            onClick={() => navigate("/track-order")}
+          >
             Track Order
-          </Link>
-          <Link className="storefront-secondary-action" to="/shop">
+          </button>
+          <button
+            type="button"
+            className="storefront-secondary-action"
+            onClick={() => navigate("/shop")}
+          >
             Continue Shopping
-          </Link>
+          </button>
         </div>
       </main>
     </>

@@ -2,12 +2,10 @@
  * Presentation helpers for the storefront shell's category navigation.
  *
  * Cosmic Beauty's taxonomy is unlimited in depth and stays that way. These
- * helpers only decide what the *shell* shows: root categories, and their
- * immediate children inside a disclosure. Nothing here alters, flattens or
- * truncates the data -- deeper descendants remain in the payload and remain
- * reachable through Shop, whose filter tree renders the taxonomy recursively
- * at any depth. A category at depth three is absent from the header for the
- * same reason a book's spine does not list every chapter.
+ * helpers only decide what the *shell* shows: root categories and the subtree
+ * under each, disclosed on demand. Nothing here alters, flattens or truncates
+ * the data, and the tree is built by the same function Shop's filter uses, so
+ * the header and the filter can never disagree about the taxonomy.
  */
 
 /**
@@ -23,17 +21,16 @@
  */
 export const MAX_INLINE_ROOTS = 3;
 
-/** Active roots in the order the Admin configured, each with its children. */
+/**
+ * Active roots in the order the Admin configured, each with its subtree.
+ *
+ * Now the shared tree rather than one flattened level: the shell shows a
+ * root's children, and a child's own children nested beneath it, so a
+ * three-deep taxonomy is reachable from the header instead of only from
+ * Shop. Same builder Shop's filter uses -- see buildCategoryTree.
+ */
 export function rootsWithChildren(categories = []) {
-  const roots = categories
-    .filter((category) => !category.parentSlug)
-    .sort((left, right) => left.displayOrder - right.displayOrder);
-  return roots.map((root) => ({
-    ...root,
-    children: categories
-      .filter((category) => category.parentSlug === root.slug)
-      .sort((left, right) => left.displayOrder - right.displayOrder),
-  }));
+  return buildCategoryTree(categories);
 }
 
 /**
@@ -47,3 +44,54 @@ export function splitRootsForBar(roots, limit = MAX_INLINE_ROOTS) {
 }
 
 export const shopPathForCategory = (slug) => `/shop?category=${slug}`;
+
+/**
+ * The taxonomy as a tree, at whatever depth the data has.
+ *
+ * One builder, shared by Shop's filter tree and by the shell's menus, so the
+ * two can never disagree about shape or order. Siblings come out in the order
+ * the Admin configured. `trail` guards against a cyclic parent chain, which
+ * would otherwise recurse forever on corrupt data.
+ */
+export function buildCategoryTree(categories = []) {
+  const children = new Map();
+  for (const category of categories) {
+    const key = category.parentSlug ?? "root";
+    const bucket = children.get(key);
+    if (bucket) bucket.push(category);
+    else children.set(key, [category]);
+  }
+  for (const bucket of children.values())
+    bucket.sort((left, right) => left.displayOrder - right.displayOrder);
+
+  function branch(parentSlug, trail) {
+    return (children.get(parentSlug) ?? [])
+      .filter((category) => !trail.has(category.slug))
+      .map((category) => ({
+        ...category,
+        children: branch(category.slug, new Set(trail).add(category.slug)),
+      }));
+  }
+  return branch("root", new Set());
+}
+
+/**
+ * Slugs of every ancestor of `slug`, nearest parent first.
+ *
+ * Shop uses it to open a collapsed tree exactly as far as the applied
+ * category and no further.
+ */
+export function categoryAncestorSlugs(categories = [], slug = "") {
+  const bySlug = new Map(
+    categories.map((category) => [category.slug, category])
+  );
+  const trail = [];
+  const seen = new Set([slug]);
+  let current = bySlug.get(slug);
+  while (current?.parentSlug && !seen.has(current.parentSlug)) {
+    seen.add(current.parentSlug);
+    trail.push(current.parentSlug);
+    current = bySlug.get(current.parentSlug);
+  }
+  return trail;
+}

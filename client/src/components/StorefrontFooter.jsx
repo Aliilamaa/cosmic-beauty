@@ -1,4 +1,4 @@
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 
 const POLICY_LINKS = {
   delivery: ["Delivery", "/delivery-policy"],
@@ -23,6 +23,7 @@ export default function StorefrontFooter({
   storeDetails,
   publishedPolicySlugs = [],
 }) {
+  const navigate = useNavigate();
   const instagramUrl = storeDetails?.instagramUrl;
   const visiblePolicySlugs = publishedPolicySlugs.filter(
     (slug) => POLICY_LINKS[slug]
@@ -40,10 +41,27 @@ export default function StorefrontFooter({
 
         <nav aria-label="Footer navigation">
           <h2>Explore</h2>
-          <Link to="/shop">Shop</Link>
-          <Link to="/shop?sort=newest">New Arrivals</Link>
-          <Link to="/about">About Us</Link>
-          <Link to="/track-order">Track Order</Link>
+          <button
+            type="button"
+            className="storefront-footer-action"
+            onClick={() => navigate("/shop")}
+          >
+            Shop
+          </button>
+          <button
+            type="button"
+            className="storefront-footer-action"
+            onClick={() => navigate("/about")}
+          >
+            About Us
+          </button>
+          <button
+            type="button"
+            className="storefront-footer-action"
+            onClick={() => navigate("/track-order")}
+          >
+            Track Order
+          </button>
         </nav>
 
         {visiblePolicySlugs.length ? (
@@ -76,8 +94,21 @@ export default function StorefrontFooter({
             {instagramUrl ? (
               <div className="storefront-footer-instagram">
                 <span>Need help choosing a product?</span>
-                <a href={instagramUrl} target="_blank" rel="noreferrer">
-                  DM us on Instagram →
+                {/* [glyph] DM US, the same pairing the header uses: the words
+                    are the label, the glyph only says where the link goes. */}
+                <a
+                  className="storefront-footer-instagram-link"
+                  href={instagramUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  aria-label="DM us on Instagram"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <rect x="3" y="3" width="18" height="18" rx="5" />
+                    <circle cx="12" cy="12" r="4" />
+                    <path d="M17.5 6.5h.01" />
+                  </svg>
+                  <span>DM US</span>
                 </a>
               </div>
             ) : null}

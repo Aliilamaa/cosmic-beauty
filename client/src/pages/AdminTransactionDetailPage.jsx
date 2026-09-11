@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import AdminIcon from "../components/AdminIcon.jsx";
 import * as transactionsApi from "../services/adminTransactionsApi.js";
+import { formatLocalDateTime } from "../utils/dateTime.js";
 import { formatDisplayOrderNumber } from "../utils/orderDisplay.js";
 import { centsStringToDollars } from "../utils/money.js";
 import { paymentMethodLabel } from "../utils/orderLabels.js";
@@ -19,6 +20,7 @@ const sourceLabel = (value) =>
 
 export default function AdminTransactionDetailPage() {
   const { id } = useParams();
+  const navigate = useNavigate();
   const [transaction, setTransaction] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -76,16 +78,20 @@ export default function AdminTransactionDetailPage() {
     >
       <div className="section-heading">
         <div>
-          <Link className="admin-back-link" to="/admin/transactions">
+          <button
+            type="button"
+            className="admin-back-link"
+            onClick={() => navigate("/admin/transactions")}
+          >
             <AdminIcon name="chevron" className="admin-back-link-icon" />
             Back to Transactions
-          </Link>
+          </button>
           <h2 id="transaction-title">
             {typeLabel(transaction.type)} Transaction
           </h2>
           <p>
             <time dateTime={transaction.occurredAt}>
-              {new Date(transaction.occurredAt).toLocaleString()}
+              {formatLocalDateTime(transaction.occurredAt)}
             </time>
           </p>
         </div>
@@ -139,14 +145,15 @@ export default function AdminTransactionDetailPage() {
         aria-labelledby="related-order-title"
       >
         <h3 id="related-order-title">Related Order</h3>
-        <Link
+        <button
+          type="button"
           className="admin-id-chip"
-          to={`/admin/orders/${transaction.orderId}`}
+          onClick={() => navigate(`/admin/orders/${transaction.orderId}`)}
         >
           {transaction.displayOrderNumber
             ? formatDisplayOrderNumber(transaction.displayOrderNumber)
             : transaction.trackingId}
-        </Link>
+        </button>
       </section>
       {transaction.externalReference ? (
         <section aria-labelledby="provider-reference-title">

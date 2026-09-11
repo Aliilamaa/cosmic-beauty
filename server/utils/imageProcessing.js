@@ -28,6 +28,8 @@ const TEMPORARY_UPLOAD_NAMES = Object.freeze({
     /^cosmic-content-image-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.upload$/i,
   brand:
     /^cosmic-brand-logo-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.upload$/i,
+  category:
+    /^cosmic-category-image-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.upload$/i,
 });
 const TRANSIENT_CLEANUP_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
 const CLEANUP_ATTEMPTS = 3;
@@ -60,6 +62,14 @@ const PROFILE_ERRORS = Object.freeze({
     mismatch: "BRAND_LOGO_TYPE_MISMATCH",
     output: "BRAND_LOGO_TOO_LARGE",
     cleanup: "BRAND_LOGO_TEMP_CLEANUP_FAILED",
+  },
+  category: {
+    noun: "Category images",
+    invalid: "INVALID_CATEGORY_IMAGE",
+    limit: "CATEGORY_IMAGE_UPLOAD_LIMIT",
+    mismatch: "CATEGORY_IMAGE_TYPE_MISMATCH",
+    output: "CATEGORY_IMAGE_TOO_LARGE",
+    cleanup: "CATEGORY_IMAGE_TEMP_CLEANUP_FAILED",
   },
 });
 
@@ -243,6 +253,10 @@ export function processBrandLogo(input, { declaredMimeType = null } = {}) {
   return processImage(input, { declaredMimeType, profile: "brand" });
 }
 
+export function processCategoryImage(input, { declaredMimeType = null } = {}) {
+  return processImage(input, { declaredMimeType, profile: "category" });
+}
+
 function cleanupFailure(profile, cause) {
   const error = imageError(profile, "cleanup");
   if (cause) {
@@ -291,4 +305,8 @@ export function removeContentImageUploadTemporaryFile(file, options = {}) {
 
 export function removeBrandLogoUploadTemporaryFile(file, options = {}) {
   return removeTemporaryFile(file, { ...options, profile: "brand" });
+}
+
+export function removeCategoryImageUploadTemporaryFile(file, options = {}) {
+  return removeTemporaryFile(file, { ...options, profile: "category" });
 }

@@ -117,6 +117,7 @@ const ProductImageManager = forwardRef(function ProductImageManager(
   const replaceButtonRefs = useRef(new Map());
   const moveButtonRefs = useRef(new Map());
   const actionButtonRefs = useRef(new Map());
+  const menuWrapperRefs = useRef(new Map());
   const archiveButtonRefs = useRef(new Map());
   const restoreButtonRefs = useRef(new Map());
 
@@ -323,6 +324,27 @@ const ProductImageManager = forwardRef(function ProductImageManager(
       pendingFocusRef.current = null;
   }, [focusRevision, focusImageControl, operation, replacement]);
 
+  useEffect(() => {
+    if (!openMenuId) return undefined;
+    const focusFrame = window.requestAnimationFrame(() => {
+        menuWrapperRefs.current
+          .get(openMenuId)
+          ?.querySelector('[role="menuitem"]:not(:disabled)')
+          ?.focus();
+      }),
+      closeFromOutside = (event) => {
+        if (!menuWrapperRefs.current.get(openMenuId)?.contains(event.target))
+          setOpenMenuId(null);
+      };
+    document.addEventListener("pointerdown", closeFromOutside);
+    document.addEventListener("focusin", closeFromOutside);
+    return () => {
+      window.cancelAnimationFrame(focusFrame);
+      document.removeEventListener("pointerdown", closeFromOutside);
+      document.removeEventListener("focusin", closeFromOutside);
+    };
+  }, [openMenuId]);
+
   function imageSummary(nextActive, prefix, announcePrimary = false) {
     const count = `${nextActive.length} of ${MAX_IMAGES} active images.`;
     const primary = nextActive[0]?.altText;
@@ -433,12 +455,11 @@ const ProductImageManager = forwardRef(function ProductImageManager(
     }
   }
 
-  function chooseFiles(event) {
-    const selectedFiles = [...event.target.files].slice(0, remainingCapacity);
+  function chooseFiles(files) {
+    const selectedFiles = [...files].slice(0, remainingCapacity);
     const invalidFile = selectedFiles.find((file) => sourceFileError(file));
     if (invalidFile) {
       setMutationError(sourceFileError(invalidFile));
-      event.target.value = "";
       requestFocus({ kind: "upload-file" });
       return;
     }
@@ -449,7 +470,36 @@ const ProductImageManager = forwardRef(function ProductImageManager(
         altText: file.name.replace(/\.[^.]+$/, "").replace(/[-_]+/g, " "),
       }))
     );
-    event.target.value = "";
+  }
+
+  function handleMenuKeyDown(event, imageId) {
+    const items = Array.from(
+        event.currentTarget.querySelectorAll('[role="menuitem"]:not(:disabled)')
+      ),
+      currentIndex = items.indexOf(document.activeElement);
+    let nextIndex = null;
+    if (event.key === "ArrowDown")
+      nextIndex = currentIndex < 0 ? 0 : (currentIndex + 1) % items.length;
+    else if (event.key === "ArrowUp")
+      nextIndex =
+        currentIndex < 0
+          ? items.length - 1
+          : (currentIndex - 1 + items.length) % items.length;
+    else if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = items.length - 1;
+    else if (event.key === "Escape") {
+      event.preventDefault();
+      closeImageMenu(imageId);
+      return;
+    }
+    if (nextIndex === null || !items.length) return;
+    event.preventDefault();
+    items[nextIndex].focus();
+  }
+
+  function closeImageMenu(imageId) {
+    setOpenMenuId(null);
+    actionButtonRefs.current.get(imageId)?.focus();
   }
 
   async function uploadPending(event) {
@@ -794,9 +844,8 @@ const ProductImageManager = forwardRef(function ProductImageManager(
         </div>
       </div>
       <p className="media-modal-hint">
-        Upload, reorder, and manage your product images. Uploads, edits,
-        replacements, removals and restores are saved automatically; gallery
-        order is saved with the global Save button.
+        Edits, replacements, removals and restores save immediately. Gallery
+        order saves with the product.
       </p>
 
       <p
@@ -851,14 +900,27 @@ const ProductImageManager = forwardRef(function ProductImageManager(
           onSubmit={uploadPending}
           aria-busy={uploadBusy}
         >
-          <label>
-            Upload images
+          <label
+            className="media-upload-dropzone"
+            onDragOver={(event) => event.preventDefault()}
+            onDrop={(event) => {
+              event.preventDefault();
+              if (remainingCapacity > 0 && !mutationBlocked)
+                chooseFiles(event.dataTransfer.files);
+            }}
+          >
+            <strong>Drop images here or click to select</strong>
+            <span>JPEG, PNG, or WebP · 3 MB maximum per image</span>
             <input
               ref={fileInputRef}
+              className="visually-hidden"
               type="file"
               accept="image/jpeg,image/png,image/webp"
               multiple
-              onChange={chooseFiles}
+              onChange={(event) => {
+                chooseFiles(event.target.files);
+                event.target.value = "";
+              }}
               disabled={remainingCapacity === 0 || mutationBlocked}
             />
           </label>
@@ -912,7 +974,9 @@ const ProductImageManager = forwardRef(function ProductImageManager(
         <h3 id="active-product-images-heading" className="visually-hidden">
           Active gallery order
         </h3>
-        {activeImages.length === 0 ? <p>No active product images.</p> : null}
+        {activeImages.length === 0 ? (
+          <p className="media-modal-empty">No images yet.</p>
+        ) : null}
         {activeImages.length > 0 ? (
           <ol
             className="media-modal-grid"
@@ -1014,7 +1078,12 @@ const ProductImageManager = forwardRef(function ProductImageManager(
                           actions that used to be four full-width buttons
                           stacked under every thumbnail. Same handlers, same
                           aria-labels, same immediate-save behaviour. */}
-                      <span className="media-modal-menu-wrap">
+                      <span
+                        className="media-modal-menu-wrap"
+                        ref={(node) =>
+                          setMappedRef(menuWrapperRefs, image.id, node)
+                        }
+                      >
                         <button
                           ref={(node) =>
                             setMappedRef(actionButtonRefs, image.id, node)
@@ -1034,7 +1103,13 @@ const ProductImageManager = forwardRef(function ProductImageManager(
                           <AdminIcon name="more-vertical" />
                         </button>
                         {openMenuId === image.id ? (
-                          <div className="media-modal-menu" role="menu">
+                          <div
+                            className="media-modal-menu"
+                            role="menu"
+                            onKeyDown={(event) =>
+                              handleMenuKeyDown(event, image.id)
+                            }
+                          >
                             {index !== 0 ? (
                               <button
                                 type="button"
@@ -1042,7 +1117,7 @@ const ProductImageManager = forwardRef(function ProductImageManager(
                                 disabled={mutationBlocked}
                                 aria-label={`Set ${image.altText} as the primary image`}
                                 onClick={() => {
-                                  setOpenMenuId(null);
+                                  closeImageMenu(image.id);
                                   moveImage(index, 0);
                                 }}
                               >
@@ -1058,7 +1133,7 @@ const ProductImageManager = forwardRef(function ProductImageManager(
                               disabled={mutationBlocked}
                               aria-label={`Edit alt text for ${image.altText}`}
                               onClick={() => {
-                                setOpenMenuId(null);
+                                closeImageMenu(image.id);
                                 openEditor(image, "edit");
                               }}
                             >
@@ -1073,7 +1148,7 @@ const ProductImageManager = forwardRef(function ProductImageManager(
                               disabled={mutationBlocked}
                               aria-label={`Replace ${image.altText}`}
                               onClick={() => {
-                                setOpenMenuId(null);
+                                closeImageMenu(image.id);
                                 openEditor(image, "replace");
                               }}
                             >
@@ -1089,7 +1164,7 @@ const ProductImageManager = forwardRef(function ProductImageManager(
                               aria-label={`Remove ${image.altText} from gallery`}
                               disabled={mutationBlocked}
                               onClick={() => {
-                                setOpenMenuId(null);
+                                closeImageMenu(image.id);
                                 setPendingRemoval({ image, index });
                               }}
                             >
@@ -1202,7 +1277,7 @@ const ProductImageManager = forwardRef(function ProductImageManager(
           Archived images
         </h3>
         {archivedImages.length === 0 ? (
-          <p>No archived product images.</p>
+          <p className="media-modal-empty">No archived images.</p>
         ) : null}
         {archivedImages.length > 0 ? (
           <ul
@@ -1218,6 +1293,7 @@ const ProductImageManager = forwardRef(function ProductImageManager(
                       setMappedRef(restoreButtonRefs, image.id, node)
                     }
                     type="button"
+                    className="secondary"
                     aria-label={`Restore ${image.altText}`}
                     disabled={
                       activeImages.length >= MAX_IMAGES ||

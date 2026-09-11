@@ -1,5 +1,4 @@
 import {
-  act,
   fireEvent,
   render,
   screen,
@@ -181,30 +180,48 @@ describe("public Shop page", () => {
       sort: "price-asc",
       page: "2",
     });
-    const categorySelect = screen.getByRole("combobox", { name: "Category" });
-    expect(categorySelect).toHaveValue("makeup-face-eyes");
-    const toolbar = categorySelect.closest(".storefront-shop-toolbar");
-    expect(
-      within(toolbar).getByRole("searchbox", { name: "Search products" })
-    ).toBeInTheDocument();
-    expect(
-      within(toolbar).getByRole("combobox", { name: "Sort by" })
-    ).toBeInTheDocument();
-    const brandSelect = within(toolbar).getByRole("combobox", {
-      name: "Brand",
+    const user = userEvent.setup();
+    const searchbox = screen.getByRole("searchbox", {
+      name: "Search products",
     });
-    expect(brandSelect).toHaveValue("moon-brand");
+    const toolbar = searchbox.closest(".storefront-shop-toolbar");
     expect(
-      screen.getByRole("option", { name: "All categories" })
+      within(toolbar).getByRole("button", { name: "Search products" })
     ).toBeInTheDocument();
+    // Category and Brand are toolbar popovers now, not a permanent rail and
+    // not a native select -- both open on their own trigger, downward.
+    expect(
+      within(toolbar).getByRole("button", { name: "Category Eyes" })
+    ).toBeInTheDocument();
+    const brandTrigger = within(toolbar).getByRole("button", {
+      name: "Brand Moon Brand",
+    });
+    await user.click(brandTrigger);
     expect(
       screen.getByRole("option", { name: "All brands" })
     ).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: /Eyes$/ })).toBeInTheDocument();
+    expect(
+      screen.getByRole("option", { name: "Moon Brand", selected: true })
+    ).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(brandTrigger).toHaveFocus();
+
+    await user.click(
+      within(toolbar).getByRole("button", { name: "Category Eyes" })
+    );
+    /* The applied category opens its own ancestor path and nothing else,
+       and the leaf is the one marked current. */
+    expect(screen.getByRole("button", { name: "Eyes" })).toHaveAttribute(
+      "aria-current",
+      "true"
+    );
+    expect(
+      screen.getByRole("button", { name: "Collapse Makeup" })
+    ).toHaveAttribute("aria-expanded", "true");
     expect(
       screen.queryByRole("complementary", { name: "Shop filters" })
     ).not.toBeInTheDocument();
-    expect(screen.getByRole("combobox", { name: "Sort by" })).toHaveValue(
+    expect(screen.getByRole("combobox", { name: "Sort" })).toHaveValue(
       "price-asc"
     );
     /* First row eager: at the widest grid the first four cards are the ones
@@ -239,19 +256,28 @@ describe("public Shop page", () => {
     expect(screen.queryByText("Price (USD)")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Minimum")).not.toBeInTheDocument();
     expect(
-      screen.getByText("26 products").closest(".storefront-shop-results")
-        ?.parentElement
-    ).toHaveClass("storefront-shop");
+      screen
+        .getByText("26 products")
+        .closest(".storefront-shop-results")
+        ?.closest(".storefront-shop")
+    ).not.toBeNull();
   });
 
   it("synchronizes nested Category selection with URL history and resets page", async () => {
     const user = userEvent.setup();
     renderShop("/shop?page=2");
     await screen.findByText("26 products");
-    const category = screen.getByRole("combobox", { name: "Category" });
-    expect(category).toHaveValue("");
-
-    await user.selectOptions(category, "makeup-face-eyes");
+    // Collapsed inside the popover until the trigger opens it.
+    expect(screen.queryByRole("button", { name: "Face" })).toBeNull();
+    await user.click(
+      screen.getByRole("button", { name: "Category All categories" })
+    );
+    /* Collapsed by default: only roots are rendered until a branch is
+       opened, which is the whole point of the tree. */
+    expect(screen.queryByRole("button", { name: "Face" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Expand Makeup" }));
+    await user.click(screen.getByRole("button", { name: "Expand Face" }));
+    await user.click(screen.getByRole("button", { name: "Eyes" }));
     expect(screen.getByLabelText("Current location")).toHaveTextContent(
       "/shop?category=makeup-face-eyes"
     );
@@ -273,10 +299,10 @@ describe("public Shop page", () => {
     const user = userEvent.setup();
     renderShop("/shop?category=makeup&page=2");
     await screen.findByText("26 products");
-    const brand = screen.getByRole("combobox", { name: "Brand" });
-    expect(brand).toHaveValue("");
+    const brand = screen.getByRole("button", { name: "Brand All brands" });
 
-    await user.selectOptions(brand, "moon-brand");
+    await user.click(brand);
+    await user.click(screen.getByRole("option", { name: "Moon Brand" }));
     expect(screen.getByLabelText("Current location")).toHaveTextContent(
       "/shop?category=makeup&brand=moon-brand"
     );
@@ -294,18 +320,94 @@ describe("public Shop page", () => {
     );
   });
 
-  it("debounces search with replace semantics and resets page", async () => {
-    vi.useFakeTimers();
+  it("searches only on submit, never while typing", async () => {
+    const user = userEvent.setup();
     renderShop("/shop?page=2&brand=moon-brand");
-    await act(async () => Promise.resolve());
+    await screen.findByText("26 products");
+    expect(storefrontApi.getProducts).toHaveBeenCalledTimes(1);
     const input = screen.getByRole("searchbox", { name: "Search products" });
-    fireEvent.change(input, { target: { value: " serum " } });
+
+    await user.type(input, " serum ");
+    /* The draft is the customer's, not a query: no request, no URL. */
+    expect(storefrontApi.getProducts).toHaveBeenCalledTimes(1);
     expect(screen.getByLabelText("Current location")).toHaveTextContent(
       "/shop?brand=moon-brand&page=2"
     );
-    act(() => vi.advanceTimersByTime(350));
+
+    await user.click(screen.getByRole("button", { name: "Search products" }));
     expect(screen.getByLabelText("Current location")).toHaveTextContent(
       "/shop?q=serum&brand=moon-brand"
+    );
+    await waitFor(() =>
+      expect(storefrontApi.getProducts).toHaveBeenCalledTimes(2)
+    );
+  });
+
+  it("submits the search on Enter and keeps Clear filters out of it", async () => {
+    const user = userEvent.setup();
+    renderShop();
+    await screen.findByText("26 products");
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search products" }),
+      "serum{Enter}"
+    );
+    expect(screen.getByLabelText("Current location")).toHaveTextContent(
+      "/shop?q=serum"
+    );
+    /* A search is not a filter: no chip echoing the field, and nothing to
+       clear. */
+    expect(screen.queryByText("Search: serum")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
+  });
+
+  it("restores the full result set the instant the field's native clear (x) fires", async () => {
+    renderShop("/shop?q=serum");
+    await screen.findByText("26 products");
+    expect(storefrontApi.getProducts).toHaveBeenCalledTimes(1);
+    const input = screen.getByRole("searchbox", { name: "Search products" });
+    expect(input).toHaveValue("serum");
+
+    /* jsdom renders no OS chrome, so the field's native x is not a clickable
+       node a query can reach. What a real browser does when it is clicked
+       is empty the value and fire the "search" DOM event -- both steps are
+       reproduced here. No Enter, no Search click: the x is meant to act on
+       its own. */
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent(input, new Event("search", { bubbles: true }));
+
+    expect(screen.getByLabelText("Current location")).toHaveTextContent(
+      "/shop"
+    );
+    expect(screen.getByLabelText("Current location").textContent).not.toContain(
+      "q="
+    );
+    await waitFor(() =>
+      expect(storefrontApi.getProducts).toHaveBeenCalledTimes(2)
+    );
+    expect(storefrontApi.getProducts).toHaveBeenLastCalledWith({});
+  });
+
+  it("drops a brand the new category has no products for", async () => {
+    const user = userEvent.setup();
+    renderShop("/shop?brand=moon-brand");
+    await screen.findByText("26 products");
+    /* The facet is the server's answer for this context. When it stops
+       listing the applied brand, the selection cannot stand. */
+    storefrontApi.getProducts.mockImplementation(async (filters) => ({
+      ...response(filters),
+      filters: { ...response(filters).filters, brands: [] },
+    }));
+    await user.click(
+      screen.getByRole("button", { name: "Category All categories" })
+    );
+    await user.click(screen.getByRole("button", { name: "Makeup" }));
+    await waitFor(() =>
+      expect(
+        screen.getByLabelText("Current location").textContent
+      ).not.toContain("brand=")
+    );
+    expect(screen.getByLabelText("Current location")).toHaveTextContent(
+      "/shop?category=makeup"
     );
   });
 
@@ -330,12 +432,12 @@ describe("public Shop page", () => {
     renderShop("/shop?q=serum&category=makeup&brand=moon-brand");
     await screen.findByText("26 products");
     await user.selectOptions(
-      screen.getByRole("combobox", { name: "Sort by" }),
-      "name"
+      screen.getByRole("combobox", { name: "Sort" }),
+      "price-desc"
     );
     await waitFor(() =>
       expect(screen.getByLabelText("Current location")).toHaveTextContent(
-        "sort=name"
+        "sort=price-desc"
       )
     );
     await user.click(
@@ -344,21 +446,45 @@ describe("public Shop page", () => {
     expect(screen.getByLabelText("Current location").textContent).not.toContain(
       "category="
     );
-    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    const clearFilters = screen.getByRole("button", { name: "Clear filters" });
+    // The rendered element itself: a real <button type="button">, not an
+    // anchor or a Link standing in for one.
+    expect(clearFilters.tagName).toBe("BUTTON");
+    expect(clearFilters).toHaveAttribute("type", "button");
+    expect(clearFilters).not.toHaveAttribute("href");
+    await user.click(clearFilters);
+    /* Clearing filters leaves the search and the sort alone -- they are not
+       filters and were not asked about. */
     expect(screen.getByLabelText("Current location")).toHaveTextContent(
-      "/shop?sort=name"
+      "/shop?q=serum&sort=price-desc"
     );
   });
 
-  it("no longer offers a retired Best Sellers sort", async () => {
+  it("offers price sorting only, neutral by default", async () => {
     renderShop();
     await screen.findByText("26 products");
-    const sort = screen.getByLabelText(/Sort/i);
-    expect([...sort.options].map((option) => option.value)).not.toContain(
-      "best-selling"
-    );
+    const sort = screen.getByRole("combobox", { name: "Sort" });
+    expect([...sort.options].map((option) => option.value)).toEqual([
+      "",
+      "price-asc",
+      "price-desc",
+    ]);
+    /* Neutral is the default: removing the other sorts is not a reason to
+       impose one. */
+    expect(sort).toHaveValue("");
     expect(screen.queryByText(/Best Sellers/i)).toBeNull();
-    expect(screen.queryByText(/ranking is coming soon/i)).toBeNull();
+  });
+
+  it("degrades a legacy sort value instead of sending it", async () => {
+    renderShop("/shop?sort=newest&category=makeup");
+    await screen.findByText("26 products");
+    expect(screen.getByLabelText("Current location")).toHaveTextContent(
+      "/shop?category=makeup"
+    );
+    expect(storefrontApi.getProducts).toHaveBeenCalledWith({
+      category: "makeup",
+    });
+    expect(screen.getByRole("combobox", { name: "Sort" })).toHaveValue("");
   });
 
   it("renders published legal policy links in the Shop footer", async () => {
@@ -383,8 +509,13 @@ describe("public Shop page", () => {
     await user.click(trigger);
     const dialog = screen.getByRole("dialog", { name: "Shop filters" });
     expect(document.body.style.overflow).toBe("hidden");
+    /* The drawer renders the same category tree the sidebar does, so the
+       branch starts collapsed here too. */
+    await user.click(
+      within(dialog).getByRole("button", { name: "Expand Makeup" })
+    );
     expect(
-      within(dialog).getByRole("radio", { name: "Eyes" })
+      within(dialog).getByRole("button", { name: "Face" })
     ).toBeInTheDocument();
     expect(
       within(dialog).getByRole("radio", { name: "Moon Brand" })
@@ -425,14 +556,14 @@ describe("public Shop page", () => {
     await userEvent
       .setup()
       .selectOptions(
-        screen.getByRole("combobox", { name: "Sort by" }),
-        "newest"
+        screen.getByRole("combobox", { name: "Sort" }),
+        "price-desc"
       );
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Temporary problem."
     );
     storefrontApi.getProducts.mockResolvedValueOnce(
-      response({ sort: "newest" })
+      response({ sort: "price-desc" })
     );
     await userEvent
       .setup()

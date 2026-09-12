@@ -217,6 +217,99 @@ it.
 
 ## Quality checks
 
+### SEC1-E2 isolation harness
+
+The SEC1-E2 harness is separate from the legacy integration suites. Its
+supported entry point is:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File server/security-tests/run.ps1 -Mode Offline
+```
+
+Offline mode uses synthetic configuration and mocked side-effect boundaries.
+It does not read `.env.security-test`, connect to PostgreSQL, create storage,
+import the application, or start workers. Do not substitute `npm test` or
+`npm run test:db`; those commands are outside this harness.
+
+Verify mode requires separate approval. Before using it, copy
+`server/.env.security-test.example` to the ignored
+`server/.env.security-test`, replace the password placeholder with the
+application-test password, and restrict the file ACL so only its owner,
+Administrators, and SYSTEM can read it. The launcher reads that one file and
+sends its contents to Node through redirected standard input. Credentials are
+never command arguments, environment variables, log output, or tracked data.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File server/security-tests/run.ps1 -Mode Verify
+```
+
+Both PowerShell's synthetic validation and the focused Node offline tests run
+first. PowerShell and Node then validate the private configuration before the
+launcher may start PostgreSQL. An occupied port or an existing cluster causes
+failure without adoption, restart, or shutdown. The launcher may stop only the
+PID whose executable, data directory, loopback listener, and port match the
+cluster it started.
+
+After read-only database identity and privilege checks pass, Verify mode uses
+only `C:\Dev\cosmic-beauty\.security-test\runs\<run-id>` for product,
+content, category, brand, and temporary image paths. It checks every existing
+ancestor for reparse points before creation and again before deleting only
+that run directory. A privileged local process can still race these checks;
+the harness is an application-level guard, not an OS sandbox. Its network
+guards likewise do not cover native add-ons, child processes, preloaded code,
+or transports added after the reviewed import inventory.
+
+SEC1-E2 does not run migrations, fixtures, application imports, workers,
+legacy integration suites, email, payment, or browser checks. Schema bootstrap
+and live application verification require later approval.
+
+### SEC1-E3 isolated schema bootstrap
+
+SEC1-E3 extends the same launcher, fixed loopback target, process-identity
+checks, transport guards, private configuration validation, and verified
+shutdown controls. Its offline review is safe to run without PostgreSQL:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File server/security-tests/run.ps1 -Mode SchemaOffline
+```
+
+`SchemaOffline` accepts exactly migrations 001 through 026 in order and checks
+that they retain transaction support and import no filesystem, network,
+subprocess, environment, application, fixture, or worker code. It uses only
+synthetic values and repository source; it does not read private configuration,
+prompt for credentials, start PostgreSQL, connect to a database, or create
+runtime storage.
+
+`BootstrapSchema` is a separately approved live operation:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File server/security-tests/run.ps1 -Mode BootstrapSchema
+```
+
+The live mode rejects inherited `DB_*`, `TEST_DB_*`, `NODE_OPTIONS`, and
+`NODE_PATH` values and never loads a standard `.env` file. It reads only the
+private `.env.security-test` application configuration through redirected
+standard input. The migrator password is entered at a private interactive
+prompt and is sent to the Node helper only through redirected standard input;
+it is never stored or printed.
+
+Before migrating, the helper requires the exact `127.0.0.1:55432`
+`cosmic_beauty_test` database, the restricted
+`cosmic_beauty_test_migrator` identity, an empty `public` application schema,
+and absence of `cosmic_beauty`. It runs only forward migrations 001–026 with a
+quiet logger and the dedicated `pgmigrations` ledger. Ledger creation, all
+migrations, the explicit per-object application grants, and post-bootstrap
+verification share one transaction and roll back together on any failure.
+
+The application role receives only `CONNECT`, schema `USAGE`, table privileges
+required by current application SQL and trigger-driven operations, `USAGE` on
+`orders_order_number_seq`, and `EXECUTE` on three nested validation routines.
+It receives no default/future privileges and no access to `pgmigrations`, its
+sequence, or the two retained migration-020 tables. `PUBLIC` revocations are
+limited to `cosmic_beauty_test`, its `public` schema, and the explicitly listed
+migration-created objects; other databases and PostgreSQL system objects are
+not modified.
+
 Run the combined server and client tests:
 
 ```bash

@@ -8,12 +8,14 @@ server/node_modules/
 .env.*
 !.env.example
 !.env.test.example
+!.env.security-test.example
 
 # Build output
 client/dist/
 server/dist/
 server/storage/
 /catalog-import/
+/.security-test/
 
 # Logs
 *.log

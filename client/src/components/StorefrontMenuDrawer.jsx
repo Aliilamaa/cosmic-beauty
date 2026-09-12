@@ -180,11 +180,6 @@ export default function StorefrontMenuDrawer({
             <button type="button" onClick={() => go("/shop")}>
               Shop All
             </button>
-            {/* Was `?sort=newest`. Sort is a price control now, so the link
-                would have carried a value the Shop select cannot show. */}
-            <button type="button" onClick={() => go("/shop")}>
-              New Arrivals
-            </button>
             <button type="button" onClick={() => go("/about")}>
               About Us
             </button>

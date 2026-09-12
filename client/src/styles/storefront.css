@@ -535,7 +535,7 @@
   display: grid;
   gap: var(--space-1);
 }
-.storefront-menu-primary a {
+.storefront-menu-drawer .storefront-menu-primary button {
   display: flex;
   align-items: center;
   min-height: 44px;

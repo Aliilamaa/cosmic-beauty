@@ -221,8 +221,8 @@ describe("public landing page", () => {
       within(dialog).queryByRole("button", { name: "Best Sellers" })
     ).toBeNull();
     expect(
-      within(dialog).getByRole("button", { name: "New Arrivals" })
-    ).toBeVisible();
+      within(dialog).queryByRole("button", { name: "New Arrivals" })
+    ).toBeNull();
     // The label reads "About Us"; the route it reaches is still /about.
     expect(
       within(dialog).getByRole("button", { name: "About Us" })

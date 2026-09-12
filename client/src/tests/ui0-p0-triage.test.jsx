@@ -337,8 +337,11 @@ describe("P0-3 configured categories", () => {
     const menu = screen.getByRole("dialog", { name: "Main navigation" });
     expect(rootControls(menu)).toEqual([]);
     // The fixed destinations are unaffected by an empty catalogue.
-    for (const label of ["Shop All", "New Arrivals", "About Us", "Track Order"])
+    for (const label of ["Shop All", "About Us", "Track Order"])
       expect(within(menu).getByRole("button", { name: label })).toBeVisible();
+    expect(
+      within(menu).queryByRole("button", { name: "New Arrivals" })
+    ).toBeNull();
   });
 
   it("drives Shop by Category from the configured taxonomy", async () => {

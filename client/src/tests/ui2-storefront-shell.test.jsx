@@ -420,8 +420,11 @@ describe("mobile drawer", () => {
     await openMenu(user);
     const drawer = screen.getByRole("dialog", { name: "Main navigation" });
 
-    for (const label of ["Shop All", "New Arrivals", "About Us", "Track Order"])
+    for (const label of ["Shop All", "About Us", "Track Order"])
       expect(within(drawer).getByRole("button", { name: label })).toBeVisible();
+    expect(
+      within(drawer).queryByRole("button", { name: "New Arrivals" })
+    ).toBeNull();
 
     const fragrance = within(drawer).getByRole("button", { name: /Fragrance/ });
     expect(fragrance).toHaveAttribute("aria-expanded", "false");

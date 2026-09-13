@@ -1,6 +1,21 @@
 const DEFAULT_PORT = 5000;
 const DEFAULT_CLIENT_URL = "http://localhost:5173";
 const VALID_NODE_ENVIRONMENTS = new Set(["development", "test", "production"]);
+const VALID_APP_ENVIRONMENTS = new Set([
+  "development",
+  "test",
+  "staging",
+  "production",
+]);
+// Staging runs with NODE_ENV=production so Secure cookies stay enabled, which
+// leaves NODE_ENV alone unable to separate staging from production. APP_ENV is
+// therefore mandatory under NODE_ENV=production, and may only default where the
+// deployment profile is already unambiguous.
+const APP_ENVIRONMENTS_BY_NODE_ENV = Object.freeze({
+  development: ["development"],
+  test: ["test"],
+  production: ["staging", "production"],
+});
 const VALID_EMAIL_PROVIDERS = new Set(["disabled", "resend", "console"]);
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -141,12 +156,44 @@ function readEmailConfig(environment, nodeEnvironment) {
   });
 }
 
+// APP_ENV identifies the deployment profile only. It never authorises trusted
+// proxy or forwarded-header behaviour, which gets its own explicit configuration.
+function readAppEnvironment(environment, nodeEnvironment) {
+  const rawValue = environment.APP_ENV;
+  const value =
+    typeof rawValue === "string" ? rawValue.trim().toLowerCase() : "";
+
+  if (value.length === 0) {
+    if (nodeEnvironment === "production") {
+      throw new Error(
+        "APP_ENV must be staging or production when NODE_ENV is production"
+      );
+    }
+    return nodeEnvironment;
+  }
+
+  if (!VALID_APP_ENVIRONMENTS.has(value)) {
+    throw new Error(
+      "APP_ENV must be development, test, staging, or production"
+    );
+  }
+
+  if (!APP_ENVIRONMENTS_BY_NODE_ENV[nodeEnvironment].includes(value)) {
+    throw new Error(
+      `APP_ENV ${value} is not allowed when NODE_ENV is ${nodeEnvironment}`
+    );
+  }
+
+  return value;
+}
+
 export function loadDatabaseConfig(environment = process.env) {
   const nodeEnvironment = readRequiredValue(environment, "NODE_ENV");
   if (!VALID_NODE_ENVIRONMENTS.has(nodeEnvironment))
     throw new Error("NODE_ENV must be development, test, or production");
   return Object.freeze({
     nodeEnvironment,
+    appEnvironment: readAppEnvironment(environment, nodeEnvironment),
     database: Object.freeze({
       host: readRequiredValue(environment, "DB_HOST"),
       port: readPort(environment.DB_PORT, "DB_PORT"),
@@ -207,6 +254,7 @@ export function loadConfig(environment = process.env) {
 
   return Object.freeze({
     nodeEnvironment,
+    appEnvironment: databaseConfig.appEnvironment,
     port: readPort(environment.PORT, "PORT", DEFAULT_PORT),
     clientUrl: readClientUrl(environment.CLIENT_URL),
     auth: Object.freeze({

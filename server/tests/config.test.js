@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { loadConfig } from "../config/env.js";
+import { loadConfig, loadDatabaseConfig } from "../config/env.js";
 
 const VALID_ENVIRONMENT = {
   NODE_ENV: "development",
@@ -21,6 +21,7 @@ test("loadConfig normalizes valid configuration and applies defaults", () => {
 
   assert.deepEqual(config, {
     nodeEnvironment: "development",
+    appEnvironment: "development",
     port: 5000,
     clientUrl: "http://localhost:5173",
     auth: {
@@ -72,11 +73,128 @@ test("production configuration requires secure session cookies", () => {
   const config = loadConfig({
     ...VALID_ENVIRONMENT,
     NODE_ENV: "production",
+    APP_ENV: "production",
     CLIENT_URL: "https://admin.example.com",
   });
 
   assert.equal(config.auth.cookieSecure, true);
   assert.equal(config.auth.cookieSameSite, "lax");
+});
+
+test("APP_ENV defaults to the deployment profile NODE_ENV already implies", () => {
+  assert.equal(loadConfig(VALID_ENVIRONMENT).appEnvironment, "development");
+  assert.equal(
+    loadConfig({ ...VALID_ENVIRONMENT, APP_ENV: "development" }).appEnvironment,
+    "development"
+  );
+
+  const testEnvironment = { ...VALID_ENVIRONMENT, NODE_ENV: "test" };
+  assert.equal(loadConfig(testEnvironment).appEnvironment, "test");
+  assert.equal(
+    loadConfig({ ...testEnvironment, APP_ENV: "test" }).appEnvironment,
+    "test"
+  );
+});
+
+test("staging keeps production-grade cookies while staying distinguishable", () => {
+  const staging = loadConfig({
+    ...VALID_ENVIRONMENT,
+    NODE_ENV: "production",
+    APP_ENV: "staging",
+    CLIENT_URL: "https://staging.example.com",
+  });
+
+  assert.equal(staging.appEnvironment, "staging");
+  assert.equal(staging.nodeEnvironment, "production");
+  // Staging must not weaken transport security to be recognisable as staging.
+  assert.equal(staging.auth.cookieSecure, true);
+});
+
+test("APP_ENV is mandatory when NODE_ENV is production", () => {
+  const environment = { ...VALID_ENVIRONMENT, NODE_ENV: "production" };
+  delete environment.APP_ENV;
+
+  assert.throws(
+    () => loadConfig(environment),
+    /APP_ENV must be staging or production when NODE_ENV is production/
+  );
+  for (const blank of ["", "   "]) {
+    assert.throws(
+      () => loadConfig({ ...environment, APP_ENV: blank }),
+      /APP_ENV must be staging or production when NODE_ENV is production/
+    );
+  }
+});
+
+test("APP_ENV rejects values outside the approved profile list", () => {
+  for (const value of ["prod", "stage", "qa", "Production!"]) {
+    assert.throws(
+      () => loadConfig({ ...VALID_ENVIRONMENT, APP_ENV: value }),
+      /APP_ENV must be development, test, staging, or production/
+    );
+  }
+});
+
+test("APP_ENV is normalised but never inferred", () => {
+  assert.equal(
+    loadConfig({
+      ...VALID_ENVIRONMENT,
+      NODE_ENV: "production",
+      APP_ENV: "  STAGING  ",
+    }).appEnvironment,
+    "staging"
+  );
+});
+
+test("incompatible NODE_ENV and APP_ENV pairings are rejected", () => {
+  const incompatible = [
+    ["development", "test"],
+    ["development", "staging"],
+    ["development", "production"],
+    ["test", "development"],
+    ["test", "staging"],
+    ["test", "production"],
+    ["production", "development"],
+    ["production", "test"],
+  ];
+
+  for (const [nodeEnvironment, appEnvironment] of incompatible) {
+    assert.throws(
+      () =>
+        loadConfig({
+          ...VALID_ENVIRONMENT,
+          NODE_ENV: nodeEnvironment,
+          APP_ENV: appEnvironment,
+        }),
+      new RegExp(
+        `APP_ENV ${appEnvironment} is not allowed when NODE_ENV is ${nodeEnvironment}`
+      )
+    );
+  }
+});
+
+test("migrations resolve a profile from database configuration alone", () => {
+  // loadDatabaseConfig is what scripts/migrate.js uses, so it must never
+  // require email, auth, cookie or image-storage configuration.
+  const environment = {
+    NODE_ENV: "production",
+    APP_ENV: "staging",
+    DB_HOST: "localhost",
+    DB_PORT: "5432",
+    DB_NAME: "cosmic_beauty",
+    DB_USER: "cosmic_beauty_app",
+    DB_PASSWORD: "test-password",
+  };
+  const config = loadDatabaseConfig(environment);
+
+  assert.equal(config.appEnvironment, "staging");
+  assert.equal(config.nodeEnvironment, "production");
+  assert.equal(config.database.database, "cosmic_beauty");
+  assert.equal(Object.isFrozen(config), true);
+
+  const missingProfile = { ...environment };
+  delete missingProfile.APP_ENV;
+  assert.throws(() => loadDatabaseConfig(missingProfile), /APP_ENV/);
 });
 
 test("loadConfig rejects a missing required database value", () => {

@@ -23,6 +23,7 @@ function consoleEnvironment(nodeEnvironment) {
   return {
     ...BASE,
     NODE_ENV: nodeEnvironment,
+    APP_ENV: nodeEnvironment,
     EMAIL_PROVIDER: "console",
     EMAIL_PAYLOAD_ENCRYPTION_KEY: ENCRYPTION_KEY,
   };
@@ -90,6 +91,7 @@ test("existing disabled and resend validation is unchanged", () => {
   const resend = {
     ...BASE,
     NODE_ENV: "production",
+    APP_ENV: "production",
     EMAIL_PROVIDER: "resend",
     RESEND_API_KEY: "synthetic-api-key",
     EMAIL_FROM_NAME: "Cosmic Beauty",

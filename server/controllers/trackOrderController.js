@@ -1,4 +1,11 @@
-export function createTrackOrderController({ trackOrderService }) {
+import { assertClientAddressResolver } from "../utils/clientAddress.js";
+
+export function createTrackOrderController({
+  trackOrderService,
+  getClientAddress,
+}) {
+  assertClientAddressResolver(getClientAddress);
+
   return {
     async track(request, response, next) {
       // Set before dispatch so misses and throttled replies are uncacheable
@@ -8,7 +15,7 @@ export function createTrackOrderController({ trackOrderService }) {
         response.json(
           await trackOrderService.trackOrder(
             request.body,
-            request.ip || request.socket?.remoteAddress
+            getClientAddress(request)
           )
         );
       } catch (error) {

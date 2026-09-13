@@ -11,6 +11,7 @@ const VALID_APP_ENVIRONMENTS = new Set([
 // leaves NODE_ENV alone unable to separate staging from production. APP_ENV is
 // therefore mandatory under NODE_ENV=production, and may only default where the
 // deployment profile is already unambiguous.
+const VALID_TRUST_PROXY_MODES = new Set(["none", "loopback"]);
 const APP_ENVIRONMENTS_BY_NODE_ENV = Object.freeze({
   development: ["development"],
   test: ["test"],
@@ -187,6 +188,30 @@ function readAppEnvironment(environment, nodeEnvironment) {
   return value;
 }
 
+/* Proxy trust is never implied by the deployment profile: enabling it always
+   requires setting TRUST_PROXY_MODE. APP_ENV decides only whether stating it is
+   mandatory, so a deployed host cannot fall back to a silent default. */
+function readTrustProxyMode(environment, appEnvironment) {
+  const rawValue = environment.TRUST_PROXY_MODE;
+  const value =
+    typeof rawValue === "string" ? rawValue.trim().toLowerCase() : "";
+
+  if (value.length === 0) {
+    if (appEnvironment === "staging" || appEnvironment === "production") {
+      throw new Error(
+        "TRUST_PROXY_MODE must be none or loopback when APP_ENV is staging or production"
+      );
+    }
+    return "none";
+  }
+
+  if (!VALID_TRUST_PROXY_MODES.has(value)) {
+    throw new Error("TRUST_PROXY_MODE must be none or loopback");
+  }
+
+  return value;
+}
+
 export function loadDatabaseConfig(environment = process.env) {
   const nodeEnvironment = readRequiredValue(environment, "NODE_ENV");
   if (!VALID_NODE_ENVIRONMENTS.has(nodeEnvironment))
@@ -257,6 +282,10 @@ export function loadConfig(environment = process.env) {
     appEnvironment: databaseConfig.appEnvironment,
     port: readPort(environment.PORT, "PORT", DEFAULT_PORT),
     clientUrl: readClientUrl(environment.CLIENT_URL),
+    trustProxyMode: readTrustProxyMode(
+      environment,
+      databaseConfig.appEnvironment
+    ),
     auth: Object.freeze({
       cookieSameSite,
       cookieSecure: nodeEnvironment === "production",

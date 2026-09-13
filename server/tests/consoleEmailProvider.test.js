@@ -24,6 +24,7 @@ function consoleEnvironment(nodeEnvironment) {
     ...BASE,
     NODE_ENV: nodeEnvironment,
     APP_ENV: nodeEnvironment,
+    TRUST_PROXY_MODE: "none",
     EMAIL_PROVIDER: "console",
     EMAIL_PAYLOAD_ENCRYPTION_KEY: ENCRYPTION_KEY,
   };
@@ -92,6 +93,7 @@ test("existing disabled and resend validation is unchanged", () => {
     ...BASE,
     NODE_ENV: "production",
     APP_ENV: "production",
+    TRUST_PROXY_MODE: "none",
     EMAIL_PROVIDER: "resend",
     RESEND_API_KEY: "synthetic-api-key",
     EMAIL_FROM_NAME: "Cosmic Beauty",

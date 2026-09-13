@@ -9,12 +9,14 @@ export function createAdminAuthRoutes({
   authenticateAdmin,
   csrfProtection,
   requireTrustedOrigin,
+  getClientAddress,
 }) {
   const router = Router();
   const controller = createAdminAuthController({
     authService,
     adminUserService,
     authConfig,
+    getClientAddress,
   });
 
   router.post("/login", requireTrustedOrigin, requireJson, controller.login);

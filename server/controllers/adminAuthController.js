@@ -1,3 +1,5 @@
+import { assertClientAddressResolver } from "../utils/clientAddress.js";
+
 const SESSION_COOKIE_NAME = "cb_admin_session";
 
 const PASSWORD_RESET_REQUEST_MESSAGE =
@@ -7,7 +9,10 @@ export function createAdminAuthController({
   authService,
   adminUserService,
   authConfig,
+  getClientAddress,
 }) {
+  assertClientAddressResolver(getClientAddress);
+
   function cookieOptions(expires) {
     return {
       httpOnly: true,
@@ -24,7 +29,7 @@ export function createAdminAuthController({
         const result = await authService.login({
           username: request.body.username,
           password: request.body.password,
-          sourceAddress: request.socket.remoteAddress,
+          sourceAddress: getClientAddress(request),
         });
         response.cookie(
           SESSION_COOKIE_NAME,
@@ -89,10 +94,14 @@ export function createAdminAuthController({
     },
 
     async forgotPassword(request, response) {
+      /* Derived before the catch below: that catch exists to hide whether an
+         account matched, and swallowing a client-address failure there would
+         accept the request with no rate limiting applied at all. */
+      const sourceAddress = getClientAddress(request);
       try {
         await adminUserService.requestPasswordReset({
           email: request.body.email,
-          sourceAddress: request.socket.remoteAddress,
+          sourceAddress,
         });
       } catch {
         console.error("Password reset request was not accepted");

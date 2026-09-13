@@ -7,9 +7,12 @@ import { authorizeRoles } from "../middleware/authorizeRoles.js";
 import { requireJson } from "../middleware/validateRequest.js";
 import { ADMIN_ROLES } from "../utils/adminPermissions.js";
 
-export function createPublicOrderRoutes({ orderService }) {
+export function createPublicOrderRoutes({ orderService, getClientAddress }) {
   const router = Router();
-  const controller = createPublicOrderController({ orderService });
+  const controller = createPublicOrderController({
+    orderService,
+    getClientAddress,
+  });
   router.post(
     "/",
     express.json({ limit: "32kb" }),

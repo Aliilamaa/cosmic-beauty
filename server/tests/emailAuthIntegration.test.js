@@ -7,6 +7,7 @@ import {
   PASSWORD_RESET_REQUEST_MESSAGE,
 } from "../controllers/adminAuthController.js";
 import { createAdminUserService } from "../services/adminUserService.js";
+import { createGetClientAddress } from "../utils/clientAddress.js";
 
 function responseRecorder() {
   return {
@@ -80,12 +81,13 @@ test("forgot-password always returns the same generic accepted response", async 
       authService: {},
       adminUserService: fixture.service,
       authConfig: { cookieSecure: false, cookieSameSite: "lax" },
+      getClientAddress: createGetClientAddress({ trustProxyMode: "none" }),
     });
     const response = responseRecorder();
     await controller.forgotPassword(
       {
         body: { email: " MATCHED@EXAMPLE.TEST " },
-        socket: { remoteAddress: "test-source" },
+        socket: { remoteAddress: "203.0.113.7" },
       },
       response,
       (error) => {
@@ -97,8 +99,8 @@ test("forgot-password always returns the same generic accepted response", async 
       message: PASSWORD_RESET_REQUEST_MESSAGE,
     });
     assert.deepEqual(fixture.limiterCalls, [
-      ["allowed", "matched@example.test", "test-source"],
-      ["attempt", "matched@example.test", "test-source"],
+      ["allowed", "matched@example.test", "203.0.113.7"],
+      ["attempt", "matched@example.test", "203.0.113.7"],
     ]);
     assert.equal(fixture.queued.length, matched ? 1 : 0);
   }
@@ -120,13 +122,14 @@ test("forgot-password hides throttling and disabled delivery behind the generic 
           },
         },
         authConfig: { cookieSecure: false, cookieSameSite: "lax" },
+        getClientAddress: createGetClientAddress({ trustProxyMode: "none" }),
       });
       const response = responseRecorder();
       let forwarded;
       await controller.forgotPassword(
         {
           body: { email: "synthetic@example.test" },
-          socket: { remoteAddress: "test-source" },
+          socket: { remoteAddress: "203.0.113.7" },
         },
         response,
         (error) => {

@@ -12,6 +12,7 @@ import { createAdminUserService } from "../services/adminUserService.js";
 import { createAuthService } from "../services/authService.js";
 import { createEmailDeliveryService } from "../services/emailDeliveryService.js";
 import { EmailProviderError } from "../services/emailProviderAdapter.js";
+import { createGetClientAddress } from "../utils/clientAddress.js";
 import {
   createLoginRateLimitService,
   createPasswordRecoveryRateLimitService,
@@ -168,6 +169,7 @@ async function invokeForgotPassword(adminUserService, email, sourceAddress) {
     adminUserService,
     authService: {},
     authConfig,
+    getClientAddress: createGetClientAddress({ trustProxyMode: "none" }),
   });
   let status;
   let body;

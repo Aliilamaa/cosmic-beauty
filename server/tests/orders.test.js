@@ -7,6 +7,7 @@ import {
   createPublicOrderRoutes,
 } from "../routes/orderRoutes.js";
 import { createOrderService } from "../services/orderService.js";
+import { createGetClientAddress } from "../utils/clientAddress.js";
 
 function listen(app) {
   return new Promise((resolve, reject) => {
@@ -656,6 +657,7 @@ test("public Orders route requires JSON, forwards idempotency identity, and pres
   app.use(
     "/api/storefront/orders",
     createPublicOrderRoutes({
+      getClientAddress: createGetClientAddress({ trustProxyMode: "none" }),
       orderService: {
         async placeOrder(body, key, source) {
           calls.push({ body, key, source });

@@ -5,6 +5,7 @@ import { errorHandler } from "../middleware/errorHandler.js";
 import { createStorefrontRoutes } from "../routes/storefrontRoutes.js";
 import { createTrackOrderService } from "../services/trackOrderService.js";
 import { createTrackOrderRateLimitService } from "../services/loginRateLimitService.js";
+import { createGetClientAddress } from "../utils/clientAddress.js";
 
 function listen(app) {
   return new Promise((resolve, reject) => {
@@ -406,6 +407,7 @@ test("the public route is bounded, JSON-only, and never cached", async () => {
   app.use(
     "/api/storefront",
     createStorefrontRoutes({
+      getClientAddress: createGetClientAddress({ trustProxyMode: "none" }),
       storefrontService: {},
       cartService: {},
       imageService: {},

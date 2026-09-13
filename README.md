@@ -70,9 +70,33 @@ the PostgreSQL `postgres` superuser.
 
 The approved deployment model is same-site, with
 `ADMIN_COOKIE_SAME_SITE=lax`. A genuinely cross-site client/API deployment is
-not supported or approved. `TRUSTED_PROXY_CIDRS` is intentionally unset: the
-server does not trust forwarding headers, and no real-client-IP-wide login
-limit is enabled.
+not supported or approved.
+
+Client-address trust is controlled by `TRUST_PROXY_MODE`, and never by
+`APP_ENV`:
+
+- `none` (the default for development and test) trusts nothing that is
+  forwarded. Express `trust proxy` stays disabled and the source address is the
+  actual socket peer.
+- `loopback` trusts only the local reverse-proxy hop. It must be set explicitly
+  when `APP_ENV` is `staging` or `production`; a missing value fails startup
+  rather than defaulting.
+
+Every source-sensitive endpoint - admin login, forgot password, checkout and
+order tracking - derives its address through one helper,
+`server/utils/clientAddress.js`, which fails closed rather than falling back to
+a shared placeholder.
+
+In `loopback` mode the intended deployment is
+`Client -> Cloudflare -> NGINX -> Express`, where NGINX validates that the TCP
+peer is Cloudflare, that `CF-Connecting-IP` resolves, and then overwrites
+`X-Forwarded-For`, `X-Cosmic-Client-Evidence` and `X-Cosmic-Forwarded-Client`.
+The application requires the evidence marker and requires the forwarded client
+value to match the address Express resolved, so a Cloudflare edge address left
+behind by a failed real-IP replacement is rejected instead of being treated as a
+customer. Those internal headers are not secrets; they are trustworthy only
+because NGINX overwrites them and Express trusts only the loopback hop. The
+NGINX configuration itself is not part of this repository yet.
 
 ## Development
 

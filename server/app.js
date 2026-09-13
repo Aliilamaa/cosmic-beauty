@@ -49,6 +49,7 @@ import { createRecommendationService } from "./services/recommendationService.js
 import { createStorefrontService } from "./services/storefrontService.js";
 import { createStorefrontCartService } from "./services/storefrontCartService.js";
 import { assertImageStorageAdapter } from "./services/imageStorageAdapter.js";
+import { createGetClientAddress } from "./utils/clientAddress.js";
 import { createOrderService } from "./services/orderService.js";
 import {
   createAdminOrderRoutes,
@@ -77,10 +78,14 @@ export function createApp({
   emailProvider = null,
   emailDeliveryService = null,
   realtimePublisher = null,
+  trustProxyMode = "none",
 }) {
   assertImageStorageAdapter(imageStorage);
   if (contentImageStorage) assertImageStorageAdapter(contentImageStorage);
   const app = express();
+  /* Only the local NGINX hop is ever trusted -- never all proxies, private
+     networks, hop counts or arbitrary forwarded chains. */
+  app.set("trust proxy", trustProxyMode === "loopback" ? "loopback" : false);
   const realtime = realtimePublisher ?? createRealtimePublisher();
   const rateLimitService = createLoginRateLimitService({
     pool,
@@ -118,6 +123,7 @@ export function createApp({
   });
   const csrfProtection = createCsrfProtection({ authService });
   const requireTrustedOrigin = createRequireTrustedOrigin(clientUrl);
+  const getClientAddress = createGetClientAddress({ trustProxyMode });
 
   app.use(helmet());
   app.use(cors(createCorsOptions(clientUrl)));
@@ -207,6 +213,7 @@ export function createApp({
       imageService,
       trackOrderService,
       contentService,
+      getClientAddress,
     })
   );
   if (contentService && contentImageService) {
@@ -215,7 +222,10 @@ export function createApp({
       createPublicContentRoutes({ contentService, contentImageService })
     );
   }
-  app.use("/api/storefront/orders", createPublicOrderRoutes({ orderService }));
+  app.use(
+    "/api/storefront/orders",
+    createPublicOrderRoutes({ orderService, getClientAddress })
+  );
   app.use(
     "/api/admin/catalog",
     createCatalogRoutes({
@@ -245,6 +255,7 @@ export function createApp({
       authenticateAdmin,
       csrfProtection,
       requireTrustedOrigin,
+      getClientAddress,
     })
   );
   app.use(

@@ -62,6 +62,7 @@ async function startServer() {
     contentImageStorage,
     emailProvider,
     emailDeliveryService,
+    trustProxyMode: config.trustProxyMode,
   });
   const imageCleanupService = createCatalogImageCleanupService({
     pool,

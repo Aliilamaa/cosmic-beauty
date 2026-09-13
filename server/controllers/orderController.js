@@ -1,11 +1,18 @@
-export function createPublicOrderController({ orderService }) {
+import { assertClientAddressResolver } from "../utils/clientAddress.js";
+
+export function createPublicOrderController({
+  orderService,
+  getClientAddress,
+}) {
+  assertClientAddressResolver(getClientAddress);
+
   return {
     async create(request, response, next) {
       try {
         const result = await orderService.placeOrder(
           request.body,
           request.get("Idempotency-Key"),
-          request.ip || request.socket?.remoteAddress
+          getClientAddress(request)
         );
         response
           .status(result.replayed ? 200 : 201)

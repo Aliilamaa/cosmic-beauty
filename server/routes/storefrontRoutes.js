@@ -10,6 +10,7 @@ export function createStorefrontRoutes({
   categoryImageService = null,
   trackOrderService,
   contentService = null,
+  getClientAddress,
 }) {
   const router = Router();
   const controller = createStorefrontController({
@@ -20,7 +21,10 @@ export function createStorefrontRoutes({
     categoryImageService,
     contentService,
   });
-  const trackOrder = createTrackOrderController({ trackOrderService });
+  const trackOrder = createTrackOrderController({
+    trackOrderService,
+    getClientAddress,
+  });
   router.get("/landing", controller.landing);
   router.get("/products", controller.products);
   router.get("/products/:slug", controller.product);

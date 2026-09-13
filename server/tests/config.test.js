@@ -24,6 +24,7 @@ test("loadConfig normalizes valid configuration and applies defaults", () => {
     appEnvironment: "development",
     port: 5000,
     clientUrl: "http://localhost:5173",
+    trustProxyMode: "none",
     auth: {
       cookieSameSite: "lax",
       cookieSecure: false,
@@ -74,11 +75,75 @@ test("production configuration requires secure session cookies", () => {
     ...VALID_ENVIRONMENT,
     NODE_ENV: "production",
     APP_ENV: "production",
+    TRUST_PROXY_MODE: "loopback",
     CLIENT_URL: "https://admin.example.com",
   });
 
   assert.equal(config.auth.cookieSecure, true);
   assert.equal(config.auth.cookieSameSite, "lax");
+});
+
+test("TRUST_PROXY_MODE defaults to none only where no proxy is deployed", () => {
+  assert.equal(loadConfig(VALID_ENVIRONMENT).trustProxyMode, "none");
+  assert.equal(
+    loadConfig({ ...VALID_ENVIRONMENT, TRUST_PROXY_MODE: "none" })
+      .trustProxyMode,
+    "none"
+  );
+  assert.equal(
+    loadConfig({ ...VALID_ENVIRONMENT, TRUST_PROXY_MODE: "  LOOPBACK  " })
+      .trustProxyMode,
+    "loopback"
+  );
+});
+
+test("TRUST_PROXY_MODE must be stated explicitly once deployed", () => {
+  for (const appEnvironment of ["staging", "production"]) {
+    const deployed = {
+      ...VALID_ENVIRONMENT,
+      NODE_ENV: "production",
+      APP_ENV: appEnvironment,
+      CLIENT_URL: "https://admin.example.com",
+    };
+    // APP_ENV alone must never enable, or silently assume, proxy trust.
+    assert.throws(
+      () => loadConfig(deployed),
+      /TRUST_PROXY_MODE must be none or loopback when APP_ENV is staging or production/
+    );
+    assert.equal(
+      loadConfig({ ...deployed, TRUST_PROXY_MODE: "loopback" }).trustProxyMode,
+      "loopback"
+    );
+    assert.equal(
+      loadConfig({ ...deployed, TRUST_PROXY_MODE: "none" }).trustProxyMode,
+      "none"
+    );
+  }
+});
+
+test("TRUST_PROXY_MODE rejects anything outside the approved modes", () => {
+  for (const value of ["true", "all", "1", "lo", "127.0.0.1"]) {
+    assert.throws(
+      () => loadConfig({ ...VALID_ENVIRONMENT, TRUST_PROXY_MODE: value }),
+      /TRUST_PROXY_MODE must be none or loopback/
+    );
+  }
+});
+
+test("migrations still resolve without any proxy configuration", () => {
+  // loadDatabaseConfig is what scripts/migrate.js uses; INFRA-1a's DB-only
+  // invariant must survive the addition of TRUST_PROXY_MODE.
+  const config = loadDatabaseConfig({
+    NODE_ENV: "production",
+    APP_ENV: "staging",
+    DB_HOST: "localhost",
+    DB_PORT: "5432",
+    DB_NAME: "cosmic_beauty",
+    DB_USER: "cosmic_beauty_app",
+    DB_PASSWORD: "test-password",
+  });
+  assert.equal(config.appEnvironment, "staging");
+  assert.equal(config.trustProxyMode, undefined);
 });
 
 test("APP_ENV defaults to the deployment profile NODE_ENV already implies", () => {
@@ -101,6 +166,7 @@ test("staging keeps production-grade cookies while staying distinguishable", () 
     ...VALID_ENVIRONMENT,
     NODE_ENV: "production",
     APP_ENV: "staging",
+    TRUST_PROXY_MODE: "loopback",
     CLIENT_URL: "https://staging.example.com",
   });
 
@@ -141,6 +207,7 @@ test("APP_ENV is normalised but never inferred", () => {
       ...VALID_ENVIRONMENT,
       NODE_ENV: "production",
       APP_ENV: "  STAGING  ",
+      TRUST_PROXY_MODE: "loopback",
     }).appEnvironment,
     "staging"
   );

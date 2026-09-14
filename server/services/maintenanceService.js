@@ -10,9 +10,13 @@ export function startMaintenanceService({
   emailDeliveryService = null,
 }) {
   let cleanupRunning = false;
+  let stopped = false;
+  let inFlight = null;
 
   async function cleanup() {
-    if (cleanupRunning) return;
+    // `stopped` closes the window where a tick queued just before shutdown would
+    // start a fresh sweep after scheduling was already cancelled.
+    if (cleanupRunning || stopped) return;
     cleanupRunning = true;
     try {
       let client;
@@ -134,11 +138,26 @@ export function startMaintenanceService({
       }
     } finally {
       cleanupRunning = false;
+      inFlight = null;
     }
   }
 
-  const timer = setInterval(() => void cleanup(), SIX_HOURS);
+  function schedule() {
+    if (stopped) return;
+    inFlight = cleanup();
+  }
+
+  const timer = setInterval(schedule, SIX_HOURS);
   timer.unref();
-  setImmediate(() => void cleanup());
-  return () => clearInterval(timer);
+  setImmediate(schedule);
+
+  /* Still a plain function, so callers that ignore the return value are unchanged --
+     but it now resolves once a sweep already in flight has settled. A sweep holds an
+     open transaction with an advisory lock, so ending the pool underneath it is the
+     one thing shutdown must not do. */
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+    return inFlight ?? Promise.resolve();
+  };
 }

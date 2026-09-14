@@ -83,6 +83,12 @@ export function createRealtimeWebSocketServer({
   const adminConnections = new Map();
   const storefrontConnections = new Set();
   let heartbeatRunning = false;
+  /* Set by stopAccepting() so admission stops before anything is torn down. The
+     upgrade handler awaits authentication, so it is checked on both sides of that
+     await: otherwise an upgrade already in flight resumes afterwards and registers a
+     socket into a registry close() has already cleared. */
+  let closing = false;
+  let heartbeatSweep = null;
 
   function registerSocket(socket, registry, connection = null) {
     socket.isAlive = true;
@@ -119,6 +125,10 @@ export function createRealtimeWebSocketServer({
 
   async function upgrade(request, socket, head) {
     try {
+      if (closing) {
+        rejectUpgrade(socket, 503, "Service Unavailable");
+        return;
+      }
       const path = new URL(request.url, "http://localhost").pathname;
       if (![ADMIN_REALTIME_PATH, STOREFRONT_REALTIME_PATH].includes(path)) {
         rejectUpgrade(socket, 404, "Not Found");
@@ -129,6 +139,10 @@ export function createRealtimeWebSocketServer({
         return;
       }
       if (path === STOREFRONT_REALTIME_PATH) {
+        if (closing) {
+          rejectUpgrade(socket, 503, "Service Unavailable");
+          return;
+        }
         storefrontServer.handleUpgrade(request, socket, head, (webSocket) => {
           storefrontServer.emit("connection", webSocket, request);
         });
@@ -136,6 +150,11 @@ export function createRealtimeWebSocketServer({
       }
       const token = cookieValue(request.headers.cookie, sessionCookieName);
       const session = await authenticateSession(token);
+      // Shutdown may have begun while authentication was in flight.
+      if (closing) {
+        rejectUpgrade(socket, 503, "Service Unavailable");
+        return;
+      }
       if (
         !session ||
         ![ADMIN_ROLES.ADMIN, ADMIN_ROLES.STAFF].includes(session.user.role)
@@ -182,9 +201,7 @@ export function createRealtimeWebSocketServer({
     }
   });
 
-  const heartbeat = setInterval(async () => {
-    if (heartbeatRunning) return;
-    heartbeatRunning = true;
+  async function heartbeatSweepOnce() {
     try {
       for (const socket of storefrontConnections) {
         if (!socket.isAlive) {
@@ -220,13 +237,55 @@ export function createRealtimeWebSocketServer({
     } finally {
       heartbeatRunning = false;
     }
+  }
+
+  const heartbeat = setInterval(() => {
+    if (heartbeatRunning || closing) return;
+    heartbeatRunning = true;
+    /* Retained so shutdown can await a sweep that is mid validateSession() -- a
+       database query that would otherwise still be running when the pool is ended. */
+    heartbeatSweep = heartbeatSweepOnce();
   }, heartbeatMilliseconds);
   heartbeat.unref?.();
 
-  function close() {
+  /* Stop admitting, without tearing anything down. Separating this from close()
+     is what makes a drain possible: existing sockets keep working while new
+     upgrades are refused. */
+  function stopAccepting() {
+    closing = true;
+    server.off("upgrade", upgrade);
+  }
+
+  function openSocketCount() {
+    return adminConnections.size + storefrontConnections.size;
+  }
+
+  /* Returns a promise now. A blanket terminate() destroys the TCP connection with no
+     close frame and no flush, so clients see a transport error rather than a clean
+     shutdown; 1001 "going away" lets them settle and reconnect elsewhere. Stragglers
+     are still terminated once the drain budget is gone. */
+  async function close({ drainMilliseconds = 0, pollMilliseconds = 25 } = {}) {
+    stopAccepting();
     clearInterval(heartbeat);
     unsubscribe();
-    server.off("upgrade", upgrade);
+
+    // A sweep mid validateSession() holds a database client; let it finish before
+    // the caller ends the pool.
+    if (heartbeatSweep) await heartbeatSweep.catch(() => {});
+
+    for (const socket of adminConnections.keys())
+      socket.close(1001, "Server shutting down");
+    for (const socket of storefrontConnections)
+      socket.close(1001, "Server shutting down");
+
+    const drainUntil = Date.now() + drainMilliseconds;
+    while (openSocketCount() > 0 && Date.now() < drainUntil) {
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, pollMilliseconds);
+        timer.unref?.();
+      });
+    }
+
     for (const socket of adminConnections.keys()) socket.terminate();
     for (const socket of storefrontConnections) socket.terminate();
     adminConnections.clear();
@@ -237,6 +296,7 @@ export function createRealtimeWebSocketServer({
 
   return {
     close,
+    stopAccepting,
     connectionCounts: () => ({
       admin: adminConnections.size,
       storefront: storefrontConnections.size,

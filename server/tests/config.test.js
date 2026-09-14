@@ -33,6 +33,7 @@ test("loadConfig normalizes valid configuration and applies defaults", () => {
     nodeEnvironment: "development",
     appEnvironment: "development",
     port: 5000,
+    bindHost: "127.0.0.1",
     clientUrl: "http://localhost:5173",
     trustProxyMode: "none",
     auth: {

@@ -16,6 +16,8 @@ import { createEmailPayloadCrypto } from "./utils/emailPayloadCrypto.js";
 import { createEmailDeliveryService } from "./services/emailDeliveryService.js";
 import { startEmailDeliveryWorker } from "./services/emailDeliveryWorker.js";
 import { createRealtimeWebSocketServer } from "./realtime/webSocketServer.js";
+import { createDeploymentReadinessService } from "./services/deploymentReadinessService.js";
+import { startRuntime } from "./runtime.js";
 import { SESSION_COOKIE_NAME } from "./controllers/adminAuthController.js";
 
 async function startServer() {
@@ -33,6 +35,7 @@ async function startServer() {
   let contentImageStorage;
   let brandImageStorage;
   let categoryImageStorage;
+  let storageClient = null;
   if (config.imageStorage.provider === "r2") {
     const r2Client = new S3Client({
       region: config.imageStorage.region,
@@ -52,6 +55,7 @@ async function startServer() {
     contentImageStorage = adapters.content;
     brandImageStorage = adapters.brand;
     categoryImageStorage = adapters.category;
+    storageClient = r2Client;
   } else {
     imageStorage = createLocalImageStorageAdapter({
       rootDirectory: config.catalog.imageStorageDirectory,
@@ -68,7 +72,6 @@ async function startServer() {
   ]);
   let emailProvider = null;
   let emailDeliveryService = null;
-  let stopEmailWorker = () => {};
   if (config.email.enabled) {
     emailProvider = createEmailProvider(config.email);
     emailDeliveryService = createEmailDeliveryService({
@@ -79,10 +82,14 @@ async function startServer() {
       ),
     });
   }
+  /* The application starts NOT READY. runtime.js is the only thing that flips it,
+     and only after every startup checkpoint has passed. */
+  const readiness = { ready: false, shuttingDown: false };
   const app = createApp({
     clientUrl: config.clientUrl,
     pool,
     authConfig: config.auth,
+    readiness,
     imageStorage,
     contentImageStorage,
     brandImageStorage,
@@ -113,20 +120,25 @@ async function startServer() {
     pool,
     imageStorage: categoryImageStorage,
   });
-  const stopMaintenance = startMaintenanceService({
-    pool,
-    imageCleanupService,
-    contentImageCleanupService,
-    brandImageCleanupService,
-    categoryImageCleanupService,
-    emailDeliveryService,
-  });
-  if (emailDeliveryService) {
-    stopEmailWorker = startEmailDeliveryWorker({
+  /* Thunks, not invocations: both factories schedule their first run with
+     setImmediate the moment they are called, so nothing may call them until the
+     readiness checks have passed. runtime.js owns that ordering. */
+  const startMaintenance = () =>
+    startMaintenanceService({
+      pool,
+      imageCleanupService,
+      contentImageCleanupService,
+      brandImageCleanupService,
+      categoryImageCleanupService,
       emailDeliveryService,
-      pollMilliseconds: config.email.workerPollMilliseconds,
     });
-  }
+  const startEmailWorker = () =>
+    emailDeliveryService
+      ? startEmailDeliveryWorker({
+          emailDeliveryService,
+          pollMilliseconds: config.email.workerPollMilliseconds,
+        })
+      : () => Promise.resolve();
 
   const server = createHttpServer(app);
   const realtimeServer = createRealtimeWebSocketServer({
@@ -137,51 +149,24 @@ async function startServer() {
     authenticateSession: app.locals.realtime.authenticateSession,
     validateSession: app.locals.realtime.validateSession,
   });
-  server.listen(config.port, () => {
-    console.log(
-      `Cosmic Beauty server running on http://localhost:${config.port}`
-    );
+
+  const readinessService = createDeploymentReadinessService({
+    pool,
+    config,
+    imageStorage,
   });
 
-  let isShuttingDown = false;
-
-  async function shutdown(signal) {
-    if (isShuttingDown) {
-      return;
-    }
-
-    isShuttingDown = true;
-    realtimeServer.close();
-    stopMaintenance();
-    stopEmailWorker();
-    console.log(`${signal} received. Shutting down Cosmic Beauty server.`);
-
-    server.close(async (serverError) => {
-      try {
-        await pool.end();
-      } catch (databaseError) {
-        console.error(
-          "Failed to close PostgreSQL pool:",
-          databaseError.message
-        );
-        process.exitCode = 1;
-      }
-
-      if (serverError) {
-        console.error("Failed to close HTTP server:", serverError.message);
-        process.exitCode = 1;
-      }
-    });
-  }
-
-  server.on("error", async (error) => {
-    console.error("Failed to start Cosmic Beauty server:", error.message);
-    await pool.end();
-    process.exitCode = 1;
+  await startRuntime({
+    config,
+    pool,
+    app,
+    server,
+    realtimeServer,
+    readinessService,
+    storageClient,
+    startMaintenance,
+    startEmailWorker,
   });
-
-  process.once("SIGINT", () => shutdown("SIGINT"));
-  process.once("SIGTERM", () => shutdown("SIGTERM"));
 }
 
 await startServer().catch((error) => {

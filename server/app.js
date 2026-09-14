@@ -74,6 +74,10 @@ export function createApp({
   pool,
   authConfig,
   imageStorage,
+  /* Existing callers -- and every test that builds an app directly -- get an
+     already-ready app, so mounting the gate changes nothing for them. runtime.js
+     passes a real object it flips itself. */
+  readiness = { ready: true, shuttingDown: false },
   contentImageStorage = null,
   /* Under R2 each image family gets its own namespaced adapter, because
      storage keys are unique per table but not across tables and each cleanup
@@ -137,6 +141,27 @@ export function createApp({
   app.use(helmet());
   app.use(cors(createCorsOptions(clientUrl)));
   app.use(cookieParser());
+
+  /* The application starts NOT READY and stays that way until runtime.js has proved
+     every startup checkpoint. Binding early is deliberate: a closed port can only
+     produce a connection refusal, so /api/ready could never actually answer the 503
+     its contract promises. */
+  app.locals.readiness = readiness;
+
+  /* Mounted before the gate so the bypass is structural rather than a path allowlist
+     that could drift from the routes it is meant to exempt. All three are GETs, so
+     sitting ahead of the body parsers costs nothing. */
+  app.use("/api", createHealthRoutes({ pool, readiness }));
+
+  /* Nothing that touches business data is admitted until startup completes, and
+     admission is withdrawn the instant shutdown begins. */
+  app.use((_request, response, next) =>
+    readiness.ready
+      ? next()
+      : response
+          .status(503)
+          .json({ status: "error", message: "Service unavailable" })
+  );
 
   if (emailProvider && emailDeliveryService) {
     app.use(
@@ -254,7 +279,6 @@ export function createApp({
   app.use(express.json({ limit: REQUEST_BODY_LIMIT }));
   app.use(express.urlencoded({ extended: false, limit: REQUEST_BODY_LIMIT }));
 
-  app.use("/api", createHealthRoutes({ pool }));
   app.use(
     "/api/admin/auth",
     createAdminAuthRoutes({

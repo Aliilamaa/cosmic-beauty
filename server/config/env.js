@@ -23,6 +23,7 @@ const APP_ENVIRONMENTS_BY_NODE_ENV = Object.freeze({
   production: ["staging", "production"],
 });
 const VALID_EMAIL_PROVIDERS = new Set(["disabled", "resend", "console"]);
+const DEPLOYED_BIND_HOST = "127.0.0.1";
 const VALID_IMAGE_STORAGE_PROVIDERS = new Set(["local", "r2"]);
 // The account id is interpolated into the R2 endpoint hostname, so it is held
 // to a hostname-safe shape rather than merely to "present".
@@ -253,6 +254,29 @@ function readTrustProxyMode(environment, appEnvironment) {
    snapshot restore of the host, so a deployed profile may never select it.
    As with TRUST_PROXY_MODE, APP_ENV decides only whether stating the provider
    is mandatory -- the provider itself is never inferred from the profile. */
+/* NGINX is the only public entrypoint and proxies specifically to 127.0.0.1, so a
+   deployed listener may be at that exact address and nowhere else. Firewalling is
+   defence in depth, not the control: a rule change must not be able to expose the
+   Node port, and a "valid but different" loopback -- ::1, or a localhost that
+   resolves to it -- would pass Node and still miss the proxy. Development may bind
+   elsewhere to reach the dev server from another device. */
+function readBindHost(environment, appEnvironment) {
+  const deployed =
+    appEnvironment === "staging" || appEnvironment === "production";
+  const rawValue = environment.BIND_HOST;
+  const value = typeof rawValue === "string" ? rawValue.trim() : "";
+
+  if (value.length === 0) return DEPLOYED_BIND_HOST;
+
+  if (deployed && value !== DEPLOYED_BIND_HOST) {
+    throw new Error(
+      "BIND_HOST must be 127.0.0.1 when APP_ENV is staging or production"
+    );
+  }
+
+  return value;
+}
+
 function readImageStorageConfig(environment, appEnvironment) {
   const deployed =
     appEnvironment === "staging" || appEnvironment === "production";
@@ -384,6 +408,7 @@ export function loadConfig(environment = process.env) {
     nodeEnvironment,
     appEnvironment: databaseConfig.appEnvironment,
     port: readPort(environment.PORT, "PORT", DEFAULT_PORT),
+    bindHost: readBindHost(environment, databaseConfig.appEnvironment),
     clientUrl: readClientUrl(environment.CLIENT_URL),
     trustProxyMode: readTrustProxyMode(
       environment,

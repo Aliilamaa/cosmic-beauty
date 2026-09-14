@@ -25,8 +25,38 @@ const RESERVED_USERNAMES = new Set([
   "cosmic-beauty",
 ]);
 
+// Header-injection guard: control characters and DEL. Kept as a codepoint scan
+// rather than a regex so the range needs no control characters in source.
+export function containsHeaderControl(value) {
+  return Array.from(value).some((character) => {
+    const code = character.codePointAt(0);
+    return code <= 31 || code === 127;
+  });
+}
+
 export function normalizeEmail(value) {
   return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+/* One address-safety rule, shared by configuration and by the staging
+   recipient guard so the two cannot drift apart.
+
+   The control-character test runs on the RAW value on purpose: trim() strips
+   \t \n \v \f and \r, so checking after normalisation would erase exactly the
+   evidence of a header-injection attempt and let "\nqa@example.test" pass as
+   "qa@example.test". Benign surrounding spaces still normalise away, which
+   matches the existing behaviour everywhere else in the system.
+
+   Returns the normalised address, or null when the value is unusable. */
+export function safeEmailAddress(value) {
+  if (typeof value !== "string" || containsHeaderControl(value)) {
+    return null;
+  }
+  const email = normalizeEmail(value);
+  if (email.length === 0 || email.length > 254 || !EMAIL_PATTERN.test(email)) {
+    return null;
+  }
+  return email;
 }
 
 export function validateEmail(value, fieldName = "Email") {

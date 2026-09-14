@@ -1,3 +1,8 @@
+import {
+  containsHeaderControl,
+  safeEmailAddress,
+} from "../utils/validation.js";
+
 const DEFAULT_PORT = 5000;
 const DEFAULT_CLIENT_URL = "http://localhost:5173";
 const VALID_NODE_ENVIRONMENTS = new Set(["development", "test", "production"]);
@@ -18,14 +23,6 @@ const APP_ENVIRONMENTS_BY_NODE_ENV = Object.freeze({
   production: ["staging", "production"],
 });
 const VALID_EMAIL_PROVIDERS = new Set(["disabled", "resend", "console"]);
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-function containsHeaderControl(value) {
-  return Array.from(value).some((character) => {
-    const code = character.codePointAt(0);
-    return code <= 31 || code === 127;
-  });
-}
 
 function readRequiredValue(
   environment,
@@ -70,16 +67,45 @@ function readClientUrl(value) {
   return url.origin;
 }
 
-function readEmailAddress(environment, key) {
-  const value = readRequiredValue(environment, key).toLowerCase();
-  if (
-    value.length > 254 ||
-    !EMAIL_PATTERN.test(value) ||
-    containsHeaderControl(value)
-  ) {
+/* Delegates to the one shared address rule so configuration and the staging
+   recipient guard cannot drift apart. The raw value is passed through, because
+   the control-character test must run before trim(). */
+function assertEmailAddress(value, key) {
+  const email = safeEmailAddress(value);
+  if (email === null) {
     throw new Error(`${key} must be one valid email address`);
   }
-  return value;
+  return email;
+}
+
+function readEmailAddress(environment, key) {
+  return assertEmailAddress(readRequiredValue(environment, key), key);
+}
+
+/* Staging sends through a real Resend account, so it may only reach addresses
+   that were explicitly approved. Entries are normalised the same way every
+   recipient already is -- trimmed and lowercased -- so membership is tested
+   against exactly the bytes that would be transmitted. Errors name the variable
+   and never its values. */
+function readStagingAllowedRecipients(environment) {
+  const key = "STAGING_EMAIL_ALLOWED_RECIPIENTS";
+  const rawValue = environment[key];
+  const entries =
+    typeof rawValue === "string"
+      ? rawValue
+          .split(",")
+          // An empty segment cannot name a recipient, so a trailing comma is
+          // tolerated; a malformed non-empty entry is a typo and fails closed.
+          .filter((entry) => entry.trim().length > 0)
+          .map((entry) => assertEmailAddress(entry, key))
+      : [];
+  if (entries.length === 0) {
+    throw new Error(
+      `${key} must list at least one approved email address when APP_ENV is staging and EMAIL_PROVIDER is resend`
+    );
+  }
+  // A frozen array, not a frozen Set: Object.freeze cannot stop Set.add.
+  return Object.freeze([...new Set(entries)]);
 }
 
 function readEmailPayloadEncryptionKey(environment) {
@@ -97,7 +123,7 @@ function readEmailPayloadEncryptionKey(environment) {
   return encryptionKey;
 }
 
-function readEmailConfig(environment, nodeEnvironment) {
+function readEmailConfig(environment, nodeEnvironment, appEnvironment) {
   const provider = readRequiredValue(
     environment,
     "EMAIL_PROVIDER"
@@ -154,6 +180,12 @@ function readEmailConfig(environment, nodeEnvironment) {
     providerTimeoutMilliseconds: 10_000,
     workerPollMilliseconds: 30_000,
     terminalRetentionDays: 90,
+    /* Only staging restricts recipients, and only when a provider can actually
+       send. EMAIL_PROVIDER=disabled returns earlier, so an operator who turned
+       email off is never asked to invent an approved address. */
+    ...(appEnvironment === "staging"
+      ? { recipientAllowlist: readStagingAllowedRecipients(environment) }
+      : {}),
   });
 }
 
@@ -300,7 +332,11 @@ export function loadConfig(environment = process.env) {
     content: Object.freeze({
       imageStorageDirectory: contentImageStorageDirectory,
     }),
-    email: readEmailConfig(environment, nodeEnvironment),
+    email: readEmailConfig(
+      environment,
+      nodeEnvironment,
+      databaseConfig.appEnvironment
+    ),
     database: databaseConfig.database,
   });
 }

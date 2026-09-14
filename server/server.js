@@ -9,8 +9,7 @@ import { createCatalogImageCleanupService } from "./services/catalogImageCleanup
 import { createContentImageCleanupService } from "./services/contentImageCleanupService.js";
 import { createBrandImageCleanupService } from "./services/brandImageCleanupService.js";
 import { createCategoryImageCleanupService } from "./services/categoryImageCleanupService.js";
-import { createResendEmailProvider } from "./services/resendEmailProvider.js";
-import { createConsoleEmailProvider } from "./services/consoleEmailProvider.js";
+import { createEmailProvider } from "./services/emailProviderFactory.js";
 import { createEmailPayloadCrypto } from "./utils/emailPayloadCrypto.js";
 import { createEmailDeliveryService } from "./services/emailDeliveryService.js";
 import { startEmailDeliveryWorker } from "./services/emailDeliveryWorker.js";
@@ -35,17 +34,7 @@ async function startServer() {
   let emailDeliveryService = null;
   let stopEmailWorker = () => {};
   if (config.email.enabled) {
-    emailProvider =
-      config.email.provider === "console"
-        ? createConsoleEmailProvider()
-        : createResendEmailProvider({
-            apiKey: config.email.apiKey,
-            fromName: config.email.fromName,
-            fromAddress: config.email.fromAddress,
-            replyToAddress: config.email.replyToAddress,
-            webhookSigningSecret: config.email.webhookSigningSecret,
-            timeoutMilliseconds: config.email.providerTimeoutMilliseconds,
-          });
+    emailProvider = createEmailProvider(config.email);
     emailDeliveryService = createEmailDeliveryService({
       pool,
       emailProvider,

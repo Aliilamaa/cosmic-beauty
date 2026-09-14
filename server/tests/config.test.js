@@ -83,6 +83,176 @@ test("production configuration requires secure session cookies", () => {
   assert.equal(config.auth.cookieSameSite, "lax");
 });
 
+const STAGING_RESEND = Object.freeze({
+  ...VALID_ENVIRONMENT,
+  NODE_ENV: "production",
+  APP_ENV: "staging",
+  TRUST_PROXY_MODE: "loopback",
+  CLIENT_URL: "https://staging.example.com",
+  EMAIL_PROVIDER: "resend",
+  RESEND_API_KEY: "synthetic-api-key",
+  EMAIL_FROM_NAME: "Cosmic Beauty",
+  EMAIL_FROM_ADDRESS: "notifications@example.test",
+  EMAIL_REPLY_TO_ADDRESS: "support@example.test",
+  EMAIL_PAYLOAD_ENCRYPTION_KEY: Buffer.alloc(32, 9).toString("base64"),
+  RESEND_WEBHOOK_SIGNING_SECRET: "synthetic-webhook-secret",
+});
+
+test("staging Resend requires an explicit approved recipient list", () => {
+  const missing = { ...STAGING_RESEND };
+  delete missing.STAGING_EMAIL_ALLOWED_RECIPIENTS;
+  assert.throws(
+    () => loadConfig(missing),
+    /STAGING_EMAIL_ALLOWED_RECIPIENTS must list at least one approved email address/
+  );
+  for (const empty of ["", "   ", ",", " , , "]) {
+    assert.throws(
+      () =>
+        loadConfig({
+          ...STAGING_RESEND,
+          STAGING_EMAIL_ALLOWED_RECIPIENTS: empty,
+        }),
+      /STAGING_EMAIL_ALLOWED_RECIPIENTS must list at least one approved email address/
+    );
+  }
+});
+
+test("a malformed approved recipient fails startup without printing values", () => {
+  for (const malformed of [
+    "not-an-address",
+    "qa@example.test, broken",
+    "qa@example.test,@example.test",
+    `qa@example.test,${"x".repeat(250)}@example.test`,
+  ]) {
+    assert.throws(
+      () =>
+        loadConfig({
+          ...STAGING_RESEND,
+          STAGING_EMAIL_ALLOWED_RECIPIENTS: malformed,
+        }),
+      (error) => {
+        assert.match(
+          error.message,
+          /STAGING_EMAIL_ALLOWED_RECIPIENTS must be one valid email address/
+        );
+        // The variable may be named; its values may not be printed.
+        assert.doesNotMatch(error.message, /qa@example\.test/);
+        assert.doesNotMatch(error.message, /not-an-address/);
+        return true;
+      }
+    );
+  }
+});
+
+test("approved recipients are normalised, deduplicated and immutable", () => {
+  const config = loadConfig({
+    ...STAGING_RESEND,
+    STAGING_EMAIL_ALLOWED_RECIPIENTS:
+      "  QA@Example.TEST , qa@example.test,Owner@example.test , ",
+  });
+  const allowlist = config.email.recipientAllowlist;
+  assert.deepEqual(allowlist, ["qa@example.test", "owner@example.test"]);
+  // A frozen array, because Object.freeze cannot stop Set.add.
+  assert.equal(Array.isArray(allowlist), true);
+  assert.equal(Object.isFrozen(allowlist), true);
+  assert.throws(() => allowlist.push("stranger@example.test"), TypeError);
+  assert.throws(() => {
+    allowlist[0] = "stranger@example.test";
+  }, TypeError);
+});
+
+test("staging with email disabled needs no approved recipient list", () => {
+  const disabled = { ...STAGING_RESEND, EMAIL_PROVIDER: "disabled" };
+  delete disabled.STAGING_EMAIL_ALLOWED_RECIPIENTS;
+  // The existing disabled shape is preserved exactly: no allowlist is demanded
+  // and none is exposed, so no dummy recipient has to be invented.
+  assert.deepEqual(loadConfig(disabled).email, {
+    provider: "disabled",
+    enabled: false,
+  });
+});
+
+test("approved recipients reject control characters before trimming", () => {
+  for (const entry of [
+    "\tqa@example.test",
+    "\nqa@example.test",
+    "qa@example.test\r\n",
+    "qa@example.test\u0000",
+    `${"x".repeat(250)}@example.test`,
+  ]) {
+    assert.throws(
+      () =>
+        loadConfig({
+          ...STAGING_RESEND,
+          STAGING_EMAIL_ALLOWED_RECIPIENTS: entry,
+        }),
+      (error) => {
+        assert.match(
+          error.message,
+          /STAGING_EMAIL_ALLOWED_RECIPIENTS must be one valid email address/
+        );
+        assert.doesNotMatch(error.message, /qa@example\.test/);
+        return true;
+      }
+    );
+  }
+});
+
+test("configured From and Reply-To addresses use the same rule", () => {
+  /* readRequiredValue trims surrounding whitespace before validation, which is
+     long-standing behaviour and is deliberately left alone: an edge newline on
+     a configured address yields a clean address and injects nothing. An
+     embedded control character survives the trim and must still be refused. */
+  for (const key of ["EMAIL_FROM_ADDRESS", "EMAIL_REPLY_TO_ADDRESS"]) {
+    assert.throws(
+      () =>
+        loadConfig({
+          ...STAGING_RESEND,
+          STAGING_EMAIL_ALLOWED_RECIPIENTS: "qa@example.test",
+          [key]: "notif\nications@example.test",
+        }),
+      new RegExp(`${key} must be one valid email address`)
+    );
+    assert.throws(
+      () =>
+        loadConfig({
+          ...STAGING_RESEND,
+          STAGING_EMAIL_ALLOWED_RECIPIENTS: "qa@example.test",
+          [key]: "notifications@example.test\u0000",
+        }),
+      new RegExp(`${key} must be one valid email address`)
+    );
+  }
+});
+
+test("staging still refuses the console provider", () => {
+  assert.throws(
+    () => loadConfig({ ...STAGING_RESEND, EMAIL_PROVIDER: "console" }),
+    /EMAIL_PROVIDER=console is not allowed when NODE_ENV is production/
+  );
+});
+
+test("the staging recipient list never restricts production", () => {
+  const production = loadConfig({
+    ...STAGING_RESEND,
+    APP_ENV: "production",
+    STAGING_EMAIL_ALLOWED_RECIPIENTS: "qa@example.test",
+  });
+  assert.equal(production.appEnvironment, "production");
+  assert.equal(production.email.recipientAllowlist, undefined);
+});
+
+test("development and test ignore the staging recipient list", () => {
+  for (const nodeEnvironment of ["development", "test"]) {
+    const config = loadConfig({
+      ...VALID_ENVIRONMENT,
+      NODE_ENV: nodeEnvironment,
+      STAGING_EMAIL_ALLOWED_RECIPIENTS: "qa@example.test",
+    });
+    assert.equal(config.email.recipientAllowlist, undefined);
+  }
+});
+
 test("TRUST_PROXY_MODE defaults to none only where no proxy is deployed", () => {
   assert.equal(loadConfig(VALID_ENVIRONMENT).trustProxyMode, "none");
   assert.equal(

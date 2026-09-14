@@ -72,6 +72,31 @@ export function createDeadline(milliseconds) {
   };
 }
 
+/* Canonical routine identity: the routine name plus its INPUT argument types.
+ *
+ * Parameter names are deliberately excluded. pg_get_function_identity_arguments()
+ * includes them -- it renders the ALTER/DROP form -- and they are an authoring detail
+ * that already drifts in this schema: migration 012 spells one helper
+ * validate_set_integrity_for(uuid) while 020 spells the same function
+ * (product_uuid uuid). Comparing on names would make a rename break readiness without
+ * changing anything about the function's identity.
+ *
+ * Composed here rather than in SQL so the assembly is reachable by an offline test.
+ * The rendering of an individual type is still PostgreSQL's (format_type), and that
+ * half is provable only against a live database.
+ *
+ * Constraint for future schema changes: format_type schema-qualifies a type only when
+ * it is not in search_path. Every argument type in migrations 001-026 is a pg_catalog
+ * built-in, which always renders unqualified, so the result is deterministic today. A
+ * future migration introducing a composite type or domain as a routine argument would
+ * need this reviewed -- no machinery is added for a case that does not exist. */
+export function canonicalRoutineSignature(row) {
+  const argumentTypes = Array.isArray(row.argument_types)
+    ? row.argument_types
+    : [];
+  return `${row.name}(${argumentTypes.join(", ")})`;
+}
+
 function defaultMigrationsDirectory() {
   return fileURLToPath(new URL("../db/migrations", import.meta.url));
 }
@@ -248,11 +273,22 @@ export function createDeploymentReadinessService({
        three helpers are different -- trigger bodies call them via PERFORM/SELECT,
        which is an ordinary call and is checked against the invoking role.
 
-       Identity is proname + identity arguments rather than regprocedure, because
-       regprocedure renders schema-qualified or not depending on search_path, and an
-       overloaded name must never be able to widen this set. */
+       Identity comes from canonicalRoutineSignature() -- name plus input argument
+       types. Not regprocedure, which omits the schema qualifier only when the schema
+       happens to be in search_path; and not the raw identity-arguments text, which
+       carries parameter names. An overloaded name must never be able to widen this
+       set, and a renamed parameter must never be able to narrow it. */
     const result = await client.query(
-      `SELECT p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' AS signature,
+      /* Structured catalog data, not a pre-composed identity string. proargtypes is an
+         oidvector and carries only IN and INOUT parameters -- precisely PostgreSQL's own
+         overload-resolution identity, with OUT parameters correctly excluded. The
+         ::oid[] cast is explicit rather than relying on implicit oidvector coercion. */
+      `SELECT p.proname AS name,
+              COALESCE(
+                (SELECT array_agg(format_type(t, NULL) ORDER BY ord)
+                   FROM unnest(p.proargtypes::oid[]) WITH ORDINALITY AS a(t, ord)),
+                ARRAY[]::text[]
+              ) AS argument_types,
               has_function_privilege(current_user, p.oid, 'EXECUTE') AS role_executable,
               has_function_privilege('public',      p.oid, 'EXECUTE') AS public_executable,
               p.prosecdef
@@ -265,21 +301,22 @@ export function createDeploymentReadinessService({
     const present = new Set();
 
     for (const row of result.rows) {
+      const signature = canonicalRoutineSignature(row);
       if (row.prosecdef) {
         throw new ReadinessFailure(
-          `SECURITY DEFINER routine present: ${row.signature}`
+          `SECURITY DEFINER routine present: ${signature}`
         );
       }
       /* PUBLIC must hold nothing, not even on a manifested helper: the grant has to
          reach the runtime role directly so it stays revocable and reviewable. */
       if (row.public_executable) {
-        throw new ReadinessFailure(`PUBLIC holds EXECUTE on ${row.signature}`);
+        throw new ReadinessFailure(`PUBLIC holds EXECUTE on ${signature}`);
       }
-      const required = expected.has(row.signature);
-      if (required) present.add(row.signature);
+      const required = expected.has(signature);
+      if (required) present.add(signature);
       if (row.role_executable !== required) {
         throw new ReadinessFailure(
-          `routine ${row.signature} ${
+          `routine ${signature} ${
             row.role_executable ? "holds excess" : "lacks required"
           } EXECUTE`
         );

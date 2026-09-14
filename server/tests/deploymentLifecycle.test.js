@@ -17,6 +17,7 @@ import {
   LEDGER_TABLE_PRIVILEGES,
 } from "../config/readinessManifest.js";
 import {
+  canonicalRoutineSignature,
   createDeadline,
   createDeploymentReadinessService,
 } from "../services/deploymentReadinessService.js";
@@ -72,31 +73,65 @@ const PRIVILEGE_COLUMNS = {
 };
 
 /* The routine rows the readiness query returns: the three manifested helpers
-   executable by the role, every trigger entry point not. PUBLIC holds nothing on
-   any of them, and none is SECURITY DEFINER. */
-const TRIGGER_ROUTINES = [
-  "sync_catalog_sku()",
-  "ensure_variant_inventory()",
-  "enforce_set_integrity()",
-  "enforce_variant_integrity()",
+/* Catalog-shaped routine rows, written out literally.
+ *
+ * Deliberately NOT generated from RUNTIME_ROUTINE_EXECUTE: the previous fixture built
+ * itself from the same constant the assertion compares against, so both sides agreed
+ * by construction and a rendering defect was structurally invisible. These rows carry
+ * what pg_proc actually yields -- a bare proname and an array of formatted input
+ * types -- plus a decoy identity_arguments field carrying the parameter name, which
+ * the service must never read. */
+const HELPER_ROUTINES = [
+  {
+    name: "validate_product_activation_for",
+    argument_types: ["uuid"],
+    identity_arguments: "product_uuid uuid",
+  },
+  {
+    name: "validate_set_integrity_for",
+    argument_types: ["uuid"],
+    identity_arguments: "product_uuid uuid",
+  },
+  {
+    name: "validate_variant_integrity_for",
+    argument_types: ["uuid"],
+    identity_arguments: "product_uuid uuid",
+  },
 ];
+
+const TRIGGER_ROUTINES = [
+  { name: "sync_catalog_sku", argument_types: [], identity_arguments: "" },
+  {
+    name: "ensure_variant_inventory",
+    argument_types: [],
+    identity_arguments: "",
+  },
+  { name: "enforce_set_integrity", argument_types: [], identity_arguments: "" },
+  {
+    name: "enforce_variant_integrity",
+    argument_types: [],
+    identity_arguments: "",
+  },
+];
+
+const routineRow = (base, overrides = {}) => ({
+  ...base,
+  argument_types: [...base.argument_types],
+  role_executable: false,
+  public_executable: false,
+  prosecdef: false,
+  ...overrides,
+});
 
 function healthyRoutines() {
   return [
-    ...RUNTIME_ROUTINE_EXECUTE.map((signature) => ({
-      signature,
-      role_executable: true,
-      public_executable: false,
-      prosecdef: false,
-    })),
-    ...TRIGGER_ROUTINES.map((signature) => ({
-      signature,
-      role_executable: false,
-      public_executable: false,
-      prosecdef: false,
-    })),
+    ...HELPER_ROUTINES.map((r) => routineRow(r, { role_executable: true })),
+    ...TRIGGER_ROUTINES.map((r) => routineRow(r)),
   ];
 }
+
+const findRoutine = (catalog, name) =>
+  catalog.routines.find((r) => r.name === name);
 
 /* A catalog shaped exactly as a correctly provisioned production database would be,
    so every failure case below is a single deliberate deviation from it. */
@@ -141,6 +176,8 @@ function healthyCatalog(overrides = {}) {
   };
 }
 
+let routineQuerySql = null;
+
 function fakePool(catalog, { onQuery } = {}) {
   const queries = [];
   const released = [];
@@ -169,8 +206,10 @@ function fakePool(catalog, { onQuery } = {}) {
         return { rowCount: 1, rows: [catalog.schema] };
       if (sql.includes("c.relowner ="))
         return { rowCount: catalog.owned.length, rows: catalog.owned };
-      if (sql.includes("pg_get_function_identity_arguments"))
+      if (sql.includes("proargtypes")) {
+        routineQuerySql = sql;
         return { rowCount: catalog.routines.length, rows: catalog.routines };
+      }
       if (sql.includes("has_any_column_privilege"))
         return { rowCount: catalog.relations.length, rows: catalog.relations };
       if (sql.includes("has_sequence_privilege"))
@@ -436,10 +475,88 @@ test("owning any relation in public fails", async () => {
 
 // ---------------------------------------------------------------- routines
 
+// ------------------------------------------- canonical signature builder
+
+test("a catalog row canonicalizes to the manifest form, ignoring parameter names", () => {
+  /* The exact shape pg_proc yields for the helper whose parameter is named
+     product_uuid. The name must not reach the identity. */
+  const row = {
+    name: "validate_set_integrity_for",
+    argument_types: ["uuid"],
+    identity_arguments: "product_uuid uuid",
+  };
+  assert.equal(
+    canonicalRoutineSignature(row),
+    "validate_set_integrity_for(uuid)"
+  );
+  assert.ok(RUNTIME_ROUTINE_EXECUTE.includes(canonicalRoutineSignature(row)));
+});
+
+test("renaming a parameter does not change the canonical signature", () => {
+  const a = {
+    name: "f",
+    argument_types: ["uuid"],
+    identity_arguments: "product_uuid uuid",
+  };
+  const b = {
+    name: "f",
+    argument_types: ["uuid"],
+    identity_arguments: "id uuid",
+  };
+  const c = { name: "f", argument_types: ["uuid"], identity_arguments: "uuid" };
+  assert.equal(canonicalRoutineSignature(a), canonicalRoutineSignature(b));
+  assert.equal(canonicalRoutineSignature(b), canonicalRoutineSignature(c));
+  assert.equal(canonicalRoutineSignature(a), "f(uuid)");
+});
+
+test("different argument types are distinct overload identities", () => {
+  assert.notEqual(
+    canonicalRoutineSignature({ name: "f", argument_types: ["uuid"] }),
+    canonicalRoutineSignature({ name: "f", argument_types: ["text"] })
+  );
+  assert.notEqual(
+    canonicalRoutineSignature({ name: "f", argument_types: ["uuid"] }),
+    canonicalRoutineSignature({
+      name: "f",
+      argument_types: ["uuid", "boolean"],
+    })
+  );
+});
+
+test("multiple arguments preserve order", () => {
+  assert.equal(
+    canonicalRoutineSignature({
+      name: "f",
+      argument_types: ["uuid", "boolean", "text"],
+    }),
+    "f(uuid, boolean, text)"
+  );
+  assert.notEqual(
+    canonicalRoutineSignature({
+      name: "f",
+      argument_types: ["boolean", "uuid"],
+    }),
+    canonicalRoutineSignature({
+      name: "f",
+      argument_types: ["uuid", "boolean"],
+    })
+  );
+});
+
+test("a zero-argument routine renders as name()", () => {
+  assert.equal(
+    canonicalRoutineSignature({ name: "sync_catalog_sku", argument_types: [] }),
+    "sync_catalog_sku()"
+  );
+  // A driver that returned no array at all must not yield "undefined".
+  assert.equal(canonicalRoutineSignature({ name: "f" }), "f()");
+});
+
+// ------------------------------------------------------ routine contract
+
 test("the exact manifested helper EXECUTE set passes", async () => {
   const result = await verify(healthyCatalog());
   assert.ok(result.ok, result.reason);
-  // The set is three, and it is the three the trigger bodies call.
   assert.deepEqual(
     [...RUNTIME_ROUTINE_EXECUTE],
     [
@@ -453,22 +570,23 @@ test("the exact manifested helper EXECUTE set passes", async () => {
 test("a required helper losing EXECUTE fails readiness", async () => {
   /* The regression INFRA-2B hit, in production shape: without this grant the trigger
      body's PERFORM is denied and every product write fails. */
-  for (const signature of RUNTIME_ROUTINE_EXECUTE) {
+  for (const helper of HELPER_ROUTINES) {
     const catalog = healthyCatalog();
-    catalog.routines.find((r) => r.signature === signature).role_executable =
-      false;
+    findRoutine(catalog, helper.name).role_executable = false;
     const result = await verify(catalog);
-    assert.equal(result.ok, false, `${signature} was allowed to lack EXECUTE`);
+    assert.equal(
+      result.ok,
+      false,
+      `${helper.name} was allowed to lack EXECUTE`
+    );
     assert.match(result.reason, /lacks required EXECUTE/);
-    assert.ok(result.reason.includes(signature));
+    assert.ok(result.reason.includes(`${helper.name}(uuid)`));
   }
 });
 
 test("EXECUTE on a non-approved application routine fails readiness", async () => {
   const catalog = healthyCatalog();
-  catalog.routines.find(
-    (r) => r.signature === "sync_catalog_sku()"
-  ).role_executable = true;
+  findRoutine(catalog, "sync_catalog_sku").role_executable = true;
   const result = await verify(catalog);
   assert.equal(result.ok, false);
   assert.match(result.reason, /holds excess EXECUTE/);
@@ -476,14 +594,17 @@ test("EXECUTE on a non-approved application routine fails readiness", async () =
 });
 
 test("an overload of a manifested helper is excess, not covered by the name", async () => {
-  /* Signature identity, not bare name: an added overload must not inherit the grant. */
   const catalog = healthyCatalog();
-  catalog.routines.push({
-    signature: "validate_set_integrity_for(uuid, boolean)",
-    role_executable: true,
-    public_executable: false,
-    prosecdef: false,
-  });
+  catalog.routines.push(
+    routineRow(
+      {
+        name: "validate_set_integrity_for",
+        argument_types: ["uuid", "boolean"],
+        identity_arguments: "product_uuid uuid, strict boolean",
+      },
+      { role_executable: true }
+    )
+  );
   const result = await verify(catalog);
   assert.equal(result.ok, false);
   assert.ok(
@@ -493,16 +614,11 @@ test("an overload of a manifested helper is excess, not covered by the name", as
 });
 
 test("PUBLIC-derived EXECUTE fails readiness, manifested helpers included", async () => {
-  for (const signature of ["sync_catalog_sku()", RUNTIME_ROUTINE_EXECUTE[0]]) {
+  for (const name of ["sync_catalog_sku", "validate_set_integrity_for"]) {
     const catalog = healthyCatalog();
-    catalog.routines.find((r) => r.signature === signature).public_executable =
-      true;
+    findRoutine(catalog, name).public_executable = true;
     const result = await verify(catalog);
-    assert.equal(
-      result.ok,
-      false,
-      `PUBLIC EXECUTE on ${signature} was accepted`
-    );
+    assert.equal(result.ok, false, `PUBLIC EXECUTE on ${name} was accepted`);
     assert.match(result.reason, /PUBLIC holds EXECUTE on/);
   }
 });
@@ -510,7 +626,7 @@ test("PUBLIC-derived EXECUTE fails readiness, manifested helpers included", asyn
 test("a manifested routine missing from the database fails readiness", async () => {
   const catalog = healthyCatalog();
   catalog.routines = catalog.routines.filter(
-    (r) => r.signature !== RUNTIME_ROUTINE_EXECUTE[1]
+    (r) => r.name !== "validate_set_integrity_for"
   );
   const result = await verify(catalog);
   assert.equal(result.ok, false);
@@ -519,11 +635,23 @@ test("a manifested routine missing from the database fails readiness", async () 
 
 test("a SECURITY DEFINER application routine fails", async () => {
   const catalog = healthyCatalog();
-  catalog.routines.find((r) => r.signature === "sync_catalog_sku()").prosecdef =
-    true;
+  findRoutine(catalog, "sync_catalog_sku").prosecdef = true;
   const result = await verify(catalog);
   assert.equal(result.ok, false);
   assert.match(result.reason, /SECURITY DEFINER routine present/);
+});
+
+test("the routine query asks the catalog for types, not a rendered identity", async () => {
+  /* Guards the defect class directly: the identity must be assembled from argument
+     types in JavaScript, never handed over pre-rendered by PostgreSQL. */
+  await verify(healthyCatalog());
+  assert.ok(routineQuerySql, "the routine query was never issued");
+  assert.match(routineQuerySql, /p\.proargtypes::oid\[\]/);
+  assert.match(routineQuerySql, /format_type\(/);
+  assert.doesNotMatch(routineQuerySql, /pg_get_function_identity_arguments/);
+  assert.doesNotMatch(routineQuerySql, /regprocedure/);
+  // No final identity composed SQL-side.
+  assert.doesNotMatch(routineQuerySql, /proname\s*\|\|/);
 });
 
 // --------------------------------------------------------------- identity

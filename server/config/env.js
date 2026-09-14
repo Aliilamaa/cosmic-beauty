@@ -23,6 +23,11 @@ const APP_ENVIRONMENTS_BY_NODE_ENV = Object.freeze({
   production: ["staging", "production"],
 });
 const VALID_EMAIL_PROVIDERS = new Set(["disabled", "resend", "console"]);
+const VALID_IMAGE_STORAGE_PROVIDERS = new Set(["local", "r2"]);
+// The account id is interpolated into the R2 endpoint hostname, so it is held
+// to a hostname-safe shape rather than merely to "present".
+const R2_ACCOUNT_ID = /^[a-z0-9]{1,64}$/i;
+const R2_BUCKET = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
 
 function readRequiredValue(
   environment,
@@ -244,6 +249,67 @@ function readTrustProxyMode(environment, appEnvironment) {
   return value;
 }
 
+/* Permanent local filesystem storage cannot survive a rebuild, resize or
+   snapshot restore of the host, so a deployed profile may never select it.
+   As with TRUST_PROXY_MODE, APP_ENV decides only whether stating the provider
+   is mandatory -- the provider itself is never inferred from the profile. */
+function readImageStorageConfig(environment, appEnvironment) {
+  const deployed =
+    appEnvironment === "staging" || appEnvironment === "production";
+  const rawValue = environment.IMAGE_STORAGE_PROVIDER;
+  const provider =
+    typeof rawValue === "string" ? rawValue.trim().toLowerCase() : "";
+
+  if (provider.length === 0) {
+    if (deployed) {
+      throw new Error(
+        "IMAGE_STORAGE_PROVIDER must be r2 when APP_ENV is staging or production"
+      );
+    }
+    return Object.freeze({ provider: "local" });
+  }
+
+  if (!VALID_IMAGE_STORAGE_PROVIDERS.has(provider)) {
+    throw new Error("IMAGE_STORAGE_PROVIDER must be local or r2");
+  }
+
+  if (provider === "local") {
+    if (deployed) {
+      throw new Error(
+        "IMAGE_STORAGE_PROVIDER=local is not allowed when APP_ENV is staging or production"
+      );
+    }
+    return Object.freeze({ provider });
+  }
+
+  const accountId = readRequiredValue(environment, "R2_ACCOUNT_ID");
+  if (!R2_ACCOUNT_ID.test(accountId)) {
+    throw new Error(
+      "R2_ACCOUNT_ID must be an alphanumeric Cloudflare account identifier"
+    );
+  }
+  const bucket = readRequiredValue(environment, "R2_IMAGE_BUCKET");
+  if (!R2_BUCKET.test(bucket)) {
+    throw new Error("R2_IMAGE_BUCKET must be a valid bucket name");
+  }
+
+  return Object.freeze({
+    provider,
+    bucket,
+    // Derived once here so no adapter ever builds a URL out of raw input.
+    endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
+    region: "auto",
+    accessKeyId: readRequiredValue(environment, "R2_ACCESS_KEY_ID", {
+      preserveWhitespace: true,
+    }),
+    secretAccessKey: readRequiredValue(environment, "R2_SECRET_ACCESS_KEY", {
+      preserveWhitespace: true,
+    }),
+    operationTimeoutMilliseconds: 10_000,
+    maxAttempts: 3,
+  });
+}
+
 export function loadDatabaseConfig(environment = process.env) {
   const nodeEnvironment = readRequiredValue(environment, "NODE_ENV");
   if (!VALID_NODE_ENVIRONMENTS.has(nodeEnvironment))
@@ -288,14 +354,19 @@ export function loadConfig(environment = process.env) {
     "AUTH_RATE_LIMIT_HMAC_KEY",
     { preserveWhitespace: true }
   );
-  const catalogImageStorageDirectory = readRequiredValue(
+  const imageStorage = readImageStorageConfig(
     environment,
-    "CATALOG_IMAGE_STORAGE_DIR"
+    databaseConfig.appEnvironment
   );
-  const contentImageStorageDirectory = readRequiredValue(
-    environment,
-    "CONTENT_IMAGE_STORAGE_DIR"
-  );
+  // Only the local provider has directories to provision; demanding a path
+  // under r2 would invite an invented one that nothing ever writes to.
+  const localImageStorage = imageStorage.provider === "local";
+  const catalogImageStorageDirectory = localImageStorage
+    ? readRequiredValue(environment, "CATALOG_IMAGE_STORAGE_DIR")
+    : null;
+  const contentImageStorageDirectory = localImageStorage
+    ? readRequiredValue(environment, "CONTENT_IMAGE_STORAGE_DIR")
+    : null;
 
   if (!VALID_NODE_ENVIRONMENTS.has(nodeEnvironment)) {
     throw new Error("NODE_ENV must be development, test, or production");
@@ -326,6 +397,7 @@ export function loadConfig(environment = process.env) {
       passwordTokenTtlMilliseconds: 60 * 60 * 1000,
       bcryptCost: 12,
     }),
+    imageStorage,
     catalog: Object.freeze({
       imageStorageDirectory: catalogImageStorageDirectory,
     }),

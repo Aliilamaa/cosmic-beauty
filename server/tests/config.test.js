@@ -16,6 +16,16 @@ const VALID_ENVIRONMENT = {
   EMAIL_PROVIDER: "disabled",
 };
 
+/* A deployed profile must state r2 explicitly, so every staging/production
+   fixture below carries this. The values are synthetic and never printed. */
+const R2_ENVIRONMENT = Object.freeze({
+  IMAGE_STORAGE_PROVIDER: "r2",
+  R2_ACCOUNT_ID: "abc123def456",
+  R2_IMAGE_BUCKET: "cosmic-beauty-images",
+  R2_ACCESS_KEY_ID: "synthetic-access-key-id",
+  R2_SECRET_ACCESS_KEY: "synthetic-secret-access-key",
+});
+
 test("loadConfig normalizes valid configuration and applies defaults", () => {
   const config = loadConfig(VALID_ENVIRONMENT);
 
@@ -32,6 +42,9 @@ test("loadConfig normalizes valid configuration and applies defaults", () => {
       sessionTtlMilliseconds: 28_800_000,
       passwordTokenTtlMilliseconds: 3_600_000,
       bcryptCost: 12,
+    },
+    imageStorage: {
+      provider: "local",
     },
     catalog: {
       imageStorageDirectory: "C:\\test-data\\catalog-images",
@@ -54,6 +67,7 @@ test("loadConfig normalizes valid configuration and applies defaults", () => {
   assert.equal(Object.isFrozen(config), true);
   assert.equal(Object.isFrozen(config.database), true);
   assert.equal(Object.isFrozen(config.auth), true);
+  assert.equal(Object.isFrozen(config.imageStorage), true);
   assert.equal(Object.isFrozen(config.catalog), true);
   assert.equal(Object.isFrozen(config.content), true);
   assert.equal(Object.isFrozen(config.email), true);
@@ -73,6 +87,7 @@ test("loadConfig accepts explicit server and client settings", () => {
 test("production configuration requires secure session cookies", () => {
   const config = loadConfig({
     ...VALID_ENVIRONMENT,
+    ...R2_ENVIRONMENT,
     NODE_ENV: "production",
     APP_ENV: "production",
     TRUST_PROXY_MODE: "loopback",
@@ -85,6 +100,7 @@ test("production configuration requires secure session cookies", () => {
 
 const STAGING_RESEND = Object.freeze({
   ...VALID_ENVIRONMENT,
+  ...R2_ENVIRONMENT,
   NODE_ENV: "production",
   APP_ENV: "staging",
   TRUST_PROXY_MODE: "loopback",
@@ -271,6 +287,7 @@ test("TRUST_PROXY_MODE must be stated explicitly once deployed", () => {
   for (const appEnvironment of ["staging", "production"]) {
     const deployed = {
       ...VALID_ENVIRONMENT,
+      ...R2_ENVIRONMENT,
       NODE_ENV: "production",
       APP_ENV: appEnvironment,
       CLIENT_URL: "https://admin.example.com",
@@ -304,6 +321,7 @@ test("migrations still resolve without any proxy configuration", () => {
   // loadDatabaseConfig is what scripts/migrate.js uses; INFRA-1a's DB-only
   // invariant must survive the addition of TRUST_PROXY_MODE.
   const config = loadDatabaseConfig({
+    ...R2_ENVIRONMENT,
     NODE_ENV: "production",
     APP_ENV: "staging",
     DB_HOST: "localhost",
@@ -334,6 +352,7 @@ test("APP_ENV defaults to the deployment profile NODE_ENV already implies", () =
 test("staging keeps production-grade cookies while staying distinguishable", () => {
   const staging = loadConfig({
     ...VALID_ENVIRONMENT,
+    ...R2_ENVIRONMENT,
     NODE_ENV: "production",
     APP_ENV: "staging",
     TRUST_PROXY_MODE: "loopback",
@@ -347,7 +366,11 @@ test("staging keeps production-grade cookies while staying distinguishable", () 
 });
 
 test("APP_ENV is mandatory when NODE_ENV is production", () => {
-  const environment = { ...VALID_ENVIRONMENT, NODE_ENV: "production" };
+  const environment = {
+    ...VALID_ENVIRONMENT,
+    ...R2_ENVIRONMENT,
+    NODE_ENV: "production",
+  };
   delete environment.APP_ENV;
 
   assert.throws(
@@ -375,6 +398,7 @@ test("APP_ENV is normalised but never inferred", () => {
   assert.equal(
     loadConfig({
       ...VALID_ENVIRONMENT,
+      ...R2_ENVIRONMENT,
       NODE_ENV: "production",
       APP_ENV: "  STAGING  ",
       TRUST_PROXY_MODE: "loopback",
@@ -414,6 +438,7 @@ test("migrations resolve a profile from database configuration alone", () => {
   // loadDatabaseConfig is what scripts/migrate.js uses, so it must never
   // require email, auth, cookie or image-storage configuration.
   const environment = {
+    ...R2_ENVIRONMENT,
     NODE_ENV: "production",
     APP_ENV: "staging",
     DB_HOST: "localhost",
@@ -492,4 +517,180 @@ test("loadConfig requires approved cookie and HMAC configuration", () => {
       loadConfig({ ...VALID_ENVIRONMENT, AUTH_RATE_LIMIT_HMAC_KEY: "short" }),
     /at least 32 bytes/
   );
+});
+
+/* Image storage provider selection.
+ *
+ * The rule mirrors TRUST_PROXY_MODE: a provider is never inferred from the
+ * deployment profile, and a deployed profile may not fall back to a local
+ * filesystem that will not survive the host being rebuilt. */
+
+test("the image storage provider defaults to local off a deployed profile", () => {
+  for (const nodeEnvironment of ["development", "test"]) {
+    const config = loadConfig({
+      ...VALID_ENVIRONMENT,
+      NODE_ENV: nodeEnvironment,
+      DB_NAME:
+        nodeEnvironment === "test" ? "cosmic_beauty_test" : "cosmic_beauty",
+    });
+    assert.deepEqual(config.imageStorage, { provider: "local" });
+    assert.equal(Object.isFrozen(config.imageStorage), true);
+  }
+  assert.equal(
+    loadConfig({ ...VALID_ENVIRONMENT, IMAGE_STORAGE_PROVIDER: "local" })
+      .imageStorage.provider,
+    "local"
+  );
+});
+
+test("the image storage provider is normalised but never guessed", () => {
+  assert.equal(
+    loadConfig({
+      ...VALID_ENVIRONMENT,
+      ...R2_ENVIRONMENT,
+      IMAGE_STORAGE_PROVIDER: "  R2  ",
+    }).imageStorage.provider,
+    "r2"
+  );
+  for (const value of ["s3", "cloudflare", "1", "LOCAL_", "r 2"]) {
+    assert.throws(
+      () => loadConfig({ ...VALID_ENVIRONMENT, IMAGE_STORAGE_PROVIDER: value }),
+      /IMAGE_STORAGE_PROVIDER must be local or r2/
+    );
+  }
+});
+
+test("a deployed profile may not omit or downgrade image storage", () => {
+  for (const appEnvironment of ["staging", "production"]) {
+    const deployed = {
+      ...VALID_ENVIRONMENT,
+      NODE_ENV: "production",
+      APP_ENV: appEnvironment,
+      TRUST_PROXY_MODE: "loopback",
+      CLIENT_URL: "https://example.com",
+    };
+    assert.throws(
+      () => loadConfig(deployed),
+      /IMAGE_STORAGE_PROVIDER must be r2 when APP_ENV is staging or production/,
+      `${appEnvironment} accepted a missing provider`
+    );
+    assert.throws(
+      () => loadConfig({ ...deployed, IMAGE_STORAGE_PROVIDER: "local" }),
+      /IMAGE_STORAGE_PROVIDER=local is not allowed when APP_ENV is staging or production/,
+      `${appEnvironment} accepted permanent local storage`
+    );
+  }
+});
+
+test("R2 configuration validates every server-only value", () => {
+  for (const key of [
+    "R2_ACCOUNT_ID",
+    "R2_IMAGE_BUCKET",
+    "R2_ACCESS_KEY_ID",
+    "R2_SECRET_ACCESS_KEY",
+  ]) {
+    /* The two secrets are read with preserveWhitespace, matching RESEND_API_KEY
+       and DB_PASSWORD, so a secret is never silently trimmed. Absent and empty
+       are still rejected for all four. */
+    const blanks =
+      key === "R2_ACCOUNT_ID" || key === "R2_IMAGE_BUCKET"
+        ? [undefined, "", "   "]
+        : [undefined, ""];
+    for (const value of blanks) {
+      const environment = { ...VALID_ENVIRONMENT, ...R2_ENVIRONMENT };
+      if (value === undefined) delete environment[key];
+      else environment[key] = value;
+      assert.throws(
+        () => loadConfig(environment),
+        new RegExp(key),
+        `${key} accepted ${JSON.stringify(value)}`
+      );
+    }
+  }
+});
+
+test("the R2 endpoint can only be built from a hostname-safe account id", () => {
+  for (const accountId of [
+    "evil.example.com",
+    "a/b",
+    "acct id",
+    "acct_id",
+    "acct-id",
+    "../acct",
+  ]) {
+    assert.throws(
+      () =>
+        loadConfig({
+          ...VALID_ENVIRONMENT,
+          ...R2_ENVIRONMENT,
+          R2_ACCOUNT_ID: accountId,
+        }),
+      /R2_ACCOUNT_ID must be an alphanumeric Cloudflare account identifier/,
+      `accepted ${accountId}`
+    );
+  }
+  for (const bucket of ["Bad_Bucket", "a", "-leading", "trailing-", "a b"]) {
+    assert.throws(
+      () =>
+        loadConfig({
+          ...VALID_ENVIRONMENT,
+          ...R2_ENVIRONMENT,
+          R2_IMAGE_BUCKET: bucket,
+        }),
+      /R2_IMAGE_BUCKET must be a valid bucket name/,
+      `accepted ${bucket}`
+    );
+  }
+  const config = loadConfig({ ...VALID_ENVIRONMENT, ...R2_ENVIRONMENT });
+  assert.equal(
+    config.imageStorage.endpoint,
+    "https://abc123def456.r2.cloudflarestorage.com"
+  );
+  assert.equal(config.imageStorage.region, "auto");
+  assert.equal(config.imageStorage.maxAttempts, 3);
+  assert.equal(config.imageStorage.operationTimeoutMilliseconds, 10_000);
+  assert.equal(Object.isFrozen(config.imageStorage), true);
+});
+
+test("a failing R2 configuration never prints the secret it rejected", () => {
+  const environment = {
+    ...VALID_ENVIRONMENT,
+    ...R2_ENVIRONMENT,
+    R2_ACCOUNT_ID: "not a host",
+  };
+  try {
+    loadConfig(environment);
+    assert.fail("expected the account id to be rejected");
+  } catch (error) {
+    assert.doesNotMatch(error.message, /synthetic-secret-access-key/);
+    assert.doesNotMatch(error.message, /synthetic-access-key-id/);
+  }
+});
+
+test("storage directories are required for local storage and only for it", () => {
+  for (const key of [
+    "CATALOG_IMAGE_STORAGE_DIR",
+    "CONTENT_IMAGE_STORAGE_DIR",
+  ]) {
+    const local = { ...VALID_ENVIRONMENT };
+    delete local[key];
+    assert.throws(
+      () => loadConfig(local),
+      new RegExp(`Missing required environment variable: ${key}`)
+    );
+  }
+  const r2 = { ...VALID_ENVIRONMENT, ...R2_ENVIRONMENT };
+  delete r2.CATALOG_IMAGE_STORAGE_DIR;
+  delete r2.CONTENT_IMAGE_STORAGE_DIR;
+  const config = loadConfig(r2);
+  assert.equal(config.catalog.imageStorageDirectory, null);
+  assert.equal(config.content.imageStorageDirectory, null);
+});
+
+test("R2 credentials are server-only and never exposed to the client", () => {
+  const config = loadConfig({ ...VALID_ENVIRONMENT, ...R2_ENVIRONMENT });
+  const exposed = Object.keys(config).filter((key) => key.startsWith("VITE_"));
+  assert.deepEqual(exposed, []);
+  // clientUrl is the only value the browser is ever told about.
+  assert.equal(config.clientUrl.includes("r2.cloudflarestorage.com"), false);
 });

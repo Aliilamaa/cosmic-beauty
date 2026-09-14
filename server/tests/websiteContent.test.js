@@ -339,6 +339,153 @@ test("Public content images are referenced-only and return generic missing error
   });
 });
 
+/* Ambiguous COMMIT.
+ *
+ * A COMMIT whose acknowledgement never arrives still committed. The catch path
+ * then runs over keys that are, by that point, named by a live row -- so
+ * compensation has to consult durable state rather than assume the transaction
+ * failed. These drive the real replace() path and make COMMIT itself reject,
+ * which is exactly the shape of a connection lost at the worst moment. */
+async function contentUpload() {
+  return sharp({
+    create: { width: 40, height: 40, channels: 3, background: "#402030" },
+  })
+    .png()
+    .toBuffer();
+}
+
+function ambiguousCommitHarness({ committed, guardFails = false }) {
+  const deleted = [];
+  const poolQueries = [];
+  const storedKeys = [];
+  // What the durable guard sees AFTER the transaction settled. `committed`
+  // decides whether the row the lost COMMIT wrote is actually there.
+  const pool = {
+    async query(sql, values) {
+      poolQueries.push({ sql, values });
+      if (sql.includes("FROM content_images")) {
+        if (guardFails) throw new Error("connection terminated unexpectedly");
+        return committed
+          ? {
+              rowCount: 1,
+              rows: [
+                {
+                  main_storage_key: storedKeys[0],
+                  thumbnail_storage_key: storedKeys[1],
+                },
+              ],
+            }
+          : { rowCount: 0, rows: [] };
+      }
+      return { rowCount: 0, rows: [] };
+    },
+    async connect() {
+      return {
+        async query(sql) {
+          if (sql === "COMMIT") {
+            // The server committed; only the acknowledgement was lost.
+            throw new Error("Connection terminated unexpectedly");
+          }
+          if (sql.includes("SELECT version")) {
+            return { rowCount: 1, rows: [{ version: 3, image_id: null }] };
+          }
+          if (sql.includes("UPDATE content_homepage")) {
+            return {
+              rowCount: 1,
+              rows: [{ version: 4, updated_at: new Date() }],
+            };
+          }
+          return { rowCount: 0, rows: [] };
+        },
+        release() {},
+      };
+    },
+  };
+  const imageStorage = {
+    initialize: async () => {},
+    read: async () => Buffer.alloc(0),
+    exists: async () => true,
+    put: async (key) => {
+      storedKeys.push(key);
+    },
+    delete: async (key) => {
+      deleted.push(key);
+    },
+  };
+  return {
+    deleted,
+    poolQueries,
+    storedKeys,
+    service: createContentImageService({ pool, imageStorage }),
+  };
+}
+
+async function runAmbiguousReplace(harness) {
+  await assert.rejects(() =>
+    harness.service.replace(
+      "homepage",
+      { path: harness.upload, mimetype: "image/png" },
+      { altText: "Hero", expectedVersion: 3 },
+      "00000000-0000-4000-8000-000000000001"
+    )
+  );
+}
+
+test("A content image whose COMMIT landed survives the catch path", async () => {
+  const harness = ambiguousCommitHarness({ committed: true });
+  harness.upload = await contentUpload();
+  await runAmbiguousReplace(harness);
+  assert.equal(harness.storedKeys.length, 2, "both renditions were uploaded");
+  assert.deepEqual(
+    harness.deleted,
+    [],
+    "committed metadata must never be compensated away"
+  );
+  assert.equal(
+    harness.poolQueries.some((entry) =>
+      entry.sql.includes("DELETE FROM content_image_cleanup_queue")
+    ),
+    false,
+    "keys that are still attached must stay owned by the queue"
+  );
+});
+
+test("A content image whose COMMIT genuinely failed is still collected", async () => {
+  const harness = ambiguousCommitHarness({ committed: false });
+  harness.upload = await contentUpload();
+  await runAmbiguousReplace(harness);
+  assert.deepEqual(
+    harness.deleted.slice().sort(),
+    harness.storedKeys.slice().sort(),
+    "an unattached upload is exactly what compensation is for"
+  );
+  const released = harness.poolQueries.find((entry) =>
+    entry.sql.includes("DELETE FROM content_image_cleanup_queue")
+  );
+  assert.ok(released, "the queue releases keys once their objects are gone");
+});
+
+test("An unprovable content attachment deletes nothing and keeps the reservation", async () => {
+  const harness = ambiguousCommitHarness({
+    committed: false,
+    guardFails: true,
+  });
+  harness.upload = await contentUpload();
+  await runAmbiguousReplace(harness);
+  assert.deepEqual(
+    harness.deleted,
+    [],
+    "unprovable is not the same as unreferenced"
+  );
+  assert.equal(
+    harness.poolQueries.some((entry) =>
+      entry.sql.includes("DELETE FROM content_image_cleanup_queue")
+    ),
+    false,
+    "the sweeper must keep owning keys whose status is unknown"
+  );
+});
+
 test("Content cleanup deletes only due unreferenced queued keys", async () => {
   const deleted = [];
   const client = {

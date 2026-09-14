@@ -75,6 +75,13 @@ export function createApp({
   authConfig,
   imageStorage,
   contentImageStorage = null,
+  /* Under R2 each image family gets its own namespaced adapter, because
+     storage keys are unique per table but not across tables and each cleanup
+     sweeper only checks its own. They default to the content adapter so the
+     local filesystem layout -- one shared root for content, brand and
+     category -- stays exactly as it is and no existing caller has to change. */
+  brandImageStorage = contentImageStorage,
+  categoryImageStorage = contentImageStorage,
   emailProvider = null,
   emailDeliveryService = null,
   realtimePublisher = null,
@@ -82,6 +89,8 @@ export function createApp({
 }) {
   assertImageStorageAdapter(imageStorage);
   if (contentImageStorage) assertImageStorageAdapter(contentImageStorage);
+  if (brandImageStorage) assertImageStorageAdapter(brandImageStorage);
+  if (categoryImageStorage) assertImageStorageAdapter(categoryImageStorage);
   const app = express();
   /* Only the local NGINX hop is ever trusted -- never all proxies, private
      networks, hop counts or arbitrary forwarded chains. */
@@ -136,8 +145,8 @@ export function createApp({
     );
   }
 
-  const categoryImageService = contentImageStorage
-    ? createCategoryImageService({ pool, imageStorage: contentImageStorage })
+  const categoryImageService = categoryImageStorage
+    ? createCategoryImageService({ pool, imageStorage: categoryImageStorage })
     : null;
   const categoryService = createCatalogCategoryService({
     pool,
@@ -148,8 +157,8 @@ export function createApp({
      image service so that deleting a Brand can detach its logo inside the
      same transaction; the ON DELETE RESTRICT foreign key would otherwise
      refuse the delete. No logo routes are mounted yet. */
-  const brandImageService = contentImageStorage
-    ? createBrandImageService({ pool, imageStorage: contentImageStorage })
+  const brandImageService = brandImageStorage
+    ? createBrandImageService({ pool, imageStorage: brandImageStorage })
     : null;
   const brandService = createCatalogBrandService({
     pool,

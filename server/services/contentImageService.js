@@ -64,21 +64,53 @@ async function queueKeys(queryable, keys, delayed = false) {
 export function createContentImageService({ pool, imageStorage }) {
   assertImageStorageAdapter(imageStorage);
 
+  /* Compensation must never assume a transaction failed just because its
+     result was lost: a COMMIT whose acknowledgement never arrived still
+     committed. So every physical delete is preceded by a look at durable
+     state, and a key that a committed row still names is left alone. Matching
+     one column protects both of that row's keys, so a pair is never half
+     destroyed. */
+  async function disposableKeys(keys) {
+    const result = await pool.query(
+      `SELECT main_storage_key,thumbnail_storage_key FROM content_images
+       WHERE main_storage_key=ANY($1::text[])
+          OR thumbnail_storage_key=ANY($1::text[])`,
+      [keys]
+    );
+    const attached = new Set(
+      result.rows.flatMap((row) => [
+        row.main_storage_key,
+        row.thumbnail_storage_key,
+      ])
+    );
+    return keys.filter((key) => !attached.has(key));
+  }
+
   async function cleanupNow(keys) {
+    if (!keys?.length) return;
+    let disposable;
+    try {
+      disposable = await disposableKeys(keys);
+    } catch {
+      /* Unprovable is not the same as unreferenced. Delete nothing and leave
+         the queue owning the keys, so the sweeper reconciles them later. */
+      return;
+    }
+    if (!disposable.length) return;
     const outcomes = await Promise.allSettled(
-      keys.map((key) => imageStorage.delete(key))
+      disposable.map((key) => imageStorage.delete(key))
     );
     if (outcomes.every((outcome) => outcome.status === "fulfilled")) {
       await pool.query(
         "DELETE FROM content_image_cleanup_queue WHERE storage_key=ANY($1::text[])",
-        [keys]
+        [disposable]
       );
     } else {
       await pool
         .query(
           `UPDATE content_image_cleanup_queue SET attempt_count=attempt_count+1,
          next_attempt_at=now()+interval '15 minutes' WHERE storage_key=ANY($1::text[])`,
-          [keys]
+          [disposable]
         )
         .catch(() => {});
     }

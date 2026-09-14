@@ -19,9 +19,20 @@ const BASE = {
   CONTENT_IMAGE_STORAGE_DIR: "C:\\test-data\\content-images",
 };
 
+/* A deployed profile must state r2 explicitly, so any production fixture here
+   has to carry it to reach the email validation it is actually about. */
+const DEPLOYED_IMAGE_STORAGE = Object.freeze({
+  IMAGE_STORAGE_PROVIDER: "r2",
+  R2_ACCOUNT_ID: "abc123def456",
+  R2_IMAGE_BUCKET: "cosmic-beauty-images",
+  R2_ACCESS_KEY_ID: "synthetic-access-key-id",
+  R2_SECRET_ACCESS_KEY: "synthetic-secret-access-key",
+});
+
 function consoleEnvironment(nodeEnvironment) {
   return {
     ...BASE,
+    ...(nodeEnvironment === "production" ? DEPLOYED_IMAGE_STORAGE : {}),
     NODE_ENV: nodeEnvironment,
     APP_ENV: nodeEnvironment,
     TRUST_PROXY_MODE: "none",
@@ -91,6 +102,7 @@ test("existing disabled and resend validation is unchanged", () => {
   );
   const resend = {
     ...BASE,
+    ...DEPLOYED_IMAGE_STORAGE,
     NODE_ENV: "production",
     APP_ENV: "production",
     TRUST_PROXY_MODE: "none",

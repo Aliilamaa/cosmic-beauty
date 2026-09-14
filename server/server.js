@@ -1,3 +1,4 @@
+import { S3Client } from "@aws-sdk/client-s3";
 import { config as loadEnvironment } from "dotenv";
 import { createServer as createHttpServer } from "node:http";
 import { createApp } from "./app.js";
@@ -5,6 +6,7 @@ import { createPool } from "./config/db.js";
 import { loadConfig } from "./config/env.js";
 import { startMaintenanceService } from "./services/maintenanceService.js";
 import { createLocalImageStorageAdapter } from "./services/localImageStorageAdapter.js";
+import { createR2ImageStorageAdapters } from "./services/r2ImageStorageAdapter.js";
 import { createCatalogImageCleanupService } from "./services/catalogImageCleanupService.js";
 import { createContentImageCleanupService } from "./services/contentImageCleanupService.js";
 import { createBrandImageCleanupService } from "./services/brandImageCleanupService.js";
@@ -20,12 +22,46 @@ async function startServer() {
   loadEnvironment();
   const config = loadConfig();
   const pool = createPool(config.database);
-  const imageStorage = createLocalImageStorageAdapter({
-    rootDirectory: config.catalog.imageStorageDirectory,
-  });
-  const contentImageStorage = createLocalImageStorageAdapter({
-    rootDirectory: config.content.imageStorageDirectory,
-  });
+  /* Under R2 every image family gets its own prefix: storage keys are unique
+     per image table but nothing makes them unique across tables, and each
+     cleanup sweeper only ever checks its own table. Separate namespaces make a
+     cross-family delete impossible instead of merely improbable. Under local
+     storage the existing two roots are kept exactly as they are, so brand and
+     category keep sharing the content adapter through createApp's defaults and
+     no file already on disk is orphaned. */
+  let imageStorage;
+  let contentImageStorage;
+  let brandImageStorage;
+  let categoryImageStorage;
+  if (config.imageStorage.provider === "r2") {
+    const r2Client = new S3Client({
+      region: config.imageStorage.region,
+      endpoint: config.imageStorage.endpoint,
+      credentials: {
+        accessKeyId: config.imageStorage.accessKeyId,
+        secretAccessKey: config.imageStorage.secretAccessKey,
+      },
+      maxAttempts: config.imageStorage.maxAttempts,
+    });
+    const adapters = createR2ImageStorageAdapters({
+      client: r2Client,
+      bucket: config.imageStorage.bucket,
+      timeoutMilliseconds: config.imageStorage.operationTimeoutMilliseconds,
+    });
+    imageStorage = adapters.catalog;
+    contentImageStorage = adapters.content;
+    brandImageStorage = adapters.brand;
+    categoryImageStorage = adapters.category;
+  } else {
+    imageStorage = createLocalImageStorageAdapter({
+      rootDirectory: config.catalog.imageStorageDirectory,
+    });
+    contentImageStorage = createLocalImageStorageAdapter({
+      rootDirectory: config.content.imageStorageDirectory,
+    });
+    brandImageStorage = contentImageStorage;
+    categoryImageStorage = contentImageStorage;
+  }
   await Promise.all([
     imageStorage.initialize(),
     contentImageStorage.initialize(),
@@ -49,6 +85,8 @@ async function startServer() {
     authConfig: config.auth,
     imageStorage,
     contentImageStorage,
+    brandImageStorage,
+    categoryImageStorage,
     emailProvider,
     emailDeliveryService,
     trustProxyMode: config.trustProxyMode,
@@ -61,17 +99,19 @@ async function startServer() {
     pool,
     imageStorage: contentImageStorage,
   });
-  /* Brand logos deliberately share the content image adapter and directory
-     rather than taking a third storage root: the keyspace is uuid-based, so
-     two features under one root cannot collide, and it avoids a new
-     environment variable and a new directory to provision at deploy time. */
+  /* Each sweeper gets the adapter for the family it sweeps. That matters under
+     R2, where the four namespaces are what keep one family's sweeper -- whose
+     attachment guard only ever consults its own image table -- from deleting an
+     object another family still references. Under local storage brand and
+     category resolve to the content adapter, preserving the single shared root
+     that is already on disk. */
   const brandImageCleanupService = createBrandImageCleanupService({
     pool,
-    imageStorage: contentImageStorage,
+    imageStorage: brandImageStorage,
   });
   const categoryImageCleanupService = createCategoryImageCleanupService({
     pool,
-    imageStorage: contentImageStorage,
+    imageStorage: categoryImageStorage,
   });
   const stopMaintenance = startMaintenanceService({
     pool,

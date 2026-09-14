@@ -22,7 +22,7 @@ export const RELATION_KIND = Object.freeze({
   VIEW: "v",
 });
 
-/* 45 ordinary tables. A relation listed here that turns up as anything other than an
+/* 46 ordinary tables. A relation listed here that turns up as anything other than an
    ordinary table fails readiness rather than being checked under the wrong contract. */
 export const RUNTIME_TABLE_PRIVILEGES = Object.freeze({
   admin_notifications: ["SELECT", "INSERT", "UPDATE", "DELETE"],
@@ -75,6 +75,10 @@ export const RUNTIME_TABLE_PRIVILEGES = Object.freeze({
      in its place. Nothing in production references it, so the runtime role gets
      nothing -- a blanket GRANT ON ALL TABLES would fail readiness right here. */
   migration_020_legacy_product_set_components: [],
+  /* Migration 020's rollback scaffolding: it snapshots pre-020 custom-set pricing so
+     down() can restore it, and is empty after a fresh 001-026. No production code
+     references it, so the runtime role gets nothing here either. */
+  migration_020_custom_set_legacy_state: [],
 });
 
 /* A view, not a table: migration 020 replaced the table of this name with
@@ -100,6 +104,28 @@ export const RUNTIME_SEQUENCE_PRIVILEGES = Object.freeze({
   orders_order_number_seq: ["USAGE"],
   pgmigrations_id_seq: [],
 });
+
+/* The only application routines the runtime role may invoke directly.
+ *
+ * The 32 trigger functions are deliberately absent: PostgreSQL checks EXECUTE on a
+ * trigger function at CREATE TRIGGER time, not when it fires, so they need no grant.
+ * These three are different. They are called from inside trigger bodies via
+ * PERFORM/SELECT, which is an ordinary function call and IS checked against the
+ * invoking role -- INFRA-2B proved that by failing a product insert with "permission
+ * denied for function validate_set_integrity_for" raised from enforce_set_integrity().
+ *
+ * Granting them is safe on their own terms: all three are SECURITY INVOKER, write
+ * nothing, and read only relations the runtime role can already SELECT, so a direct
+ * call can reach nothing the caller could not reach anyway.
+ *
+ * Identity is the full signature, never the bare name: PostgreSQL permits overloading,
+ * and a name-only contract would silently accept an added overload.
+ */
+export const RUNTIME_ROUTINE_EXECUTE = Object.freeze([
+  "validate_product_activation_for(uuid)",
+  "validate_set_integrity_for(uuid)",
+  "validate_variant_integrity_for(uuid)",
+]);
 
 /* TRUNCATE is checked alongside the four DML privileges because it does not fire
    row-level DELETE triggers: one TRUNCATE bypasses prevent_retained_catalog_delete,

@@ -5,6 +5,7 @@ import { createStorageKey } from "./imageStorageAdapter.js";
 import {
   CHECKED_SEQUENCE_PRIVILEGES,
   CHECKED_TABLE_PRIVILEGES,
+  RUNTIME_ROUTINE_EXECUTE,
   PRODUCTION_DATABASE,
   PRODUCTION_RUNTIME_ROLE,
   RUNTIME_RELATIONS,
@@ -241,34 +242,54 @@ export function createDeploymentReadinessService({
   }
 
   async function checkRoutines(client) {
-    /* The application calls no user-defined routine directly -- every one is reached
-       through a trigger, and trigger execution does not re-check the invoking role's
-       EXECUTE privilege. So the required set is empty and any effective EXECUTE is
-       excess. OID-based, never textual signatures. pg_catalog is untouched. */
-    const executable = await client.query(
-      `SELECT p.proname
+    /* The runtime role may execute exactly the manifested helpers and nothing else.
+       Trigger functions are absent from the manifest on purpose: PostgreSQL checks
+       EXECUTE on a trigger function at CREATE TRIGGER time, not when it fires. The
+       three helpers are different -- trigger bodies call them via PERFORM/SELECT,
+       which is an ordinary call and is checked against the invoking role.
+
+       Identity is proname + identity arguments rather than regprocedure, because
+       regprocedure renders schema-qualified or not depending on search_path, and an
+       overloaded name must never be able to widen this set. */
+    const result = await client.query(
+      `SELECT p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' AS signature,
+              has_function_privilege(current_user, p.oid, 'EXECUTE') AS role_executable,
+              has_function_privilege('public',      p.oid, 'EXECUTE') AS public_executable,
+              p.prosecdef
          FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-        WHERE n.nspname = 'public'
-          AND has_function_privilege(current_user, p.oid, 'EXECUTE')
-        ORDER BY p.proname`
+        WHERE n.nspname = 'public' AND p.prokind IN ('f','p')
+        ORDER BY 1`
     );
-    if (executable.rowCount) {
-      throw new ReadinessFailure(
-        `runtime role can execute ${executable.rowCount} routine(s) in public`
-      );
+
+    const expected = new Set(RUNTIME_ROUTINE_EXECUTE);
+    const present = new Set();
+
+    for (const row of result.rows) {
+      if (row.prosecdef) {
+        throw new ReadinessFailure(
+          `SECURITY DEFINER routine present: ${row.signature}`
+        );
+      }
+      /* PUBLIC must hold nothing, not even on a manifested helper: the grant has to
+         reach the runtime role directly so it stays revocable and reviewable. */
+      if (row.public_executable) {
+        throw new ReadinessFailure(`PUBLIC holds EXECUTE on ${row.signature}`);
+      }
+      const required = expected.has(row.signature);
+      if (required) present.add(row.signature);
+      if (row.role_executable !== required) {
+        throw new ReadinessFailure(
+          `routine ${row.signature} ${
+            row.role_executable ? "holds excess" : "lacks required"
+          } EXECUTE`
+        );
+      }
     }
-    const definer = await client.query(
-      `SELECT p.proname
-         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-        WHERE n.nspname = 'public' AND p.prosecdef
-        ORDER BY p.proname`
-    );
-    if (definer.rowCount) {
-      throw new ReadinessFailure(
-        `SECURITY DEFINER routine(s) present: ${definer.rows
-          .map((row) => row.proname)
-          .join(", ")}`
-      );
+
+    for (const signature of expected) {
+      if (!present.has(signature)) {
+        throw new ReadinessFailure(`manifested routine ${signature} is absent`);
+      }
     }
   }
 

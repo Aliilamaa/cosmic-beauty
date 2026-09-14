@@ -2,14 +2,19 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import test from "node:test";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createApp } from "../app.js";
 import { loadConfig } from "../config/env.js";
 import {
   CHECKED_TABLE_PRIVILEGES,
   RUNTIME_RELATIONS,
+  RUNTIME_ROUTINE_EXECUTE,
   RUNTIME_SEQUENCE_PRIVILEGES,
   RUNTIME_TABLE_PRIVILEGES,
   RUNTIME_VIEW_PRIVILEGES,
+  LEDGER_TABLE_PRIVILEGES,
 } from "../config/readinessManifest.js";
 import {
   createDeadline,
@@ -66,6 +71,33 @@ const PRIVILEGE_COLUMNS = {
   TRUNCATE: "p_truncate",
 };
 
+/* The routine rows the readiness query returns: the three manifested helpers
+   executable by the role, every trigger entry point not. PUBLIC holds nothing on
+   any of them, and none is SECURITY DEFINER. */
+const TRIGGER_ROUTINES = [
+  "sync_catalog_sku()",
+  "ensure_variant_inventory()",
+  "enforce_set_integrity()",
+  "enforce_variant_integrity()",
+];
+
+function healthyRoutines() {
+  return [
+    ...RUNTIME_ROUTINE_EXECUTE.map((signature) => ({
+      signature,
+      role_executable: true,
+      public_executable: false,
+      prosecdef: false,
+    })),
+    ...TRIGGER_ROUTINES.map((signature) => ({
+      signature,
+      role_executable: false,
+      public_executable: false,
+      prosecdef: false,
+    })),
+  ];
+}
+
 /* A catalog shaped exactly as a correctly provisioned production database would be,
    so every failure case below is a single deliberate deviation from it. */
 function healthyCatalog(overrides = {}) {
@@ -101,8 +133,7 @@ function healthyCatalog(overrides = {}) {
     memberships: [],
     schema: { usage_granted: true, create_granted: false },
     owned: [],
-    executable: [],
-    definer: [],
+    routines: healthyRoutines(),
     relations,
     sequences,
     applied: APPLIED,
@@ -138,13 +169,8 @@ function fakePool(catalog, { onQuery } = {}) {
         return { rowCount: 1, rows: [catalog.schema] };
       if (sql.includes("c.relowner ="))
         return { rowCount: catalog.owned.length, rows: catalog.owned };
-      if (sql.includes("has_function_privilege"))
-        return {
-          rowCount: catalog.executable.length,
-          rows: catalog.executable,
-        };
-      if (sql.includes("p.prosecdef"))
-        return { rowCount: catalog.definer.length, rows: catalog.definer };
+      if (sql.includes("pg_get_function_identity_arguments"))
+        return { rowCount: catalog.routines.length, rows: catalog.routines };
       if (sql.includes("has_any_column_privilege"))
         return { rowCount: catalog.relations.length, rows: catalog.relations };
       if (sql.includes("has_sequence_privilege"))
@@ -223,8 +249,8 @@ async function verify(catalog, options = {}) {
 
 // ---------------------------------------------------------------- manifest
 
-test("the manifest covers 45 tables and 1 view", () => {
-  assert.equal(Object.keys(RUNTIME_TABLE_PRIVILEGES).length, 45);
+test("the manifest covers 46 tables and 1 view", () => {
+  assert.equal(Object.keys(RUNTIME_TABLE_PRIVILEGES).length, 46);
   assert.equal(Object.keys(RUNTIME_VIEW_PRIVILEGES).length, 1);
   assert.equal(RUNTIME_VIEW_PRIVILEGES.product_set_components.length, 1);
   // Orphaned by migration 020's rename: it must hold nothing at all.
@@ -410,23 +436,94 @@ test("owning any relation in public fails", async () => {
 
 // ---------------------------------------------------------------- routines
 
-test("any effective EXECUTE on an application routine fails", async () => {
+test("the exact manifested helper EXECUTE set passes", async () => {
+  const result = await verify(healthyCatalog());
+  assert.ok(result.ok, result.reason);
+  // The set is three, and it is the three the trigger bodies call.
+  assert.deepEqual(
+    [...RUNTIME_ROUTINE_EXECUTE],
+    [
+      "validate_product_activation_for(uuid)",
+      "validate_set_integrity_for(uuid)",
+      "validate_variant_integrity_for(uuid)",
+    ]
+  );
+});
+
+test("a required helper losing EXECUTE fails readiness", async () => {
+  /* The regression INFRA-2B hit, in production shape: without this grant the trigger
+     body's PERFORM is denied and every product write fails. */
+  for (const signature of RUNTIME_ROUTINE_EXECUTE) {
+    const catalog = healthyCatalog();
+    catalog.routines.find((r) => r.signature === signature).role_executable =
+      false;
+    const result = await verify(catalog);
+    assert.equal(result.ok, false, `${signature} was allowed to lack EXECUTE`);
+    assert.match(result.reason, /lacks required EXECUTE/);
+    assert.ok(result.reason.includes(signature));
+  }
+});
+
+test("EXECUTE on a non-approved application routine fails readiness", async () => {
   const catalog = healthyCatalog();
-  catalog.executable = [{ proname: "sync_catalog_sku" }];
+  catalog.routines.find(
+    (r) => r.signature === "sync_catalog_sku()"
+  ).role_executable = true;
   const result = await verify(catalog);
   assert.equal(result.ok, false);
-  assert.match(result.reason, /can execute 1 routine/);
+  assert.match(result.reason, /holds excess EXECUTE/);
+  assert.ok(result.reason.includes("sync_catalog_sku()"));
+});
+
+test("an overload of a manifested helper is excess, not covered by the name", async () => {
+  /* Signature identity, not bare name: an added overload must not inherit the grant. */
+  const catalog = healthyCatalog();
+  catalog.routines.push({
+    signature: "validate_set_integrity_for(uuid, boolean)",
+    role_executable: true,
+    public_executable: false,
+    prosecdef: false,
+  });
+  const result = await verify(catalog);
+  assert.equal(result.ok, false);
+  assert.ok(
+    result.reason.includes("validate_set_integrity_for(uuid, boolean)")
+  );
+  assert.match(result.reason, /holds excess EXECUTE/);
+});
+
+test("PUBLIC-derived EXECUTE fails readiness, manifested helpers included", async () => {
+  for (const signature of ["sync_catalog_sku()", RUNTIME_ROUTINE_EXECUTE[0]]) {
+    const catalog = healthyCatalog();
+    catalog.routines.find((r) => r.signature === signature).public_executable =
+      true;
+    const result = await verify(catalog);
+    assert.equal(
+      result.ok,
+      false,
+      `PUBLIC EXECUTE on ${signature} was accepted`
+    );
+    assert.match(result.reason, /PUBLIC holds EXECUTE on/);
+  }
+});
+
+test("a manifested routine missing from the database fails readiness", async () => {
+  const catalog = healthyCatalog();
+  catalog.routines = catalog.routines.filter(
+    (r) => r.signature !== RUNTIME_ROUTINE_EXECUTE[1]
+  );
+  const result = await verify(catalog);
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /manifested routine .* is absent/);
 });
 
 test("a SECURITY DEFINER application routine fails", async () => {
   const catalog = healthyCatalog();
-  catalog.definer = [{ proname: "sneaky_definer" }];
+  catalog.routines.find((r) => r.signature === "sync_catalog_sku()").prosecdef =
+    true;
   const result = await verify(catalog);
   assert.equal(result.ok, false);
-  assert.match(
-    result.reason,
-    /SECURITY DEFINER routine\(s\) present: sneaky_definer/
-  );
+  assert.match(result.reason, /SECURITY DEFINER routine present/);
 });
 
 // --------------------------------------------------------------- identity
@@ -641,7 +738,11 @@ test("development runs only connectivity, ledger and probe", async () => {
     memberships: [{ rolname: "pg_read_all_data" }],
     schema: { usage_granted: true, create_granted: true },
     owned: [{ relname: "orders" }],
-    executable: [{ proname: "sync_catalog_sku" }],
+    routines: healthyRoutines().map((r) => ({
+      ...r,
+      role_executable: true,
+      prosecdef: true,
+    })),
   });
   const result = await verify(devShaped, { config: loadConfig(ENVIRONMENT) });
   assert.ok(result.ok, result.reason);
@@ -978,4 +1079,135 @@ test("development keeps its default and its override", () => {
     loadConfig({ ...ENVIRONMENT, BIND_HOST: "0.0.0.0" }).bindHost,
     "0.0.0.0"
   );
+});
+
+// ------------------------------------------------- manifest completeness
+
+test("the migration-020 rollback scaffolding holds no runtime privilege", () => {
+  assert.deepEqual(
+    RUNTIME_TABLE_PRIVILEGES.migration_020_custom_set_legacy_state,
+    []
+  );
+});
+
+test("any privilege on the migration-020 scaffolding fails readiness", async () => {
+  for (const privilege of [
+    "SELECT",
+    "INSERT",
+    "UPDATE",
+    "DELETE",
+    "TRUNCATE",
+  ]) {
+    const catalog = healthyCatalog();
+    catalog.relations.find(
+      (entry) => entry.relname === "migration_020_custom_set_legacy_state"
+    )[PRIVILEGE_COLUMNS[privilege]] = true;
+    const result = await verify(catalog);
+    assert.equal(result.ok, false, `${privilege} was accepted`);
+    assert.match(result.reason, /holds excess/);
+    assert.ok(result.reason.includes("migration_020_custom_set_legacy_state"));
+  }
+});
+
+/* Derives the relations migrations 001-026 actually leave behind and compares them to
+   the manifest, in both directions.
+ *
+ * This exists because the original manifest was authored with a name pattern of
+ * [a-z_]+, which silently excluded every name containing a digit and so missed
+ * migration_020_custom_set_legacy_state. The parser below therefore has to model the
+ * things that derivation got wrong: digits in names, a raw CREATE VIEW, and a raw
+ * ALTER TABLE ... RENAME TO. It reads only the non-down() portion of each migration,
+ * so a rename that down() reverses cannot cancel out the one up() performs.
+ *
+ * It is a guard, not the source of truth -- readiness compares against the live
+ * database, and where the two disagree the database wins. */
+function relationsCreatedByMigrations() {
+  const directory = fileURLToPath(new URL("../db/migrations", import.meta.url));
+  const tables = new Set();
+  const views = new Set();
+  const renames = [];
+
+  for (const file of readdirSync(directory).filter((n) => n.endsWith(".js"))) {
+    const source = readFileSync(join(directory, file), "utf8");
+    const downAt = source.indexOf("export async function down");
+    const up = downAt === -1 ? source : source.slice(0, downAt);
+
+    for (const [, name] of up.matchAll(
+      /pgm\.createTable\(\s*"([a-z0-9_]+)"/g
+    )) {
+      tables.add(name);
+    }
+    for (const [, name] of up.matchAll(
+      /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?"?([a-z0-9_]+)"?/gi
+    )) {
+      tables.add(name);
+    }
+    for (const [, name] of up.matchAll(
+      /CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+"?([a-z0-9_]+)"?/gi
+    )) {
+      views.add(name);
+    }
+    for (const [, from, to] of up.matchAll(
+      /ALTER\s+TABLE\s+"?([a-z0-9_]+)"?\s+RENAME\s+TO\s+"?([a-z0-9_]+)"?/gi
+    )) {
+      renames.push([from, to]);
+    }
+  }
+
+  for (const [from, to] of renames) {
+    tables.delete(from);
+    tables.add(to);
+  }
+  // Created by node-pg-migrate itself, not by any migration file.
+  tables.add("pgmigrations");
+  for (const name of views) tables.delete(name);
+  return { tables, views };
+}
+
+test("the manifest matches the relations migrations actually create", () => {
+  const { tables, views } = relationsCreatedByMigrations();
+  const manifestTables = new Set([
+    ...Object.keys(RUNTIME_TABLE_PRIVILEGES),
+    ...Object.keys(LEDGER_TABLE_PRIVILEGES),
+  ]);
+  const manifestViews = new Set(Object.keys(RUNTIME_VIEW_PRIVILEGES));
+
+  assert.deepEqual(
+    [...tables].filter((n) => !manifestTables.has(n)),
+    [],
+    "migrations create a table the manifest does not list"
+  );
+  assert.deepEqual(
+    [...manifestTables].filter((n) => !tables.has(n)),
+    [],
+    "the manifest lists a table migrations do not create"
+  );
+  assert.deepEqual([...views].sort(), [...manifestViews].sort());
+  assert.equal(tables.size + views.size, RUNTIME_RELATIONS.length);
+});
+
+test("a relation name containing digits cannot be silently omitted", () => {
+  const { tables } = relationsCreatedByMigrations();
+  const withDigits = [...tables].filter((name) => /\d/.test(name)).sort();
+  /* The exact names the original [a-z_]+ pattern could never have matched. If this
+     list ever shrinks, the parser has regressed to the defect it exists to catch. */
+  assert.deepEqual(withDigits, [
+    "migration_020_custom_set_legacy_state",
+    "migration_020_legacy_product_set_components",
+  ]);
+  for (const name of withDigits) {
+    assert.ok(
+      name in RUNTIME_TABLE_PRIVILEGES,
+      `${name} is created by a migration but absent from the manifest`
+    );
+  }
+});
+
+test("the migration-020 view and its renamed-away table are both accounted for", () => {
+  const { tables, views } = relationsCreatedByMigrations();
+  // CREATE VIEW made this a view; it must not also be counted as a table.
+  assert.ok(views.has("product_set_components"));
+  assert.ok(!tables.has("product_set_components"));
+  // ALTER TABLE ... RENAME TO produced this name, which no createTable call mentions.
+  assert.ok(tables.has("migration_020_legacy_product_set_components"));
 });

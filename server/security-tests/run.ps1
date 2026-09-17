@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('Offline', 'Verify', 'SchemaOffline', 'BootstrapSchema', 'CertifyAtomicity', 'Sec2Offline')]
+    [ValidateSet('Offline', 'Verify', 'SchemaOffline', 'BootstrapSchema', 'CertifyAtomicity', 'WebhookHotfix', 'ResetBaseline', 'Sec2Offline')]
     [string]$Mode = 'Offline'
 )
 
@@ -19,6 +19,7 @@ $ConfigPath = Join-Path $ServerRoot '.env.security-test'
 $HelperPath = Join-Path $PSScriptRoot 'testEnvironment.js'
 $TestPath = Join-Path $PSScriptRoot 'sec1Isolation.test.js'
 $SchemaHelperPath = Join-Path $PSScriptRoot 'schemaBootstrap.js'
+$WebhookHotfixPath = Join-Path $PSScriptRoot 'webhookHotfixVerification.js'
 $SchemaTestPath = Join-Path $PSScriptRoot 'schemaBootstrap.test.js'
 $Sec2TestPath = Join-Path $PSScriptRoot 'sec2Harness.test.js'
 
@@ -235,12 +236,12 @@ Assert-NoReparseAncestor $PrivateConfig.SECURITY_TEST_ROOT
 Invoke-NodeProcess "`"$HelperPath`" preflight" $PrivateConfigText
 
 $MigratorPassword = $null
-if ($Mode -in @('BootstrapSchema', 'CertifyAtomicity')) {
+if ($Mode -in @('BootstrapSchema', 'CertifyAtomicity', 'WebhookHotfix', 'ResetBaseline')) {
     $MigratorPassword = Read-PrivateMigratorPassword
 }
 
 $DevBefore = $null
-if ($Mode -eq 'CertifyAtomicity') {
+if ($Mode -in @('CertifyAtomicity', 'WebhookHotfix', 'ResetBaseline')) {
     $DevBefore = Get-DevIdentity
 }
 
@@ -259,8 +260,29 @@ try {
     if ($Mode -eq 'Verify') {
         Invoke-NodeProcess "`"$HelperPath`" verify" $PrivateConfigText
     }
+    elseif ($Mode -eq 'WebhookHotfix') {
+        $WebhookInput = ConvertTo-Json -Compress @{
+            configText = $PrivateConfigText
+            migratorPassword = $MigratorPassword
+        }
+        try {
+            Invoke-NodeProcess "`"$WebhookHotfixPath`"" $WebhookInput
+        }
+        finally {
+            $WebhookInput = $null
+            $MigratorPassword = $null
+        }
+    }
     else {
-        $SchemaMode = if ($Mode -eq 'CertifyAtomicity') { 'certify' } else { 'bootstrap' }
+        $SchemaMode = if ($Mode -eq 'CertifyAtomicity') {
+            'certify'
+        }
+        elseif ($Mode -eq 'ResetBaseline') {
+            'reset'
+        }
+        else {
+            'bootstrap'
+        }
         $BootstrapInput = ConvertTo-Json -Compress @{
             configText = $PrivateConfigText
             migratorPassword = $MigratorPassword

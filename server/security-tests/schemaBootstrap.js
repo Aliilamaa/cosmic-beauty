@@ -146,6 +146,24 @@ export const INTERNAL_RELATIONS = Object.freeze([
   "migration_020_legacy_product_set_components",
 ]);
 
+export const CANONICAL_CATEGORIES = Object.freeze(
+  ["Makeup", "Skincare", "Haircare", "Supplements", "Body Care"].map(
+    (name, displayOrder) =>
+      Object.freeze({
+        name,
+        normalized_name: name.toLowerCase(),
+        display_order: displayOrder,
+      })
+  )
+);
+
+export const ZERO_ROW_RELATIONS = Object.freeze([
+  ...Object.keys(TABLE_GRANTS).filter(
+    (relation) => relation !== "catalog_categories"
+  ),
+  ...INTERNAL_RELATIONS.filter((relation) => relation !== MIGRATIONS_TABLE),
+]);
+
 export const SEQUENCES = Object.freeze([
   "orders_order_number_seq",
   "pgmigrations_id_seq",
@@ -377,6 +395,199 @@ const sortedRows = (rows, keys) =>
     .map((row) => keys.map((key) => row[key]).join(":"))
     .sort((left, right) => left.localeCompare(right));
 
+const ROLE_CAPABILITY_KEYS = Object.freeze([
+  "rolname",
+  "rolsuper",
+  "rolcreatedb",
+  "rolcreaterole",
+  "rolcanlogin",
+  "rolreplication",
+  "rolbypassrls",
+]);
+
+const restrictedRole = (role) => ({
+  rolname: role,
+  rolsuper: false,
+  rolcreatedb: false,
+  rolcreaterole: false,
+  rolcanlogin: true,
+  rolreplication: false,
+  rolbypassrls: false,
+});
+
+export function assertResetRoleModel(roles, memberships, expectedProjection) {
+  const projection = roles
+    .map((role) =>
+      Object.fromEntries(ROLE_CAPABILITY_KEYS.map((key) => [key, role[key]]))
+    )
+    .sort((left, right) => left.rolname.localeCompare(right.rolname));
+  assert.equal(
+    new Set(projection.map(({ rolname }) => rolname)).size,
+    roles.length
+  );
+
+  const predefined = projection.filter(({ rolname }) =>
+    rolname.startsWith("pg_")
+  );
+  assert.ok(predefined.length > 0);
+  for (const role of predefined) {
+    assert.equal(role.rolsuper, false);
+    assert.equal(role.rolcreatedb, false);
+    assert.equal(role.rolcreaterole, false);
+    assert.equal(role.rolcanlogin, false);
+    assert.equal(role.rolreplication, false);
+    assert.equal(role.rolbypassrls, false);
+  }
+
+  const applicationRoles = projection.filter(({ rolname }) =>
+    [APP_ROLE, MIGRATOR_ROLE].includes(rolname)
+  );
+  assert.deepEqual(
+    applicationRoles,
+    [APP_ROLE, MIGRATOR_ROLE].sort().map(restrictedRole)
+  );
+
+  const bootstrapRoles = projection.filter(
+    ({ rolname }) =>
+      !rolname.startsWith("pg_") && ![APP_ROLE, MIGRATOR_ROLE].includes(rolname)
+  );
+  assert.equal(bootstrapRoles.length, 1);
+  assert.deepEqual(bootstrapRoles[0], {
+    rolname: bootstrapRoles[0].rolname,
+    rolsuper: true,
+    rolcreatedb: true,
+    rolcreaterole: true,
+    rolcanlogin: true,
+    rolreplication: true,
+    rolbypassrls: true,
+  });
+  assert.deepEqual(memberships, []);
+  if (expectedProjection) assert.deepEqual(projection, expectedProjection);
+  return projection;
+}
+
+export async function assertResetPreconditions(
+  client,
+  {
+    expectedRoleProjection,
+    allowedPublicOwners = [MIGRATOR_ROLE, "pg_database_owner"],
+  } = {}
+) {
+  const identity = (
+    await client.query(`
+      SELECT current_database() database,
+             current_user,
+             session_user,
+             host(inet_server_addr()) address,
+             inet_server_port() port,
+             current_setting('transaction_read_only') transaction_read_only
+    `)
+  ).rows;
+  assert.deepEqual(identity, [
+    {
+      database: DATABASE,
+      current_user: MIGRATOR_ROLE,
+      session_user: MIGRATOR_ROLE,
+      address: EXPECTED.SECURITY_TEST_DB_HOST,
+      port: Number(EXPECTED.SECURITY_TEST_DB_PORT),
+      transaction_read_only: "off",
+    },
+  ]);
+
+  const safety = (
+    await client.query(`
+      SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname='cosmic_beauty') dev_present,
+             EXISTS(SELECT 1 FROM pg_database WHERE datname='cosmic_beauty_prod') prod_present,
+             (SELECT owner.rolname FROM pg_database database_row
+               JOIN pg_roles owner ON owner.oid=database_row.datdba
+              WHERE database_row.datname=current_database()) database_owner,
+             (SELECT count(*)::integer FROM pg_stat_activity
+               WHERE datname=current_database() AND backend_type='client backend') client_connections
+    `)
+  ).rows;
+  assert.deepEqual(safety, [
+    {
+      dev_present: false,
+      prod_present: false,
+      database_owner: MIGRATOR_ROLE,
+      client_connections: 1,
+    },
+  ]);
+
+  const schemas = (
+    await client.query(`
+      SELECT namespace.nspname name,owner.rolname owner
+        FROM pg_namespace namespace
+        JOIN pg_roles owner ON owner.oid=namespace.nspowner
+       WHERE namespace.nspname<>'information_schema'
+         AND namespace.nspname NOT LIKE 'pg\\_%' ESCAPE '\\'
+       ORDER BY namespace.nspname
+    `)
+  ).rows;
+  assert.equal(schemas.length, 1);
+  assert.equal(schemas[0].name, "public");
+  assert.ok(allowedPublicOwners.includes(schemas[0].owner));
+
+  const acl = (
+    await client.query(`
+      SELECT has_database_privilege('${APP_ROLE}',current_database(),'CONNECT') app_db_connect,
+             has_database_privilege('${APP_ROLE}',current_database(),'CREATE') app_db_create,
+             has_database_privilege('${APP_ROLE}',current_database(),'TEMPORARY') app_db_temp,
+             has_schema_privilege('${APP_ROLE}','public','USAGE') app_schema_usage,
+             has_schema_privilege('${APP_ROLE}','public','CREATE') app_schema_create,
+             (SELECT count(*)::integer FROM pg_database database_row
+               CROSS JOIN LATERAL aclexplode(COALESCE(database_row.datacl,acldefault('d',database_row.datdba))) privilege
+              WHERE database_row.datname=current_database() AND privilege.grantee=0) public_database_grants,
+             (SELECT count(*)::integer FROM pg_database database_row
+               CROSS JOIN LATERAL aclexplode(COALESCE(database_row.datacl,acldefault('d',database_row.datdba))) privilege
+              WHERE database_row.datname=current_database()
+                AND privilege.grantee NOT IN (0,database_row.datdba,(SELECT oid FROM pg_roles WHERE rolname='${APP_ROLE}'))) unexpected_database_grants,
+             (SELECT count(*)::integer FROM pg_namespace namespace
+               CROSS JOIN LATERAL aclexplode(COALESCE(namespace.nspacl,acldefault('n',namespace.nspowner))) privilege
+              WHERE namespace.nspname='public' AND privilege.grantee=0) public_schema_grants,
+             (SELECT count(*)::integer FROM pg_namespace namespace
+               CROSS JOIN LATERAL aclexplode(COALESCE(namespace.nspacl,acldefault('n',namespace.nspowner))) privilege
+              WHERE namespace.nspname='public'
+                AND privilege.grantee NOT IN (0,namespace.nspowner,(SELECT oid FROM pg_roles WHERE rolname='${APP_ROLE}'))) unexpected_schema_grants,
+             (SELECT count(*)::integer FROM pg_default_acl) default_acl_entries
+    `)
+  ).rows;
+  assert.deepEqual(acl, [
+    {
+      app_db_connect: true,
+      app_db_create: false,
+      app_db_temp: false,
+      app_schema_usage: true,
+      app_schema_create: false,
+      public_database_grants: 0,
+      unexpected_database_grants: 0,
+      public_schema_grants: 0,
+      unexpected_schema_grants: 0,
+      default_acl_entries: 0,
+    },
+  ]);
+
+  const roles = (
+    await client.query(`
+      SELECT rolname,rolsuper,rolcreatedb,rolcreaterole,rolcanlogin,rolreplication,rolbypassrls
+        FROM pg_roles
+       ORDER BY rolname
+    `)
+  ).rows;
+  const memberships = (
+    await client.query(`
+      SELECT granted.rolname granted_role,member.rolname member_role
+        FROM pg_auth_members membership
+        JOIN pg_roles granted ON granted.oid=membership.roleid
+        JOIN pg_roles member ON member.oid=membership.member
+       WHERE granted.rolname NOT LIKE 'pg\\_%' ESCAPE '\\'
+          OR member.rolname NOT LIKE 'pg\\_%' ESCAPE '\\'
+       ORDER BY granted_role,member_role
+    `)
+  ).rows;
+  return assertResetRoleModel(roles, memberships, expectedRoleProjection);
+}
+
 export async function assertBootstrapPreconditions(client) {
   const identity = (
     await client.query(`
@@ -600,6 +811,100 @@ export async function verifyBootstrap(client) {
   ]);
 }
 
+export async function assertEmptyPublicSchema(client) {
+  const state = (
+    await client.query(`
+      SELECT (SELECT count(*)::integer FROM pg_class relation
+                JOIN pg_namespace namespace ON namespace.oid=relation.relnamespace
+               WHERE namespace.nspname='public') relation_count,
+             (SELECT count(*)::integer FROM pg_proc routine
+                JOIN pg_namespace namespace ON namespace.oid=routine.pronamespace
+               WHERE namespace.nspname='public') routine_count,
+             (SELECT count(*)::integer FROM pg_type type_row
+                JOIN pg_namespace namespace ON namespace.oid=type_row.typnamespace
+               WHERE namespace.nspname='public') type_count
+    `)
+  ).rows;
+  assert.deepEqual(state, [
+    { relation_count: 0, routine_count: 0, type_count: 0 },
+  ]);
+}
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
+
+export async function verifyCanonicalBaseline(client) {
+  const migrationNames = (
+    await client.query(
+      `SELECT name FROM public.${MIGRATIONS_TABLE} ORDER BY run_on,id`
+    )
+  ).rows.map(({ name }) => `${name}.js`);
+  assert.deepEqual(migrationNames, EXPECTED_MIGRATIONS);
+
+  const categories = (
+    await client.query(`
+      SELECT id,name,normalized_name,parent_id,display_order,is_active,
+             archived_at,archived_by_user_id,version,created_at,updated_at,
+             created_by_user_id,updated_by_user_id,image_id
+        FROM public.catalog_categories
+       ORDER BY display_order
+    `)
+  ).rows;
+  assert.equal(categories.length, CANONICAL_CATEGORIES.length);
+  assert.equal(new Set(categories.map(({ id }) => id)).size, categories.length);
+  assert.equal(
+    new Set(
+      categories.map(
+        ({ name, normalized_name, display_order }) =>
+          `${display_order}:${name}:${normalized_name}`
+      )
+    ).size,
+    categories.length
+  );
+  for (const [index, category] of categories.entries()) {
+    assert.match(category.id, UUID_PATTERN);
+    assert.deepEqual(
+      {
+        name: category.name,
+        normalized_name: category.normalized_name,
+        display_order: category.display_order,
+      },
+      CANONICAL_CATEGORIES[index]
+    );
+    assert.equal(category.parent_id, null);
+    assert.equal(category.archived_at, null);
+    assert.equal(category.archived_by_user_id, null);
+    assert.equal(category.created_by_user_id, null);
+    assert.equal(category.updated_by_user_id, null);
+    assert.equal(category.image_id, null);
+    assert.equal(category.is_active, true);
+    assert.equal(category.version, 1);
+    assert.ok(category.created_at);
+    assert.ok(category.updated_at);
+    assert.equal(
+      new Date(category.created_at).getTime(),
+      new Date(category.updated_at).getTime()
+    );
+  }
+
+  const zeroRowSql = ZERO_ROW_RELATIONS.map(
+    (relation) =>
+      `SELECT '${relation}' relation,count(*)::integer count FROM public.${relation}`
+  ).join(" UNION ALL ");
+  const zeroRows = (await client.query(zeroRowSql)).rows;
+  assert.deepEqual(
+    zeroRows,
+    ZERO_ROW_RELATIONS.map((relation) => ({ relation, count: 0 }))
+  );
+
+  const sequence = (
+    await client.query(
+      "SELECT last_value::text last_value,is_called FROM public.orders_order_number_seq"
+    )
+  ).rows;
+  assert.deepEqual(sequence, [{ last_value: "1", is_called: false }]);
+}
+
 export async function runSchemaOffline(options = {}) {
   assertNoInheritedDatabaseEnvironment(options.environment ?? process.env);
   const migrations = readAndValidateMigrations(options);
@@ -665,6 +970,109 @@ export async function bootstrapSchema(
     });
   } finally {
     if (client) await client.end();
+    restoreNetwork();
+  }
+}
+
+export async function executeResetTransaction(
+  client,
+  runner,
+  dependencies = {}
+) {
+  const assertSafety = dependencies.assertSafety ?? assertResetPreconditions;
+  const assertEmpty = dependencies.assertEmpty ?? assertEmptyPublicSchema;
+  const verifyCanonical =
+    dependencies.verifyCanonical ?? verifyCanonicalBaseline;
+  const verifySchema = dependencies.verifySchema ?? verifyBootstrap;
+  const roleProjection = await assertSafety(client);
+
+  await client.query("BEGIN");
+  const transactionClient = createRunnerTransactionClient(client);
+  try {
+    await client.query("DROP SCHEMA public CASCADE");
+    await client.query(`CREATE SCHEMA public AUTHORIZATION ${MIGRATOR_ROLE}`);
+    await assertEmpty(client);
+    await runner(migrationRunnerOptions(transactionClient));
+    for (const [index, statement] of buildPrivilegeStatements().entries()) {
+      await client.query(statement);
+      await dependencies.afterGrant?.(index + 1);
+    }
+    await verifyCanonical(client);
+    await verifySchema(client);
+    await assertSafety(client, {
+      expectedRoleProjection: roleProjection,
+      allowedPublicOwners: [MIGRATOR_ROLE],
+    });
+    await dependencies.beforeCommit?.();
+    await client.query("COMMIT");
+    return roleProjection;
+  } catch (error) {
+    if (transactionClient.transactionOpen) await client.query("ROLLBACK");
+    throw error;
+  }
+}
+
+export async function resetBaseline(
+  { configText, migratorPassword },
+  dependencies = {}
+) {
+  assertNoInheritedDatabaseEnvironment(dependencies.environment ?? process.env);
+  const config = offlinePreflight(configText);
+  readAndValidateMigrations();
+  assertPrivilegeEvidence();
+  if (typeof migratorPassword !== "string" || migratorPassword.length === 0)
+    fail("a private migrator password is required on standard input");
+
+  const restoreNetwork = installOutboundGuards();
+  let primary;
+  let fresh;
+  try {
+    const runner =
+      dependencies.runner ?? (await import("node-pg-migrate")).runner;
+    const connect =
+      dependencies.connect ??
+      (async () => {
+        const pg = dependencies.pg ?? (await import("pg")).default;
+        const client = new pg.Client({
+          host: config.SECURITY_TEST_DB_HOST,
+          port: Number(config.SECURITY_TEST_DB_PORT),
+          database: DATABASE,
+          user: MIGRATOR_ROLE,
+          password: migratorPassword,
+          ssl: false,
+          connectionTimeoutMillis: 3000,
+        });
+        await client.connect();
+        return client;
+      });
+
+    primary = await connect();
+    const roleProjection = await executeResetTransaction(
+      primary,
+      runner,
+      dependencies
+    );
+    await primary.end();
+    primary = null;
+
+    fresh = await connect();
+    const assertSafety = dependencies.assertSafety ?? assertResetPreconditions;
+    const verifyCanonical =
+      dependencies.verifyCanonical ?? verifyCanonicalBaseline;
+    const verifySchema = dependencies.verifySchema ?? verifyBootstrap;
+    await assertSafety(fresh, {
+      expectedRoleProjection: roleProjection,
+      allowedPublicOwners: [MIGRATOR_ROLE],
+    });
+    await verifyCanonical(fresh);
+    await verifySchema(fresh);
+    return { migrations: EXPECTED_MIGRATIONS.length, verified: true };
+  } catch (error) {
+    dependencies.captureError?.(error);
+    throw new Error("SEC1 ResetBaseline failed closed.", { cause: error });
+  } finally {
+    if (primary) await primary.end();
+    if (fresh) await fresh.end();
     restoreNetwork();
   }
 }
@@ -836,7 +1244,7 @@ const readStandardInput = async () => {
 const main = async () => {
   const mode = process.argv[2];
   if (
-    !new Set(["offline", "bootstrap", "certify"]).has(mode) ||
+    !new Set(["offline", "bootstrap", "certify", "reset"]).has(mode) ||
     process.argv.length !== 3
   )
     throw new Error("Use only the SEC1-E3 PowerShell launcher.");
@@ -852,6 +1260,13 @@ const main = async () => {
     const result = await certifyAtomicity(input);
     console.log(
       `SEC1 live atomicity certification passed (3/3 cases; ${result.success.migrations} migrations).`
+    );
+    return;
+  }
+  if (mode === "reset") {
+    const result = await resetBaseline(input);
+    console.log(
+      `SEC1 ResetBaseline passed (${result.migrations} migrations; canonical baseline verified).`
     );
     return;
   }

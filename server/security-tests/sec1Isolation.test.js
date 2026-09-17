@@ -13,6 +13,12 @@ import {
   parseDedicatedConfig,
   verifyDatabaseIdentity,
 } from "./testEnvironment.js";
+import {
+  VERIFICATION_STAGES,
+  formatVerificationFailureReport,
+  runCleanupPhases,
+  sanitizeVerificationFailure,
+} from "./webhookHotfixVerification.js";
 
 const validConfig = (overrides = {}) =>
   `${Object.entries({
@@ -280,4 +286,192 @@ test("outbound guards allow only the isolated PostgreSQL destination", () => {
   } finally {
     restore();
   }
+});
+
+test("webhook verifier sanitizes PostgreSQL and assertion failures", () => {
+  const secrets = [
+    "private-password",
+    "SELECT secret_column FROM secret_table",
+    "fixture-event-secret",
+    "postgres://private-connection",
+  ];
+  const databaseError = Object.assign(new Error(secrets[0]), {
+    name: "DatabaseError",
+    code: "42501",
+    stack: `DatabaseError: ${secrets[0]}`,
+    sql: secrets[1],
+    parameters: [secrets[2]],
+    connectionString: secrets[3],
+  });
+  const databaseFailure = sanitizeVerificationFailure(
+    VERIFICATION_STAGES.FIRST_WEBHOOK,
+    databaseError
+  );
+  assert.deepEqual(databaseFailure, {
+    stage: "FIRST_WEBHOOK",
+    errorClass: "DatabaseError",
+    code: "42501",
+  });
+  assert.deepEqual(Object.keys(databaseFailure).sort(), [
+    "code",
+    "errorClass",
+    "stage",
+  ]);
+
+  let assertionError;
+  try {
+    assert.fail("private assertion detail");
+  } catch (error) {
+    assertionError = error;
+  }
+  const assertionFailure = sanitizeVerificationFailure(
+    VERIFICATION_STAGES.FIRST_ASSERTIONS,
+    assertionError
+  );
+  assert.deepEqual(assertionFailure, {
+    stage: "FIRST_ASSERTIONS",
+    errorClass: "AssertionError",
+    code: "ERR_ASSERTION",
+  });
+
+  const report = formatVerificationFailureReport([
+    databaseFailure,
+    assertionFailure,
+  ]);
+  for (const secret of [...secrets, "private assertion detail"]) {
+    assert.equal(report.includes(secret), false);
+  }
+  assert.equal(report.includes("stack"), false);
+  assert.equal(report.includes("parameters"), false);
+});
+
+test("webhook verifier reports only fixed stages and ordered failures", () => {
+  assert.equal(Object.isFrozen(VERIFICATION_STAGES), true);
+  const arbitraryStage = "LEAK_ARBITRARY_STAGE";
+  const unexpected = sanitizeVerificationFailure(
+    arbitraryStage,
+    Object.assign(new Error("private detail"), { code: "PRIVATE_CODE" })
+  );
+  assert.deepEqual(unexpected, {
+    stage: "UNEXPECTED",
+    errorClass: "Error",
+    code: "UNKNOWN",
+  });
+
+  const report = formatVerificationFailureReport([
+    sanitizeVerificationFailure(
+      VERIFICATION_STAGES.FIRST_WEBHOOK,
+      Object.assign(new Error("first private detail"), { code: "42501" })
+    ),
+    sanitizeVerificationFailure(
+      VERIFICATION_STAGES.CLEANUP_DELETE,
+      Object.assign(new Error("cleanup private detail"), { code: "40001" })
+    ),
+    unexpected,
+  ]);
+  assert.deepEqual(JSON.parse(report), {
+    status: "FAIL",
+    failure: "WEBHOOK_HOTFIX_VERIFICATION_FAILED",
+    failures: [
+      { stage: "FIRST_WEBHOOK", errorClass: "Error", code: "42501" },
+      { stage: "CLEANUP_DELETE", errorClass: "Error", code: "40001" },
+      { stage: "UNEXPECTED", errorClass: "Error", code: "UNKNOWN" },
+    ],
+  });
+  assert.equal(report.includes(arbitraryStage), false);
+  assert.equal(report.includes("private detail"), false);
+});
+
+test("webhook verifier cleanup continues after bootstrap failure", async () => {
+  const calls = { connect: 0, identity: 0, bootstrap: 0, cleanup: 0, close: 0 };
+  const client = {};
+  const failures = await runCleanupPhases({
+    connect: async () => {
+      calls.connect++;
+      return client;
+    },
+    assertIdentity: async (received) => {
+      calls.identity++;
+      assert.equal(received, client);
+    },
+    verifyBootstrap: async () => {
+      calls.bootstrap++;
+      throw Object.assign(new Error("private bootstrap detail"), {
+        name: "DatabaseError",
+        code: "42501",
+      });
+    },
+    cleanupFixture: async (received) => {
+      calls.cleanup++;
+      assert.equal(received, client);
+    },
+    close: async (received) => {
+      calls.close++;
+      assert.equal(received, client);
+    },
+  });
+
+  assert.deepEqual(calls, {
+    connect: 1,
+    identity: 1,
+    bootstrap: 1,
+    cleanup: 1,
+    close: 1,
+  });
+  assert.deepEqual(failures, [
+    {
+      stage: "CLEANUP_BOOTSTRAP",
+      errorClass: "DatabaseError",
+      code: "42501",
+    },
+  ]);
+});
+
+test("webhook verifier cleanup stops before bootstrap on identity failure", async () => {
+  const calls = { connect: 0, identity: 0, bootstrap: 0, cleanup: 0, close: 0 };
+  const client = {};
+  const failures = await runCleanupPhases({
+    connect: async () => {
+      calls.connect++;
+      return client;
+    },
+    assertIdentity: async () => {
+      calls.identity++;
+      throw Object.assign(new Error("private identity detail"), {
+        code: "ERR_ASSERTION",
+      });
+    },
+    verifyBootstrap: async () => calls.bootstrap++,
+    cleanupFixture: async () => calls.cleanup++,
+    close: async (received) => {
+      calls.close++;
+      assert.equal(received, client);
+    },
+  });
+
+  assert.deepEqual(calls, {
+    connect: 1,
+    identity: 1,
+    bootstrap: 0,
+    cleanup: 0,
+    close: 1,
+  });
+  assert.deepEqual(failures, [
+    {
+      stage: "CLEANUP_IDENTITY",
+      errorClass: "Error",
+      code: "ERR_ASSERTION",
+    },
+  ]);
+});
+
+test("webhook verifier module import is offline and entrypoint-safe", async () => {
+  const verifier = await import(
+    new URL(
+      "./webhookHotfixVerification.js?offline-import-safety",
+      import.meta.url
+    ).href
+  );
+  assert.equal(typeof verifier.verifyWebhookHotfix, "function");
+  assert.equal(typeof verifier.runCleanupPhases, "function");
 });

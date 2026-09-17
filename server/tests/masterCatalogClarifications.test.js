@@ -2,9 +2,17 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
-const output = path.resolve(
-  "catalog-import/generated/master-catalog-clarifications"
+/* Resolved from this module, not process.cwd(): the canonical runner is
+   `npm test --prefix server`, which starts in server/, while an ad-hoc run from
+   the repository root starts a level up. Either must find the same fixture. */
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const output = path.join(
+  ROOT,
+  "catalog-import",
+  "generated",
+  "master-catalog-clarifications"
 );
 
 test("master clarification package accounts for every review and blocked row once", async () => {

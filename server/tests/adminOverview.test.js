@@ -231,7 +231,15 @@ test("Overview asks Inventory for the authoritative stock states", async () => {
     "low_stock",
     "sold_out",
   ]);
-  assert.ok(asked.every((filters) => filters.pageSize <= 5));
+  // Stated literally rather than imported from the service: the requested page
+  // size is observable product behaviour, so a deliberate change to it should
+  // require a conscious test update instead of moving in lockstep.
+  assert.deepEqual(
+    Object.fromEntries(
+      asked.map((filters) => [filters.stockState, filters.pageSize])
+    ),
+    { low_stock: 8, sold_out: 1 }
+  );
 });
 
 test("A failing data source degrades its own widget only", async () => {

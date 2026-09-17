@@ -355,13 +355,24 @@ export function loadDatabaseConfig(environment = process.env) {
 
 export function loadCatalogImportConfig(environment = process.env) {
   const databaseConfig = loadDatabaseConfig(environment);
+  /* The importer resolves image storage the same way the app does, so a
+     deployed import cannot quietly write derivatives to local disk while the
+     running site serves them from R2. readImageStorageConfig keeps ownership of
+     the rule that local is refused when APP_ENV is staging or production. */
+  const imageStorage = readImageStorageConfig(
+    environment,
+    databaseConfig.appEnvironment
+  );
   return Object.freeze({
     ...databaseConfig,
+    imageStorage,
     catalog: Object.freeze({
-      imageStorageDirectory: readRequiredValue(
-        environment,
-        "CATALOG_IMAGE_STORAGE_DIR"
-      ),
+      /* Only the local adapter has a root directory; requiring it under r2
+         would demand a meaningless path from a deployed import. */
+      imageStorageDirectory:
+        imageStorage.provider === "local"
+          ? readRequiredValue(environment, "CATALOG_IMAGE_STORAGE_DIR")
+          : null,
     }),
   });
 }

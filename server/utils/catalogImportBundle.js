@@ -9,6 +9,11 @@ const CSV_COUNTS = {
   "set-components.csv": "setComponents",
 };
 
+/* Hashed like the CSVs but carrying no row count of its own: the taxonomy the
+   products reference travels with the bundle, so it cannot drift from them
+   between generation and import. */
+const HASHED_FILES = ["taxonomy.json"];
+
 function sha256(buffer) {
   return createHash("sha256").update(buffer).digest("hex");
 }
@@ -61,6 +66,24 @@ export async function verifyCatalogImportBundle({
         `${filename} row count does not match the candidate manifest`
       );
     files[filename] = { sha256: actualHash, rows };
+  }
+
+  for (const filename of HASHED_FILES) {
+    /* Declared-then-verified: a bundle that ships taxonomy.json must list it and
+       match, while the earlier batch bundles that predate it stay verifiable.
+       The manifest itself is pinned by --expected-manifest-sha256, so a bundle
+       cannot drop the declaration to skip the check. */
+    if (!manifest.files[filename]) continue;
+    const buffer = await readFile(path.join(inputDirectory, filename)),
+      actualHash = sha256(buffer),
+      expectedFileHash = String(
+        manifest.files[filename]?.sha256 ?? ""
+      ).toLowerCase();
+    if (actualHash !== expectedFileHash)
+      throw new Error(
+        `${filename} SHA-256 does not match the candidate manifest`
+      );
+    files[filename] = { sha256: actualHash };
   }
 
   const expectedReadyRows = requiredInteger(

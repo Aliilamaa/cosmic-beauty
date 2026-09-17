@@ -11,27 +11,33 @@ const root = path.resolve(
   "../.."
 );
 test("finalizer builds only the accounted IMPORT_READY candidate", async (t) => {
-  const fixture = await mkdtemp(path.join(os.tmpdir(), "catalog-finalizer-test-")),
+  const fixture = await mkdtemp(
+      path.join(os.tmpdir(), "catalog-finalizer-test-")
+    ),
     candidate = path.join(fixture, "final-candidate");
   t.after(() => rm(fixture, { recursive: true, force: true }));
   const result = await buildRealCatalogCandidateFixture(candidate);
   assert.deepEqual(result.counts, {
     sourceRows: 248,
-    importReadySourceRows: 94,
-    simpleSourceRows: 26,
-    readySetSourceRows: 6,
+    importReadySourceRows: 131,
+    simpleSourceRows: 40,
+    readySetSourceRows: 29,
     configurableSourceRows: 62,
-    products: 56,
+    products: 93,
     configurableParents: 24,
     variations: 62,
     setComponents: 0,
     images: 46,
+    brands: 31,
+    categoryNodes: 39,
+    categoryPaths: 30,
   });
-  assert.equal(result.sourceAccounting.length, 94);
+  assert.equal(result.sourceAccounting.length, 131);
   assert.equal(
     new Set(result.sourceAccounting.map((row) => row.source_row)).size,
-    94
+    131
   );
+  assert.deepEqual(result.warnings, []);
   assert.equal((await readdir(path.join(candidate, "images"))).length, 46);
 
   const catalog = JSON.parse(

@@ -8,8 +8,30 @@ import {
   createCatalogImportService,
   CatalogImportError,
 } from "../services/catalogImportService.js";
+import { S3Client } from "@aws-sdk/client-s3";
 import { createLocalImageStorageAdapter } from "../services/localImageStorageAdapter.js";
+import { createR2ImageStorageAdapters } from "../services/r2ImageStorageAdapter.js";
 import { verifyCatalogImportBundle } from "../utils/catalogImportBundle.js";
+
+function createCatalogImageStorage(config) {
+  if (config.imageStorage.provider === "r2")
+    return createR2ImageStorageAdapters({
+      client: new S3Client({
+        region: config.imageStorage.region,
+        endpoint: config.imageStorage.endpoint,
+        credentials: {
+          accessKeyId: config.imageStorage.accessKeyId,
+          secretAccessKey: config.imageStorage.secretAccessKey,
+        },
+        maxAttempts: config.imageStorage.maxAttempts,
+      }),
+      bucket: config.imageStorage.bucket,
+      timeoutMilliseconds: config.imageStorage.operationTimeoutMilliseconds,
+    }).catalog;
+  return createLocalImageStorageAdapter({
+    rootDirectory: config.catalog.imageStorageDirectory,
+  });
+}
 
 const EXPECTED_DEVELOPMENT_DATABASE = "cosmic_beauty";
 
@@ -141,11 +163,14 @@ export async function runCatalogImport(arguments_ = process.argv.slice(2)) {
     const candidateManifest = flags.dryRun
       ? await readCandidateManifest(inputDirectory)
       : null;
+    /* Mirrors the adapter selection in server.js so the importer writes image
+       derivatives to whatever storage the environment already declares. A
+       deployed import therefore reaches R2 rather than the importing machine's
+       disk, which would leave product_images rows pointing at keys the site
+       cannot serve. */
     const imageStorage = flags.dryRun
       ? null
-      : createLocalImageStorageAdapter({
-          rootDirectory: config.catalog.imageStorageDirectory,
-        });
+      : createCatalogImageStorage(config);
     if (imageStorage) await imageStorage.initialize();
     const importer = createCatalogImportService({ pool, imageStorage });
     let summary;

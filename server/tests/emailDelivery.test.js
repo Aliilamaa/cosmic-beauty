@@ -295,13 +295,18 @@ test("permanent failures erase encrypted payload and do not retry", async () => 
 
 test("signed webhook evidence is idempotent and mapped by provider message ID", async () => {
   const statements = [];
+  let insertCount = 0;
   const pool = transactionPool(async (sql, parameters) => {
     statements.push({ sql, parameters });
     if (sql.includes("WHERE provider_message_id=$1")) {
       return { rows: [{ id: DELIVERY_ID }], rowCount: 1 };
     }
     if (sql.includes("INSERT INTO email_webhook_events")) {
-      return { rows: [{ event_id: parameters[0] }], rowCount: 1 };
+      assert.match(sql, /ON CONFLICT\s+DO NOTHING/u);
+      assert.doesNotMatch(sql, /ON CONFLICT\s*\(/u);
+      assert.doesNotMatch(sql, /\bRETURNING\b/);
+      insertCount += 1;
+      return { rows: [], rowCount: insertCount === 1 ? 1 : 0 };
     }
     return { rows: [], rowCount: 1 };
   });
@@ -310,25 +315,41 @@ test("signed webhook evidence is idempotent and mapped by provider message ID", 
     emailProvider: { send: async () => {} },
     payloadCrypto: createEmailPayloadCrypto(KEY),
   });
-  assert.deepEqual(
-    await service.recordWebhook({
-      eventId: "event-id",
-      event: {
-        type: "email.delivered",
-        created_at: "2026-08-26T12:00:00.000Z",
-        data: { email_id: "provider-message" },
-      },
-    }),
-    { accepted: true, duplicate: false }
+  const webhook = {
+    eventId: "event-id",
+    event: {
+      type: "email.delivered",
+      created_at: "2026-08-26T12:00:00.000Z",
+      data: { email_id: "provider-message" },
+    },
+  };
+  assert.deepEqual(await service.recordWebhook(webhook), {
+    accepted: true,
+    duplicate: false,
+  });
+  assert.deepEqual(await service.recordWebhook(webhook), {
+    accepted: true,
+    duplicate: true,
+  });
+  const lookups = statements.filter(({ sql }) =>
+    sql.includes("WHERE provider_message_id=$1")
   );
-  const update = statements.find(({ sql }) =>
+  assert.deepEqual(
+    lookups.map(({ parameters }) => parameters),
+    [["provider-message"], ["provider-message"]]
+  );
+  assert.equal(insertCount, 2);
+  const updates = statements.filter(({ sql }) =>
     sql.includes("provider_state_rank")
   );
+  assert.equal(updates.length, 1);
+  const [update] = updates;
   assert.deepEqual(update.parameters.slice(0, 3), [
     DELIVERY_ID,
     "delivered",
     5,
   ]);
+  assert.equal(update.parameters[3].toISOString(), "2026-08-26T12:00:00.000Z");
 });
 
 test("delivery worker does not overlap polling cycles", async () => {

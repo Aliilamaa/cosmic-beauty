@@ -338,8 +338,7 @@ export function createEmailDeliveryService({
         `INSERT INTO email_webhook_events
           (event_id, delivery_id, event_type, provider_occurred_at)
          VALUES ($1,$2,$3,$4)
-         ON CONFLICT (event_id) DO NOTHING
-         RETURNING event_id`,
+         ON CONFLICT DO NOTHING`,
         [eventId, delivery.rows[0].id, event.type, occurredAt]
       );
       if (inserted.rowCount === 0) {

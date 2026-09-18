@@ -383,7 +383,7 @@ function recoveryDatabase({ residue = false, before, fresh, settlement } = {}) {
             test_temp: false,
             postgres_connect: false,
             template1_connect: false,
-            public_usage: false,
+            public_usage: true,
             public_create: false,
           },
         ]);

@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('Offline', 'Verify', 'SchemaOffline', 'BootstrapSchema', 'CertifyAtomicity', 'WebhookHotfix', 'ResetBaseline', 'Sec2Offline')]
-    [string]$Mode = 'Offline'
+    [ValidateSet('Offline', 'Verify', 'SchemaOffline', 'BootstrapSchema', 'CertifyAtomicity', 'WebhookHotfix', 'Fresh', 'Sec2Offline')]
+    [string]$Mode = 'Offline',
+    [string]$Authorization = ''
 )
 
 Set-StrictMode -Version Latest
@@ -127,7 +128,7 @@ function Assert-PrivateConfigAcl([string]$Path) {
     }
 }
 
-function Invoke-NodeProcess([string]$Arguments, [AllowNull()][string]$StandardInput) {
+function Invoke-NodeProcess([string]$Arguments, [AllowNull()][string]$StandardInput, [int]$TimeoutMilliseconds = 0) {
     $StartInfo = [Diagnostics.ProcessStartInfo]::new()
     $StartInfo.FileName = $NodePath
     $StartInfo.Arguments = $Arguments
@@ -139,13 +140,42 @@ function Invoke-NodeProcess([string]$Arguments, [AllowNull()][string]$StandardIn
     $Process = [Diagnostics.Process]::new()
     $Process.StartInfo = $StartInfo
     $null = $Process.Start()
+    # Both ReadToEndAsync tasks MUST be started before WaitForExit. That is what drains stdout and
+    # stderr concurrently and removes the pipe deadlock a child hits when it fills one OS pipe
+    # buffer while the other stream is still being read. Do not "simplify" this back into
+    # sequential ReadToEnd() calls, and do not replace it with add_OutputDataReceived /
+    # add_ErrorDataReceived: this host is Windows PowerShell 5.1 Desktop, which cannot marshal a
+    # PowerShell scriptblock as a delegate invoked from a threadpool thread.
+    $OutTask = $Process.StandardOutput.ReadToEndAsync()
+    $ErrTask = $Process.StandardError.ReadToEndAsync()
     if ($null -ne $StandardInput) {
         $Process.StandardInput.Write($StandardInput)
         $Process.StandardInput.Close()
     }
-    $Output = $Process.StandardOutput.ReadToEnd()
-    $ErrorOutput = $Process.StandardError.ReadToEnd()
-    $Process.WaitForExit()
+    $Exited = if ($TimeoutMilliseconds -gt 0) {
+        $Process.WaitForExit($TimeoutMilliseconds)
+    }
+    else {
+        $Process.WaitForExit(); $true
+    }
+    if (-not $Exited) {
+        # Kill() only, not Kill($true): this runtime exposes no tree-kill overload. Residual caveat:
+        # a grandchild process spawned by the Node child would survive this kill.
+        try { $Process.Kill() } catch {}
+        # Bounded 2s drain, after the kill has closed the pipes: the operator gets whatever the child
+        # already wrote on the one path where the database may be mid-rebuild. NEVER $OutTask.Result
+        # or an argument-less Wait() here -- an unbounded wait is exactly the hang this timeout
+        # exists to escape. Each is wrapped so a faulted task cannot mask the throw below.
+        try {
+            if ($OutTask.Wait(2000) -and $OutTask.Result) { [Console]::Out.Write($OutTask.Result) }
+        } catch {}
+        try {
+            if ($ErrTask.Wait(2000) -and $ErrTask.Result) { [Console]::Error.Write($ErrTask.Result) }
+        } catch {}
+        throw 'The Fresh rebuild process exceeded its bounded execution window and was terminated.'
+    }
+    $Output = $OutTask.Result
+    $ErrorOutput = $ErrTask.Result
     if ($Process.ExitCode -ne 0) {
         if ($ErrorOutput) { [Console]::Error.Write($ErrorOutput) }
         throw "Focused Node check failed with exit code $($Process.ExitCode)."
@@ -205,6 +235,17 @@ function Get-DevIdentity {
 
 Assert-SupportedLaunch
 
+# SEC2_FRESH_AUTHORIZED must only ever be set for the lifetime of one launching process. It must
+# NEVER be persisted with setx or [Environment]::SetEnvironmentVariable(..., 'User'/'Machine'): a
+# persisted variable is inherited by every new process on the box and would permanently satisfy this
+# half of the gate, leaving the per-invocation -Authorization token as the only remaining barrier.
+if ($Mode -eq 'Fresh') {
+    if ($Authorization -cne 'SEC2-FRESH-AUTHORIZED' -or
+        [Environment]::GetEnvironmentVariable('SEC2_FRESH_AUTHORIZED', 'Process') -cne '1') {
+        throw 'Authorization rejected.'
+    }
+}
+
 if ($Mode -eq 'Sec2Offline') {
     Invoke-NodeProcess "--test `"$Sec2TestPath`"" $null
     Write-Output 'SEC2-B Offline mode passed; no configuration, PostgreSQL, application, runtime storage, or network was accessed.'
@@ -236,12 +277,12 @@ Assert-NoReparseAncestor $PrivateConfig.SECURITY_TEST_ROOT
 Invoke-NodeProcess "`"$HelperPath`" preflight" $PrivateConfigText
 
 $MigratorPassword = $null
-if ($Mode -in @('BootstrapSchema', 'CertifyAtomicity', 'WebhookHotfix', 'ResetBaseline')) {
+if ($Mode -in @('BootstrapSchema', 'CertifyAtomicity', 'WebhookHotfix', 'Fresh')) {
     $MigratorPassword = Read-PrivateMigratorPassword
 }
 
 $DevBefore = $null
-if ($Mode -in @('CertifyAtomicity', 'WebhookHotfix', 'ResetBaseline')) {
+if ($Mode -in @('CertifyAtomicity', 'WebhookHotfix', 'Fresh')) {
     $DevBefore = Get-DevIdentity
 }
 
@@ -277,7 +318,7 @@ try {
         $SchemaMode = if ($Mode -eq 'CertifyAtomicity') {
             'certify'
         }
-        elseif ($Mode -eq 'ResetBaseline') {
+        elseif ($Mode -eq 'Fresh') {
             'reset'
         }
         else {
@@ -288,7 +329,14 @@ try {
             migratorPassword = $MigratorPassword
         }
         try {
-            Invoke-NodeProcess "`"$SchemaHelperPath`" $SchemaMode" $BootstrapInput
+            if ($Mode -eq 'Fresh') {
+                # 3 min: comfortably above the ~30-70s estimate, and well under the SQL-level 120s
+                # statement_timeout plus connect/verify overhead. Only this call site is bounded.
+                Invoke-NodeProcess "`"$SchemaHelperPath`" $SchemaMode $Authorization" $BootstrapInput -TimeoutMilliseconds 180000
+            }
+            else {
+                Invoke-NodeProcess "`"$SchemaHelperPath`" $SchemaMode" $BootstrapInput
+            }
         }
         finally {
             $BootstrapInput = $null

@@ -28,6 +28,7 @@ $LauncherStdinMilliseconds = 10000
 $PostgresShutdownMilliseconds = 40000
 $FinalHandoffReserveMilliseconds = 45000
 $MaximumConfigBytes = 65536
+$RecoveryNodeInitializationMilliseconds = 60000
 $PowerShellPath = Join-Path $PSHOME 'powershell.exe'
 $StartupState = 'NOT_STARTED'
 $CandidatePid = $null
@@ -52,8 +53,20 @@ $PowerShellStageFailures = @{
     LIVE_PREFLIGHT = @('LIVE_PREFLIGHT_FAILED', 'Live preflight failed')
     POSTGRES_START = @('POSTGRES_START_FAILED', 'Isolated PostgreSQL startup failed')
     POSTGRES_VERIFY = @('POSTGRES_VERIFICATION_FAILED', 'Isolated PostgreSQL verification failed')
-    LAUNCHER_STDIN = @('LAUNCHER_INPUT_INVALID', 'Live launcher input was rejected')
+    LAUNCHER_STDIN = @('LAUNCHER_STDIN_FAILED', 'Launcher input delivery failed')
     POSTGRES_SHUTDOWN = @('SHUTDOWN_FAILED', 'Verified isolated-cluster shutdown failed')
+}
+$LivePreflightFailures = @{
+    BLOCKED_ENVIRONMENT = @('LIVE_PREFLIGHT_BLOCKED_ENVIRONMENT', 'Live preflight rejected execution')
+    APPROVED_EXECUTABLE = @('LIVE_PREFLIGHT_APPROVED_EXECUTABLE_UNAVAILABLE', 'Live preflight rejected execution')
+    CONFIG_FILE = @('LIVE_PREFLIGHT_CONFIG_FILE_REJECTED', 'Live preflight rejected execution')
+    CONFIG_PERMISSIONS = @('LIVE_PREFLIGHT_CONFIG_PERMISSIONS_REJECTED', 'Live preflight rejected execution')
+    CONFIG_CONTENT = @('LIVE_PREFLIGHT_CONFIG_CONTENT_REJECTED', 'Live preflight rejected execution')
+    CLUSTER_PATH = @('LIVE_PREFLIGHT_CLUSTER_PATH_REJECTED', 'Live preflight rejected execution')
+    EXISTING_PID = @('LIVE_PREFLIGHT_EXISTING_PID', 'Live preflight rejected execution')
+    PORT_NOT_AVAILABLE = @('LIVE_PREFLIGHT_PORT_NOT_AVAILABLE', 'Live preflight rejected execution')
+    SUPERVISION = @('LIVE_PREFLIGHT_SUPERVISION_FAILED', 'Live preflight probe execution failed')
+    INTERNAL = @('LIVE_PREFLIGHT_FAILED', 'Live preflight failed')
 }
 
 $StageSinkTypeDefinition = @'
@@ -75,9 +88,11 @@ public sealed class Sec2StageSink : Stream
     private readonly StringBuilder line = new StringBuilder(64);
     private int lastIndex = -1;
     private bool dropping;
+    private bool nodeInitializationMarkerReceived;
     private string stage = "";
     private long receivedUtcTicks;
 
+    public bool NodeInitializationMarkerReceived { get { lock (gate) { return nodeInitializationMarkerReceived; } } }
     public string Stage { get { lock (gate) { return stage; } } }
     public long ReceivedUtcTicks { get { lock (gate) { return receivedUtcTicks; } } }
     public override bool CanRead { get { return false; } }
@@ -122,6 +137,7 @@ public sealed class Sec2StageSink : Stream
         string candidate = record.Substring(prefix.Length);
         int index = Array.IndexOf(Stages, candidate);
         if (index <= lastIndex) return;
+        if (index == 0) nodeInitializationMarkerReceived = true;
         lastIndex = index;
         stage = candidate;
         receivedUtcTicks = DateTime.UtcNow.Ticks;
@@ -142,20 +158,26 @@ $ExpectedConfig = @{
 }
 $RequiredKeys = @($ExpectedConfig.Keys) + 'SECURITY_TEST_DB_PASSWORD'
 
-function New-SanitizedResult([string]$Code, [string]$Message) {
+function New-SanitizedResult(
+    [string]$Code,
+    [string]$Message,
+    [ValidateSet('Live', 'Recovery')]
+    [string]$RequestedMode
+) {
     return [ordered]@{
         schemaVersion = 'sec2-auth-result-v1'
-        mode = 'SEC2-C2B'
+        mode = if ($RequestedMode -ceq 'Recovery') { 'SEC2-BASELINE-RECOVERY' } else { 'SEC2-C2B' }
         outcome = 'ABORT'
         target = [ordered]@{ host = '127.0.0.1'; port = 55432; database = 'cosmic_beauty_test' }
         deadline = [ordered]@{ expired = $false; containmentGraceUsed = $false }
         scenarios = @()
         timing = [ordered]@{ classification = 'MANUAL_REVIEW_REQUIRED' }
-        lifecycle = [ordered]@{
+        lifecycle = [pscustomobject][ordered]@{
             poolDrained = $false
             cleanup = [ordered]@{ attempted = $false; state = 'NOT_STARTED'; baselineRestored = $null }
             freshVerification = 'NOT_RUN'
             shutdown = 'PENDING'
+            nodeInitializationMarkerReceived = $false
             lastStage = 'AUTHORIZED'
             stageResult = 'FAILED'
             stageElapsedMs = 0
@@ -170,15 +192,23 @@ function New-SanitizedResult([string]$Code, [string]$Message) {
     }
 }
 
+function Get-NodeInitializationBudget(
+    [ValidateSet('Live', 'Recovery')]
+    [string]$RequestedMode
+) {
+    if ($RequestedMode -ceq 'Recovery') { return $RecoveryNodeInitializationMilliseconds }
+    return [int]$NodeStageBudgets.NODE_INITIALIZATION
+}
+
 function Assert-SupportedLaunch {
     foreach ($Name in [Environment]::GetEnvironmentVariables('Process').Keys) {
         if (($Name -match '^(DB_|TEST_DB_|PG)' -or $Name -in @('DATABASE_URL', 'NODE_OPTIONS', 'NODE_PATH')) -and
             -not [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($Name, 'Process'))) {
-            throw 'The launcher environment contains a rejected redirect variable.'
+            throw (New-LivePreflightException 'BLOCKED_ENVIRONMENT')
         }
     }
     if (-not (Test-Path -LiteralPath $NodePath -PathType Leaf)) {
-        throw 'The approved Node executable is unavailable.'
+        throw (New-LivePreflightException 'APPROVED_EXECUTABLE')
     }
 }
 
@@ -188,47 +218,63 @@ function ConvertFrom-DedicatedConfig([string]$Text) {
         $Line = $SourceLine.Trim()
         if (-not $Line -or $Line.StartsWith('#')) { continue }
         $Separator = $Line.IndexOf('=')
-        if ($Separator -lt 1) { throw 'Malformed dedicated configuration.' }
+        if ($Separator -lt 1) { throw (New-LivePreflightException 'CONFIG_CONTENT') }
         $Key = $Line.Substring(0, $Separator).Trim()
         $Value = $Line.Substring($Separator + 1).Trim()
         if ($Key -notmatch '^[A-Z][A-Z0-9_]*$' -or $RequiredKeys -notcontains $Key -or $Config.ContainsKey($Key) -or
-            [string]::IsNullOrWhiteSpace($Value)) { throw 'Dedicated configuration was rejected.' }
+            [string]::IsNullOrWhiteSpace($Value)) { throw (New-LivePreflightException 'CONFIG_CONTENT') }
         $Config[$Key] = $Value
     }
     foreach ($Key in $RequiredKeys) {
-        if (-not $Config.ContainsKey($Key)) { throw 'Dedicated configuration was rejected.' }
+        if (-not $Config.ContainsKey($Key)) { throw (New-LivePreflightException 'CONFIG_CONTENT') }
     }
     foreach ($Entry in $ExpectedConfig.GetEnumerator()) {
-        if ($Config[$Entry.Key] -cne $Entry.Value) { throw 'Dedicated configuration target mismatch.' }
+        if ($Config[$Entry.Key] -cne $Entry.Value) { throw (New-LivePreflightException 'CONFIG_CONTENT') }
     }
     if ($Config.SECURITY_TEST_DB_PASSWORD.StartsWith('replace_with_')) {
-        throw 'Dedicated configuration contains a placeholder.'
+        throw (New-LivePreflightException 'CONFIG_CONTENT')
     }
     return $Config
 }
 
-function Assert-NoReparseAncestor([string]$Target) {
-    $Current = [IO.Path]::GetFullPath($Target)
-    while ($Current) {
-        if (Test-Path -LiteralPath $Current) {
-            $Item = Get-Item -LiteralPath $Current -Force
-            if (($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-                throw 'A reparse-point ancestor was rejected.'
+function Assert-NoReparseAncestor(
+    [string]$Target,
+    [ValidateSet('CONFIG_FILE', 'CLUSTER_PATH')]
+    [string]$Reason
+) {
+    try {
+        $Current = [IO.Path]::GetFullPath($Target)
+        while ($Current) {
+            if (Test-Path -LiteralPath $Current) {
+                $Item = Get-Item -LiteralPath $Current -Force
+                if (($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                    throw (New-LivePreflightException $Reason)
+                }
             }
+            $Parent = [IO.Directory]::GetParent($Current)
+            if ($null -eq $Parent) { break }
+            $Current = $Parent.FullName
         }
-        $Parent = [IO.Directory]::GetParent($Current)
-        if ($null -eq $Parent) { break }
-        $Current = $Parent.FullName
+    }
+    catch {
+        if ($_.Exception.Data['SEC2_CODE']) { throw }
+        throw (New-LivePreflightException $Reason)
     }
 }
 
 function Assert-PrivateConfigAcl([string]$Path) {
-    foreach ($Rule in (Get-Acl -LiteralPath $Path).Access) {
-        $Sid = $Rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
-        $CanRead = ($Rule.FileSystemRights -band [Security.AccessControl.FileSystemRights]::ReadData) -ne 0
-        if ($Rule.AccessControlType -eq 'Allow' -and $CanRead -and $Sid -in @('S-1-1-0', 'S-1-5-11', 'S-1-5-32-545')) {
-            throw 'The private configuration ACL was rejected.'
+    try {
+        foreach ($Rule in (Get-Acl -LiteralPath $Path).Access) {
+            $Sid = $Rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
+            $CanRead = ($Rule.FileSystemRights -band [Security.AccessControl.FileSystemRights]::ReadData) -ne 0
+            if ($Rule.AccessControlType -eq 'Allow' -and $CanRead -and $Sid -in @('S-1-1-0', 'S-1-5-11', 'S-1-5-32-545')) {
+                throw (New-LivePreflightException 'CONFIG_PERMISSIONS')
+            }
         }
+    }
+    catch {
+        if ($_.Exception.Data['SEC2_CODE']) { throw }
+        throw (New-LivePreflightException 'CONFIG_PERMISSIONS')
     }
 }
 
@@ -246,7 +292,11 @@ function Read-PrivateMigratorPassword {
 }
 
 function Assert-BeforeDeadline([DateTimeOffset]$Deadline) {
-    if ([DateTimeOffset]::UtcNow -ge $Deadline) { throw 'The parent deadline expired.' }
+    if ([DateTimeOffset]::UtcNow -ge $Deadline) {
+        $Exception = [TimeoutException]::new('The parent deadline expired.')
+        $Exception.Data['SEC2_DEADLINE_EXPIRED'] = $true
+        throw $Exception
+    }
 }
 
 function Get-RemainingMilliseconds([DateTimeOffset]$Deadline) {
@@ -259,6 +309,15 @@ function New-StageException([string]$Stage, [string]$Code, [string]$Message, [st
     $Exception.Data['SEC2_CODE'] = $Code
     $Exception.Data['SEC2_RESULT'] = $Result
     return $Exception
+}
+
+function New-LivePreflightException(
+    [ValidateSet('BLOCKED_ENVIRONMENT', 'APPROVED_EXECUTABLE', 'CONFIG_FILE', 'CONFIG_PERMISSIONS',
+        'CONFIG_CONTENT', 'CLUSTER_PATH', 'EXISTING_PID', 'PORT_NOT_AVAILABLE', 'SUPERVISION', 'INTERNAL')]
+    [string]$Reason
+) {
+    $Failure = $LivePreflightFailures[$Reason]
+    return New-StageException 'LIVE_PREFLIGHT' $Failure[0] $Failure[1] 'FAILED'
 }
 
 function Start-OperationalPhase(
@@ -373,7 +432,28 @@ function Start-SupervisedProcess(
 
     $Process = [Diagnostics.Process]::new()
     $Process.StartInfo = $StartInfo
-    $null = $Process.Start()
+    # Process.Start builds the StandardInput StreamWriter from Console.InputEncoding and sets
+    # AutoFlush on it; that setter flushes immediately, so the encoding's preamble reaches the
+    # pipe before any record is written. Under a UTF-8 console code page (chcp 65001) the
+    # preamble is a 3-byte BOM, which would prefix the first LF-delimited record and break exact
+    # framing. .NET Framework has no StandardInputEncoding, so the writer's encoding can only be
+    # chosen by what Console.InputEncoding holds across Start. Swap to a preamble-free encoding
+    # for that call and restore it immediately; only done when the host encoding actually carries
+    # a preamble, so ordinary code pages are untouched. No retry and no grace period is added:
+    # a failure to swap or restore propagates and the launch fails closed.
+    $PreviousInputEncoding = [Console]::InputEncoding
+    if ($RedirectInput -and $PreviousInputEncoding.GetPreamble().Length -gt 0) {
+        try {
+            [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
+            $null = $Process.Start()
+        }
+        finally {
+            [Console]::InputEncoding = $PreviousInputEncoding
+        }
+    }
+    else {
+        $null = $Process.Start()
+    }
     $StageSink = if ($OutputMode -eq 'Node') { [Sec2StageSink]::new() } else { $null }
     $OutputTask = if ($OutputMode -in @('Capture', 'Node')) {
         $Process.StandardOutput.ReadToEndAsync()
@@ -472,44 +552,101 @@ function Invoke-LivePreflight([DateTimeOffset]$PhaseDeadline) {
     $PostgresLiteral = $PostgresPath.Replace("'", "''")
     $PidLiteral = (Join-Path $ClusterData 'postmaster.pid').Replace("'", "''")
     $Probe = @"
-`$ok = (Test-Path -LiteralPath '$ConfigLiteral' -PathType Leaf) -and
-      ((Get-Item -LiteralPath '$ConfigLiteral').Length -le $MaximumConfigBytes) -and
-      (Test-Path -LiteralPath '$NodeLiteral' -PathType Leaf) -and
-      (Test-Path -LiteralPath '$PgCtlLiteral' -PathType Leaf) -and
-      (Test-Path -LiteralPath '$PostgresLiteral' -PathType Leaf) -and
-      -not (Test-Path -LiteralPath '$PidLiteral' -PathType Leaf) -and
-      -not ([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners().Where({ `$_.Port -eq $ExpectedPort }, 'First'))
-if (`$ok) { [Console]::Out.Write('SEC2_PREFLIGHT_OK') } else { exit 1 }
+`$reason = if (-not (Test-Path -LiteralPath '$ConfigLiteral' -PathType Leaf) -or
+    (Get-Item -LiteralPath '$ConfigLiteral').Length -gt $MaximumConfigBytes) { 'CONFIG_FILE' }
+elseif (-not (Test-Path -LiteralPath '$NodeLiteral' -PathType Leaf) -or
+    -not (Test-Path -LiteralPath '$PgCtlLiteral' -PathType Leaf) -or
+    -not (Test-Path -LiteralPath '$PostgresLiteral' -PathType Leaf)) { 'APPROVED_EXECUTABLE' }
+elseif (Test-Path -LiteralPath '$PidLiteral' -PathType Leaf) { 'EXISTING_PID' }
+elseif ([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners().Where({ `$_.Port -eq $ExpectedPort }, 'First')) { 'PORT_NOT_AVAILABLE' }
+else { `$null }
+if (`$null -eq `$reason) { [Console]::Out.Write('SEC2_PREFLIGHT_OK') }
+else { [Console]::Out.Write("SEC2_PREFLIGHT_REJECTED:`$reason"); exit 1 }
 "@
     $EncodedProbe = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Probe))
-    $Child = Start-SupervisedProcess $PowerShellPath "-NoProfile -NonInteractive -EncodedCommand $EncodedProbe" 'Capture' $false $PhaseDeadline
-    $Status = Complete-SupervisedProcess $Child $PhaseDeadline $PhaseDeadline $false
-    return $Status.exited -and $Status.streamsDrained -and $Status.exitCode -eq 0 -and
-        $Child.outputTask.Status -eq [Threading.Tasks.TaskStatus]::RanToCompletion -and
-        $Child.outputTask.Result -ceq 'SEC2_PREFLIGHT_OK'
+    try {
+        $Child = Start-SupervisedProcess $PowerShellPath "-NoProfile -NonInteractive -EncodedCommand $EncodedProbe" 'Capture' $false $PhaseDeadline
+        $Status = Complete-SupervisedProcess $Child $PhaseDeadline $PhaseDeadline $false
+    }
+    catch {
+        if ($_.Exception.Data['SEC2_DEADLINE_EXPIRED']) {
+            throw (New-StageException 'LIVE_PREFLIGHT' 'LIVE_PREFLIGHT_DEADLINE_EXPIRED' 'Live preflight exceeded its operational phase budget' 'DEADLINE_EXPIRED')
+        }
+        throw (New-LivePreflightException 'SUPERVISION')
+    }
+
+    $OutputReady = $Status.exited -and $Status.streamsDrained -and
+        $Child.outputTask.Status -eq [Threading.Tasks.TaskStatus]::RanToCompletion
+    if ($OutputReady) {
+        $Output = $Child.outputTask.Result
+        if ($Status.exitCode -eq 1 -and
+            $Output -cmatch '^SEC2_PREFLIGHT_REJECTED:(CONFIG_FILE|APPROVED_EXECUTABLE|EXISTING_PID|PORT_NOT_AVAILABLE)\z') {
+            throw (New-LivePreflightException $Matches[1])
+        }
+        if ($Status.exitCode -eq 0 -and $Output -ceq 'SEC2_PREFLIGHT_OK') {
+            if (-not $Status.timedOut) { return }
+            if ([DateTimeOffset]::UtcNow -ge $PhaseDeadline) {
+                throw (New-StageException 'LIVE_PREFLIGHT' 'LIVE_PREFLIGHT_DEADLINE_EXPIRED' 'Live preflight exceeded its operational phase budget' 'DEADLINE_EXPIRED')
+            }
+        }
+        throw (New-LivePreflightException 'SUPERVISION')
+    }
+    if (($Status.terminated -or -not $Status.exited) -and [DateTimeOffset]::UtcNow -ge $PhaseDeadline) {
+        throw (New-StageException 'LIVE_PREFLIGHT' 'LIVE_PREFLIGHT_DEADLINE_EXPIRED' 'Live preflight exceeded its operational phase budget' 'DEADLINE_EXPIRED')
+    }
+    throw (New-LivePreflightException 'SUPERVISION')
 }
 
 function Read-BoundedPrivateConfig([DateTimeOffset]$PhaseDeadline) {
     $ConfigLiteral = $ConfigPath.Replace("'", "''")
     $Probe = @"
 `$ErrorActionPreference = 'Stop'
-`$item = Get-Item -LiteralPath '$ConfigLiteral' -Force
-if (`$item.Length -le 0 -or `$item.Length -gt $MaximumConfigBytes) { exit 1 }
-`$encoding = [Text.UTF8Encoding]::new(`$false, `$true)
-`$content = [IO.File]::ReadAllText('$ConfigLiteral', `$encoding)
-if (`$encoding.GetByteCount(`$content) -gt $MaximumConfigBytes) { exit 1 }
-[Console]::Out.Write(`$content)
+try {
+    `$item = Get-Item -LiteralPath '$ConfigLiteral' -Force
+    if (`$item.Length -le 0 -or `$item.Length -gt $MaximumConfigBytes) { throw 'rejected' }
+    `$encoding = [Text.UTF8Encoding]::new(`$false, `$true)
+    `$content = [IO.File]::ReadAllText('$ConfigLiteral', `$encoding)
+    if (`$encoding.GetByteCount(`$content) -gt $MaximumConfigBytes) { throw 'rejected' }
+    [Console]::Out.Write(`$content)
+}
+catch {
+    [Console]::Out.Write('SEC2_PREFLIGHT_REJECTED:CONFIG_FILE')
+    exit 1
+}
 "@
     $EncodedProbe = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Probe))
-    $Child = Start-SupervisedProcess $PowerShellPath "-NoProfile -NonInteractive -EncodedCommand $EncodedProbe" 'Capture' $false $PhaseDeadline
-    $Status = Complete-SupervisedProcess $Child $PhaseDeadline $PhaseDeadline $false
-    if (-not $Status.exited -or $Status.timedOut -or -not $Status.streamsDrained -or $Status.exitCode -ne 0 -or
-        $Child.outputTask.Status -ne [Threading.Tasks.TaskStatus]::RanToCompletion) {
-        throw (New-StageException 'LIVE_PREFLIGHT' 'LIVE_PREFLIGHT_DEADLINE_EXPIRED' 'Live preflight exceeded its operational phase budget' 'DEADLINE_EXPIRED')
+    try {
+        $Child = Start-SupervisedProcess $PowerShellPath "-NoProfile -NonInteractive -EncodedCommand $EncodedProbe" 'Capture' $false $PhaseDeadline
+        $Status = Complete-SupervisedProcess $Child $PhaseDeadline $PhaseDeadline $false
+    }
+    catch {
+        if ($_.Exception.Data['SEC2_DEADLINE_EXPIRED']) {
+            throw (New-StageException 'LIVE_PREFLIGHT' 'LIVE_PREFLIGHT_DEADLINE_EXPIRED' 'Live preflight exceeded its operational phase budget' 'DEADLINE_EXPIRED')
+        }
+        throw (New-LivePreflightException 'SUPERVISION')
+    }
+
+    $OutputReady = $Status.exited -and $Status.streamsDrained -and
+        $Child.outputTask.Status -eq [Threading.Tasks.TaskStatus]::RanToCompletion
+    if ($OutputReady -and $Status.exitCode -eq 1 -and
+        $Child.outputTask.Result -ceq 'SEC2_PREFLIGHT_REJECTED:CONFIG_FILE') {
+        throw (New-LivePreflightException 'CONFIG_FILE')
+    }
+    if (-not $OutputReady -or $Status.exitCode -ne 0) {
+        if (($Status.terminated -or -not $Status.exited) -and [DateTimeOffset]::UtcNow -ge $PhaseDeadline) {
+            throw (New-StageException 'LIVE_PREFLIGHT' 'LIVE_PREFLIGHT_DEADLINE_EXPIRED' 'Live preflight exceeded its operational phase budget' 'DEADLINE_EXPIRED')
+        }
+        throw (New-LivePreflightException 'SUPERVISION')
+    }
+    if ($Status.timedOut) {
+        if ([DateTimeOffset]::UtcNow -ge $PhaseDeadline) {
+            throw (New-StageException 'LIVE_PREFLIGHT' 'LIVE_PREFLIGHT_DEADLINE_EXPIRED' 'Live preflight exceeded its operational phase budget' 'DEADLINE_EXPIRED')
+        }
+        throw (New-LivePreflightException 'SUPERVISION')
     }
     $Content = $Child.outputTask.Result
     if ([string]::IsNullOrWhiteSpace($Content) -or [Text.Encoding]::UTF8.GetByteCount($Content) -gt $MaximumConfigBytes) {
-        throw 'Private configuration size was rejected.'
+        throw (New-LivePreflightException 'CONFIG_FILE')
     }
     return $Content
 }
@@ -517,6 +654,7 @@ if (`$encoding.GetByteCount(`$content) -gt $MaximumConfigBytes) { exit 1 }
 function Start-StdinWrite($Child, [byte[]]$Buffer, [DateTimeOffset]$LauncherDeadline) {
     Assert-BeforeDeadline $LauncherDeadline
     $CancellationSource = [Threading.CancellationTokenSource]::new()
+    $InputStream = $Child.process.StandardInput.BaseStream
     $Remaining = Get-RemainingMilliseconds $LauncherDeadline
     if ($Remaining -le 0) {
         $CancellationSource.Dispose()
@@ -538,7 +676,9 @@ function Start-StdinWrite($Child, [byte[]]$Buffer, [DateTimeOffset]$LauncherDead
         throw 'Launcher input delivery failed.'
     }
     return [ordered]@{
+        stream = $InputStream
         writeTask = $WriteTask
+        flushTask = $null
         cancellationSource = $CancellationSource
         buffer = $Buffer
     }
@@ -546,25 +686,32 @@ function Start-StdinWrite($Child, [byte[]]$Buffer, [DateTimeOffset]$LauncherDead
 
 function Release-TerminalStdinState($State) {
     if ($null -eq $State -or -not $State.writeTask.IsCompleted) { return $false }
-    [Array]::Clear($State.buffer, 0, $State.buffer.Length)
+    if ($null -ne $State.flushTask -and -not $State.flushTask.IsCompleted) { return $false }
+    if ($null -ne $State.buffer) { [Array]::Clear($State.buffer, 0, $State.buffer.Length) }
     $State.buffer = $null
     $State.cancellationSource.Dispose()
     $State.cancellationSource = $null
     $State.writeTask = $null
+    $State.flushTask = $null
+    $State.stream = $null
     return $true
 }
 
 function Invoke-NodeChild(
     [string]$Arguments,
     [ref]$StandardInputReference,
+    [int]$NodeInitializationBudgetMilliseconds,
     [DateTimeOffset]$LauncherDeadline,
     [DateTimeOffset]$OperationalDeadline,
     [DateTimeOffset]$ContainmentDeadline
 ) {
     Assert-BeforeDeadline $OperationalDeadline
+    $EffectiveNodeStageBudgets = $NodeStageBudgets.Clone()
+    $EffectiveNodeStageBudgets.NODE_INITIALIZATION = $NodeInitializationBudgetMilliseconds
     $Child = Start-SupervisedProcess $NodePath $Arguments 'Node' $true $ContainmentDeadline
     $InputBytes = $null
     $StdinState = $null
+    $SupervisionFailure = $null
     try {
         $InputBytes = [Text.Encoding]::UTF8.GetBytes($StandardInputReference.Value + "`n")
         $StdinState = Start-StdinWrite $Child $InputBytes $LauncherDeadline
@@ -575,33 +722,143 @@ function Invoke-NodeChild(
         if ($null -ne $InputBytes) { [Array]::Clear($InputBytes, 0, $InputBytes.Length) }
         $InputBytes = $null
         $StandardInputReference.Value = $null
-        $Status = Complete-SupervisedProcess $Child $LauncherDeadline $ContainmentDeadline $false
+        $SupervisionFailure = [ordered]@{
+            code = 'LAUNCHER_STDIN_FAILED'
+            message = 'Launcher input delivery failed'
+            stage = 'LAUNCHER_STDIN'
+            result = 'FAILED'
+        }
+    }
+
+    if ($null -eq $SupervisionFailure) {
+        $WriteTerminal = Wait-BoundedTask $StdinState.writeTask $LauncherDeadline
+        $WriteStatus = $StdinState.writeTask.Status
+        $LauncherDeadlineReached = [DateTimeOffset]::UtcNow -ge $LauncherDeadline
+        $SupervisorDeadlineCancellation = $WriteStatus -eq [Threading.Tasks.TaskStatus]::Canceled -and
+            $StdinState.cancellationSource.IsCancellationRequested -and $LauncherDeadlineReached
+        $WriteSucceeded = $WriteTerminal -and $WriteStatus -eq [Threading.Tasks.TaskStatus]::RanToCompletion
+        if (-not $WriteSucceeded) {
+            $DeadlineExpired = (-not $WriteTerminal -and $LauncherDeadlineReached) -or $SupervisorDeadlineCancellation
+            $SupervisionFailure = if ($DeadlineExpired) {
+                [ordered]@{
+                    code = 'LAUNCHER_STDIN_DEADLINE_EXPIRED'
+                    message = 'Launcher input delivery exceeded its operational phase budget'
+                    stage = 'LAUNCHER_STDIN'
+                    result = 'DEADLINE_EXPIRED'
+                }
+            }
+            else {
+                [ordered]@{
+                    code = 'LAUNCHER_STDIN_FAILED'
+                    message = 'Launcher input delivery failed'
+                    stage = 'LAUNCHER_STDIN'
+                    result = 'FAILED'
+                }
+            }
+        }
+        else {
+            [Array]::Clear($StdinState.buffer, 0, $StdinState.buffer.Length)
+            $StdinState.buffer = $null
+            if ([DateTimeOffset]::UtcNow -ge $LauncherDeadline) {
+                $SupervisionFailure = [ordered]@{
+                    code = 'LAUNCHER_STDIN_DEADLINE_EXPIRED'
+                    message = 'Launcher input delivery exceeded its operational phase budget'
+                    stage = 'LAUNCHER_STDIN'
+                    result = 'DEADLINE_EXPIRED'
+                }
+            }
+            else {
+                try {
+                    $StdinState.flushTask = $StdinState.stream.FlushAsync($StdinState.cancellationSource.Token)
+                }
+                catch {
+                    $SupervisionFailure = [ordered]@{
+                        code = 'LAUNCHER_STDIN_FAILED'
+                        message = 'Launcher input delivery failed'
+                        stage = 'LAUNCHER_STDIN'
+                        result = 'FAILED'
+                    }
+                }
+            }
+        }
+    }
+
+    if ($null -eq $SupervisionFailure -and $null -ne $StdinState.flushTask) {
+        $FlushTerminal = Wait-BoundedTask $StdinState.flushTask $LauncherDeadline
+        $FlushStatus = $StdinState.flushTask.Status
+        $LauncherDeadlineReached = [DateTimeOffset]::UtcNow -ge $LauncherDeadline
+        $SupervisorDeadlineCancellation = $FlushStatus -eq [Threading.Tasks.TaskStatus]::Canceled -and
+            $StdinState.cancellationSource.IsCancellationRequested -and $LauncherDeadlineReached
+        $FlushSucceeded = $FlushTerminal -and $FlushStatus -eq [Threading.Tasks.TaskStatus]::RanToCompletion
+        if (-not $FlushSucceeded) {
+            $DeadlineExpired = (-not $FlushTerminal -and $LauncherDeadlineReached) -or $SupervisorDeadlineCancellation
+            $SupervisionFailure = if ($DeadlineExpired) {
+                [ordered]@{
+                    code = 'LAUNCHER_STDIN_DEADLINE_EXPIRED'
+                    message = 'Launcher input delivery exceeded its operational phase budget'
+                    stage = 'LAUNCHER_STDIN'
+                    result = 'DEADLINE_EXPIRED'
+                }
+            }
+            else {
+                [ordered]@{
+                    code = 'LAUNCHER_STDIN_FAILED'
+                    message = 'Launcher input delivery failed'
+                    stage = 'LAUNCHER_STDIN'
+                    result = 'FAILED'
+                }
+            }
+        }
+    }
+
+    if ($null -ne $SupervisionFailure) {
+        $Status = Complete-SupervisedProcess $Child ([DateTimeOffset]::UtcNow) $ContainmentDeadline $false
+        $ContainmentUnproven = -not $Status.exited
+        if ($null -ne $StdinState) {
+            if (-not $StdinState.writeTask.IsCompleted -and (Get-RemainingMilliseconds $ContainmentDeadline) -gt 0) {
+                $null = Wait-BoundedTask $StdinState.writeTask $ContainmentDeadline
+            }
+            if ($null -ne $StdinState.flushTask -and -not $StdinState.flushTask.IsCompleted -and
+                (Get-RemainingMilliseconds $ContainmentDeadline) -gt 0) {
+                $null = Wait-BoundedTask $StdinState.flushTask $ContainmentDeadline
+            }
+            if (-not (Release-TerminalStdinState $StdinState)) { $ContainmentUnproven = $true }
+            $StdinState = $null
+        }
+        $LauncherStarted = $LauncherDeadline.AddMilliseconds(-$LauncherStdinMilliseconds)
         return [ordered]@{
             output = ''
             exitCode = $Status.exitCode
             graceUsed = ([DateTimeOffset]::UtcNow -ge $OperationalDeadline)
             terminated = $Status.terminated
-            containmentUnproven = -not $Status.exited
-            lastStage = 'NODE_INITIALIZATION'
+            containmentUnproven = $ContainmentUnproven
+            nodeInitializationMarkerReceived = $Child.stageSink.NodeInitializationMarkerReceived
+            supervisionFailure = $SupervisionFailure
+            lastStage = 'LAUNCHER_STDIN'
             stageTimedOut = $null
-            stageElapsedMs = 0
+            stageElapsedMs = [Math]::Min($LauncherStdinMilliseconds, [Math]::Max(0, [int][Math]::Floor(([DateTimeOffset]::UtcNow - $LauncherStarted).TotalMilliseconds)))
         }
     }
 
-    $WriteTerminal = Wait-BoundedTask $StdinState.writeTask $LauncherDeadline
-    $WriteSucceeded = $WriteTerminal -and $StdinState.writeTask.Status -eq [Threading.Tasks.TaskStatus]::RanToCompletion
-    if ($WriteTerminal -and (Release-TerminalStdinState $StdinState)) { $StdinState = $null }
+    if (-not (Release-TerminalStdinState $StdinState)) { throw 'Launcher input delivery failed.' }
+    $StdinState = $null
 
     $LastStage = 'NODE_INITIALIZATION'
     $StageStarted = [DateTimeOffset]::UtcNow
     $StageTimedOut = $null
+    $StageTransportFailed = $false
     while (-not $Child.process.HasExited) {
         $Observed = $Child.stageSink.Stage
-        if ($Observed -and $Observed -cne $LastStage -and $NodeStageBudgets.ContainsKey($Observed)) {
+        if ($Observed -and $Observed -cne $LastStage -and $EffectiveNodeStageBudgets.ContainsKey($Observed)) {
             $LastStage = $Observed
             $StageStarted = [DateTimeOffset]::new($Child.stageSink.ReceivedUtcTicks, [TimeSpan]::Zero)
         }
-        $StageDeadline = $StageStarted.AddMilliseconds([int]$NodeStageBudgets[$LastStage])
+        if ($Child.errorTask.IsCompleted) {
+            if ($Child.process.HasExited) { break }
+            $StageTransportFailed = $true
+            break
+        }
+        $StageDeadline = $StageStarted.AddMilliseconds([int]$EffectiveNodeStageBudgets[$LastStage])
         $Now = [DateTimeOffset]::UtcNow
         if ($Now -ge $StageDeadline) {
             $StageTimedOut = $LastStage
@@ -613,7 +870,16 @@ function Invoke-NodeChild(
         if ($PollDeadline -gt $OperationalDeadline) { $PollDeadline = $OperationalDeadline }
         $null = Wait-BoundedProcess $Child.process $PollDeadline
     }
-    if ($null -ne $StageTimedOut) {
+    if ($StageTransportFailed) {
+        $SupervisionFailure = [ordered]@{
+            code = 'NODE_STAGE_TRANSPORT_FAILED'
+            message = 'Node lifecycle stage transport failed'
+            stage = $LastStage
+            result = 'FAILED'
+        }
+        $Status = Complete-SupervisedProcess $Child ([DateTimeOffset]::UtcNow) $ContainmentDeadline $false
+    }
+    elseif ($null -ne $StageTimedOut) {
         $TerminationRequested = $false
         if (-not $Child.process.HasExited) {
             try {
@@ -637,7 +903,7 @@ function Invoke-NodeChild(
     else {
         $Status = Complete-SupervisedProcess $Child $OperationalDeadline $ContainmentDeadline $false
         $Observed = $Child.stageSink.Stage
-        if ($Observed -and $Observed -cne $LastStage -and $NodeStageBudgets.ContainsKey($Observed)) {
+        if ($Observed -and $Observed -cne $LastStage -and $EffectiveNodeStageBudgets.ContainsKey($Observed)) {
             $LastStage = $Observed
             $StageStarted = [DateTimeOffset]::new($Child.stageSink.ReceivedUtcTicks, [TimeSpan]::Zero)
         }
@@ -668,9 +934,11 @@ function Invoke-NodeChild(
         graceUsed = ([DateTimeOffset]::UtcNow -ge $OperationalDeadline)
         terminated = $Status.terminated
         containmentUnproven = $ContainmentUnproven -or -not $Status.exited
+        nodeInitializationMarkerReceived = $Child.stageSink.NodeInitializationMarkerReceived
+        supervisionFailure = $SupervisionFailure
         lastStage = $LastStage
         stageTimedOut = $StageTimedOut
-        stageElapsedMs = [Math]::Min([int]$NodeStageBudgets[$LastStage], [Math]::Max(0, [int][Math]::Floor(([DateTimeOffset]::UtcNow - $StageStarted).TotalMilliseconds)))
+        stageElapsedMs = [Math]::Min([int]$EffectiveNodeStageBudgets[$LastStage], [Math]::Max(0, [int][Math]::Floor(([DateTimeOffset]::UtcNow - $StageStarted).TotalMilliseconds)))
     }
 }
 
@@ -680,7 +948,7 @@ if ($Mode -eq 'Offline') {
     exit $LASTEXITCODE
 }
 
-$Report = New-SanitizedResult 'LAUNCHER_INPUT_INVALID' 'Live launcher input was rejected'
+$Report = New-SanitizedResult 'LAUNCHER_INPUT_INVALID' 'Live launcher input was rejected' $Mode
 $OperationalDeadline = $null
 $ContainmentDeadline = $null
 $ConfigText = $null
@@ -698,33 +966,44 @@ try {
     if ($Authorization -cne $ExpectedAuthorization -or [Environment]::GetEnvironmentVariable($AuthorizationEnvironment, 'Process') -cne '1') {
         throw 'Authorization rejected.'
     }
+    $NodeInitializationBudgetMilliseconds = Get-NodeInitializationBudget $Mode
     $MigratorPassword = Read-PrivateMigratorPassword
     $OperationalDeadline = [DateTimeOffset]::UtcNow.AddMilliseconds($OverallLimitMilliseconds)
     $ContainmentDeadline = $OperationalDeadline.AddMilliseconds($ContainmentGraceMilliseconds)
 
     $PreflightDeadline = Start-OperationalPhase 'LIVE_PREFLIGHT' $LivePreflightMilliseconds 0 'LIVE_PREFLIGHT_DEADLINE_EXPIRED' 'Live preflight exceeded its operational phase budget' $OperationalDeadline
-    Add-Type -TypeDefinition $StageSinkTypeDefinition
-    Assert-SupportedLaunch
-    if (-not (Invoke-LivePreflight $PreflightDeadline)) {
-        throw (New-StageException 'LIVE_PREFLIGHT' 'LIVE_PREFLIGHT_DEADLINE_EXPIRED' 'Live preflight exceeded its operational phase budget' 'FAILED')
+    try {
+        Add-Type -TypeDefinition $StageSinkTypeDefinition
+        Assert-SupportedLaunch
+        Invoke-LivePreflight $PreflightDeadline
+        Assert-BeforeDeadline $PreflightDeadline
+        Assert-NoReparseAncestor $ConfigPath 'CONFIG_FILE'
+        Assert-PrivateConfigAcl $ConfigPath
+        Assert-BeforeDeadline $PreflightDeadline
+        $ConfigText = Read-BoundedPrivateConfig $PreflightDeadline
+        Assert-BeforeDeadline $PreflightDeadline
+        $Config = ConvertFrom-DedicatedConfig $ConfigText
+        Assert-NoReparseAncestor $ClusterData 'CLUSTER_PATH'
+        Assert-NoReparseAncestor $Config.SECURITY_TEST_ROOT 'CLUSTER_PATH'
+        if (Test-PidFilePresent $PreflightDeadline) {
+            throw (New-LivePreflightException 'EXISTING_PID')
+        }
+        if (-not (Test-PortAvailable $PreflightDeadline)) {
+            throw (New-LivePreflightException 'PORT_NOT_AVAILABLE')
+        }
+        Assert-BeforeDeadline $PreflightDeadline
+        if (-not (Test-Path -LiteralPath $PgCtlPath -PathType Leaf) -or
+            -not (Test-Path -LiteralPath $PostgresPath -PathType Leaf) -or
+            -not (Test-Path -LiteralPath $PowerShellPath -PathType Leaf)) {
+            throw (New-LivePreflightException 'APPROVED_EXECUTABLE')
+        }
     }
-    Assert-BeforeDeadline $PreflightDeadline
-    Assert-NoReparseAncestor $ConfigPath
-    Assert-PrivateConfigAcl $ConfigPath
-    Assert-BeforeDeadline $PreflightDeadline
-    $ConfigText = Read-BoundedPrivateConfig $PreflightDeadline
-    Assert-BeforeDeadline $PreflightDeadline
-    $Config = ConvertFrom-DedicatedConfig $ConfigText
-    Assert-NoReparseAncestor $ClusterData
-    Assert-NoReparseAncestor $Config.SECURITY_TEST_ROOT
-    if (-not (Test-PortAvailable $PreflightDeadline) -or (Test-PidFilePresent $PreflightDeadline)) {
-        throw 'The isolated target is not initially stopped.'
-    }
-    Assert-BeforeDeadline $PreflightDeadline
-    if (-not (Test-Path -LiteralPath $PgCtlPath -PathType Leaf) -or
-        -not (Test-Path -LiteralPath $PostgresPath -PathType Leaf) -or
-        -not (Test-Path -LiteralPath $PowerShellPath -PathType Leaf)) {
-        throw 'Approved PostgreSQL executables are unavailable.'
+    catch {
+        if ($_.Exception.Data['SEC2_CODE']) { throw }
+        if ($_.Exception.Data['SEC2_DEADLINE_EXPIRED']) {
+            throw (New-StageException 'LIVE_PREFLIGHT' 'LIVE_PREFLIGHT_DEADLINE_EXPIRED' 'Live preflight exceeded its operational phase budget' 'DEADLINE_EXPIRED')
+        }
+        throw (New-LivePreflightException 'INTERNAL')
     }
     Complete-OperationalPhase
 
@@ -767,27 +1046,34 @@ try {
     $Config = $null
     $MigratorPassword = $null
     $NodeMode = if ($Mode -eq 'Recovery') { 'recovery' } else { 'live' }
-    $Child = Invoke-NodeChild "`"$LauncherPath`" $NodeMode $Authorization" ([ref]$InputObject) $LauncherDeadline $OperationalDeadline $ContainmentDeadline
+    $Child = Invoke-NodeChild "`"$LauncherPath`" $NodeMode $Authorization" ([ref]$InputObject) $NodeInitializationBudgetMilliseconds $LauncherDeadline $OperationalDeadline $ContainmentDeadline
     if ($Child.containmentUnproven) { $ForceContainmentUnproven = $true }
-    if ($null -ne $Child.stageTimedOut) {
+    if ($null -ne $Child.supervisionFailure) {
+        $Report = New-SanitizedResult $Child.supervisionFailure.code $Child.supervisionFailure.message $Mode
+        $Report.outcome = 'INCONCLUSIVE'
+        $Report.lifecycle.lastStage = $Child.supervisionFailure.stage
+        $Report.lifecycle.stageResult = $Child.supervisionFailure.result
+        $Report.lifecycle.stageElapsedMs = $Child.stageElapsedMs
+    }
+    elseif ($null -ne $Child.stageTimedOut) {
         $TimeoutCode = if ($Child.stageTimedOut -ceq 'FIXTURE_CREATION') {
             'FIXTURE_CREATION_TIMEOUT'
         }
         else { "$($Child.stageTimedOut)_DEADLINE_EXPIRED" }
-        $Report = New-SanitizedResult $TimeoutCode 'A Node lifecycle stage exceeded its operational phase budget'
+        $Report = New-SanitizedResult $TimeoutCode 'A Node lifecycle stage exceeded its operational phase budget' $Mode
         $Report.outcome = 'INCONCLUSIVE'
         $Report.lifecycle.lastStage = $Child.lastStage
         $Report.lifecycle.stageResult = 'DEADLINE_EXPIRED'
         $Report.lifecycle.stageElapsedMs = $Child.stageElapsedMs
     }
     elseif ($Child.terminated) {
-        $Report = New-SanitizedResult 'NODE_CHILD_TERMINATED' 'The authentication child process was terminated'
+        $Report = New-SanitizedResult 'NODE_CHILD_TERMINATED' 'The authentication child process was terminated' $Mode
         $Report.lifecycle.lastStage = $Child.lastStage
         $Report.lifecycle.stageResult = 'FAILED'
         $Report.lifecycle.stageElapsedMs = $Child.stageElapsedMs
     }
     elseif ($Child.exitCode -ne 0) {
-        $Report = New-SanitizedResult 'NODE_CHILD_FAILED' 'The authentication child process failed'
+        $Report = New-SanitizedResult 'NODE_CHILD_FAILED' 'The authentication child process failed' $Mode
         $Report.lifecycle.lastStage = $Child.lastStage
         $Report.lifecycle.stageResult = 'FAILED'
         $Report.lifecycle.stageElapsedMs = $Child.stageElapsedMs
@@ -795,12 +1081,13 @@ try {
     else {
         try { $Report = $Child.output | ConvertFrom-Json -ErrorAction Stop }
         catch {
-            $Report = New-SanitizedResult 'NODE_CHILD_FAILED' 'The authentication child process failed'
+            $Report = New-SanitizedResult 'NODE_CHILD_FAILED' 'The authentication child process failed' $Mode
             $Report.lifecycle.lastStage = $Child.lastStage
             $Report.lifecycle.stageResult = 'FAILED'
             $Report.lifecycle.stageElapsedMs = $Child.stageElapsedMs
         }
     }
+    $Report.lifecycle | Add-Member -NotePropertyName nodeInitializationMarkerReceived -NotePropertyValue $Child.nodeInitializationMarkerReceived -Force
     if ($Child.graceUsed) {
         $ContainmentGraceUsed = $true
         $Report.deadline.expired = $true
@@ -811,26 +1098,34 @@ try {
 catch {
     $StageCode = $_.Exception.Data['SEC2_CODE']
     if ($StageCode) {
-        $Report = New-SanitizedResult ([string]$StageCode) ([string]$_.Exception.Message)
+        $Report = New-SanitizedResult ([string]$StageCode) ([string]$_.Exception.Message) $Mode
         $Report.outcome = 'INCONCLUSIVE'
         $Report.lifecycle.lastStage = [string]$_.Exception.Data['SEC2_STAGE']
         $Report.lifecycle.stageResult = [string]$_.Exception.Data['SEC2_RESULT']
         Complete-OperationalPhase $Report.lifecycle.stageResult
     }
     elseif ($null -ne $OperationalDeadline -and [DateTimeOffset]::UtcNow -ge $OperationalDeadline) {
-        $Report = New-SanitizedResult 'PARENT_DEADLINE_EXPIRED' 'The parent deadline expired'
+        $Report = New-SanitizedResult 'PARENT_DEADLINE_EXPIRED' 'The parent deadline expired' $Mode
         $Report.outcome = 'INCONCLUSIVE'
         $Report.deadline.expired = $true
     }
     elseif ($CurrentPhaseStage -and $PowerShellStageFailures.ContainsKey($CurrentPhaseStage)) {
         $Failure = $PowerShellStageFailures[$CurrentPhaseStage]
-        $Report = New-SanitizedResult $Failure[0] $Failure[1]
+        $Report = New-SanitizedResult $Failure[0] $Failure[1] $Mode
         $Report.outcome = 'INCONCLUSIVE'
         $Report.lifecycle.lastStage = $CurrentPhaseStage
         Complete-OperationalPhase 'FAILED'
     }
 }
 finally {
+    $FailedLifecycle = if ($Report.outcome -cne 'PASS') {
+        [ordered]@{
+            lastStage = $Report.lifecycle.lastStage
+            stageResult = $Report.lifecycle.stageResult
+            stageElapsedMs = $Report.lifecycle.stageElapsedMs
+        }
+    }
+    else { $null }
     $InputObject = $null
     $MigratorPassword = $null
     $ConfigText = $null
@@ -918,10 +1213,15 @@ finally {
     }
     if ($ContainmentGraceUsed) { $Report.deadline.containmentGraceUsed = $true }
     $Report.lifecycle.shutdown = $StartupState
-    if ($StartupState -eq 'STOPPED') {
+    if ($StartupState -eq 'STOPPED' -and $Report.outcome -ceq 'PASS') {
         $Report.lifecycle.lastStage = 'COMPLETE'
         $Report.lifecycle.stageResult = 'PASS'
         $Report.lifecycle.stageElapsedMs = 0
+    }
+    elseif ($null -ne $FailedLifecycle) {
+        $Report.lifecycle.lastStage = $FailedLifecycle.lastStage
+        $Report.lifecycle.stageResult = $FailedLifecycle.stageResult
+        $Report.lifecycle.stageElapsedMs = $FailedLifecycle.stageElapsedMs
     }
     if ($StartupState -eq 'CONTAINMENT_UNPROVEN') {
         $Report.outcome = if ($Report.outcome -eq 'ABORT') { 'ABORT' } else { 'INCONCLUSIVE' }

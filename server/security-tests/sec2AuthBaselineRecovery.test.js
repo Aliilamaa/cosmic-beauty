@@ -26,6 +26,7 @@ import {
   TABLE_GRANTS,
   ROUTINES,
   SEQUENCES,
+  TRIGGERS,
   EXECUTE_GRANTS,
 } from "./schemaBootstrap.js";
 import { EXPECTED } from "./testEnvironment.js";
@@ -422,6 +423,7 @@ function recoveryDatabase({ residue = false, before, fresh, settlement } = {}) {
             ? [...EXECUTE_GRANTS].sort().map((signature) => ({ signature }))
             : ROUTINES.map((signature) => ({ signature, owner: MIGRATOR_ROLE }))
         );
+      if (normalized.includes("FROM pg_trigger")) return rows(TRIGGERS);
       if (normalized.includes("information_schema.role_table_grants"))
         return rows(state.privileges);
       if (normalized.startsWith("WITH expected_fixture")) {

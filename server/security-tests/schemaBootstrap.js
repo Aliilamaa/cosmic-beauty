@@ -211,6 +211,173 @@ export const EXECUTE_GRANTS = Object.freeze([
   "validate_variant_integrity_for(uuid)",
 ]);
 
+/* Expected trigger semantics are derived from the reviewed migration source in
+ * server/db/migrations/001-026 -- never captured from a live database, which
+ * would let the database define its own expected security controls. This is the
+ * net state after all 26 migrations: several triggers are created and later
+ * dropped or recreated (inventory_history_immutable_trigger is created in 005,
+ * replaced in 010, replaced again in 011; product_variant_sku_history_trigger is
+ * created in 005 and dropped in 011; the two taxonomy delete triggers from 003
+ * are dropped in 013; product_set_components_integrity_trigger from 012 is
+ * dropped in 020), so this list is shorter than the count of CREATE statements.
+ *
+ * `events` follows the tgtype bit order the projection emits (INSERT, DELETE,
+ * UPDATE, TRUNCATE). `deferrable`/`initially_deferred` distinguish CREATE
+ * CONSTRAINT TRIGGER from a plain trigger and record whether enforcement is
+ * deferred to commit -- 004 and 020 use INITIALLY DEFERRED, 012 uses INITIALLY
+ * IMMEDIATE, and that difference is security-relevant.
+ *
+ * Plan risk K-2: the six `when_condition` literals below are hand-transcribed
+ * from 004's source to PostgreSQL's documented deparse conventions (lowercase
+ * `old`/`new` correlation names, explicit parenthesisation by operator
+ * precedence). They are the one field here that may need a one-line correction
+ * at the first live certification. The correction rule is to fix this constant
+ * against the documented deparse rules -- NEVER to copy live output back in,
+ * which would let the database define its own expected controls.
+ */
+const trigger = (
+  relation,
+  name,
+  routine,
+  timing,
+  events,
+  {
+    columns = [],
+    when = null,
+    deferrable = false,
+    deferred = false,
+    level = "ROW",
+  } = {}
+) =>
+  Object.freeze({
+    relation: `public.${relation}`,
+    name,
+    function: routine,
+    enabled: "O",
+    level,
+    timing,
+    events: Object.freeze(events),
+    update_of_columns: Object.freeze(columns),
+    when_condition: when,
+    deferrable,
+    initially_deferred: deferred,
+  });
+
+export const TRIGGERS = Object.freeze([
+  trigger("admin_users", "admin_users_retention_trigger", "protect_admin_users()", "BEFORE", ["DELETE", "UPDATE"], { columns: ["role", "is_active"] }),
+  trigger("audit_events", "audit_events_immutable_trigger", "prevent_audit_event_changes()", "BEFORE", ["DELETE", "UPDATE"]),
+  trigger("catalog_brands", "catalog_brand_product_dependency_trigger", "protect_active_product_taxonomy_dependencies()", "BEFORE", ["UPDATE"], { columns: ["is_active"], when: "(old.is_active AND (NOT new.is_active))" }),
+  trigger("catalog_categories", "catalog_category_integrity_trigger", "validate_catalog_category()", "BEFORE", ["INSERT", "UPDATE"], { columns: ["parent_id", "is_active"] }),
+  trigger("catalog_categories", "catalog_category_product_dependency_trigger", "protect_active_product_taxonomy_dependencies()", "BEFORE", ["UPDATE"], { columns: ["is_active"], when: "(old.is_active AND (NOT new.is_active))" }),
+  trigger("catalog_products", "catalog_products_activation_integrity", "enforce_variant_integrity()", "AFTER", ["INSERT", "UPDATE"], { deferrable: true, deferred: true }),
+  trigger("catalog_products", "catalog_products_delete_trigger", "prevent_retained_catalog_delete()", "BEFORE", ["DELETE"]),
+  trigger("catalog_products", "catalog_products_open_order_trigger", "protect_open_order_catalog_owner()", "BEFORE", ["DELETE"]),
+  trigger("catalog_products", "catalog_products_set_integrity_trigger", "enforce_set_integrity()", "AFTER", ["INSERT", "UPDATE"], { deferrable: true }),
+  trigger("catalog_products", "catalog_products_sku_registry_trigger", "sync_catalog_sku()", "AFTER", ["INSERT", "UPDATE"], { columns: ["simple_sku"] }),
+  trigger("catalog_products", "catalog_products_slug_reservation_trigger", "reserve_catalog_slug()", "BEFORE", ["INSERT", "UPDATE"], { columns: ["slug", "first_published_at"] }),
+  trigger("content_policies", "content_policies_immutable_trigger", "protect_content_policy_versions()", "BEFORE", ["DELETE", "UPDATE"]),
+  trigger("custom_set_component_groups", "custom_set_groups_integrity_trigger", "enforce_set_integrity()", "AFTER", ["INSERT", "DELETE", "UPDATE"], { deferrable: true, deferred: true }),
+  trigger("custom_set_group_choices", "custom_set_choices_integrity_trigger", "enforce_set_integrity()", "AFTER", ["INSERT", "DELETE", "UPDATE"], { deferrable: true, deferred: true }),
+  trigger("email_deliveries", "email_deliveries_password_token_trigger", "validate_email_delivery_password_token()", "BEFORE", ["INSERT", "UPDATE"], { columns: ["message_type", "admin_user_id", "password_token_id"] }),
+  trigger("inventory_history", "inventory_history_immutable_trigger", "prevent_inventory_history_changes()", "BEFORE", ["DELETE", "UPDATE"]),
+  trigger("inventory_history", "inventory_history_snapshot_trigger", "populate_inventory_history_snapshot()", "BEFORE", ["INSERT"]),
+  trigger("inventory_levels", "inventory_levels_delete_trigger", "prevent_inventory_level_delete()", "BEFORE", ["DELETE"]),
+  trigger("inventory_levels", "inventory_levels_history_link_trigger", "enforce_inventory_level_history_link()", "BEFORE", ["INSERT", "UPDATE"]),
+  trigger("order_item_components", "order_item_components_immutable_trigger", "prevent_order_child_changes()", "BEFORE", ["DELETE", "UPDATE"]),
+  trigger("order_items", "order_items_immutable_trigger", "prevent_order_child_changes()", "BEFORE", ["DELETE", "UPDATE"]),
+  trigger("order_status_history", "order_status_history_immutable_trigger", "prevent_order_child_changes()", "BEFORE", ["DELETE", "UPDATE"]),
+  trigger("orders", "orders_retained_trigger", "prevent_order_record_changes()", "BEFORE", ["DELETE", "UPDATE"]),
+  trigger("product_complete_look", "product_complete_look_integrity_trigger", "protect_complete_look()", "BEFORE", ["INSERT", "UPDATE"]),
+  trigger("product_images", "product_images_delete_trigger", "prevent_retained_catalog_delete()", "BEFORE", ["DELETE"]),
+  trigger("product_images", "product_images_lifecycle_trigger", "protect_product_image()", "BEFORE", ["DELETE", "UPDATE"], { columns: ["product_id", "archived_at", "restored_at", "purged_at", "main_storage_key", "thumbnail_storage_key"] }),
+  trigger("product_images", "product_images_limit_trigger", "protect_product_image_limit()", "BEFORE", ["INSERT", "UPDATE"], { columns: ["product_id", "archived_at"] }),
+  trigger("product_option_types", "product_option_types_delete_trigger", "prevent_retained_catalog_delete()", "BEFORE", ["DELETE"]),
+  trigger("product_option_types", "product_option_types_integrity", "enforce_variant_integrity()", "AFTER", ["INSERT", "DELETE", "UPDATE"], { deferrable: true, deferred: true }),
+  trigger("product_option_types", "product_option_types_limit_trigger", "enforce_catalog_collection_limit()", "BEFORE", ["INSERT", "UPDATE"]),
+  trigger("product_option_types", "product_option_types_owner_trigger", "prevent_catalog_ownership_change()", "BEFORE", ["UPDATE"], { columns: ["product_id"], when: "(old.product_id IS DISTINCT FROM new.product_id)" }),
+  trigger("product_option_values", "product_option_values_delete_trigger", "prevent_retained_catalog_delete()", "BEFORE", ["DELETE"]),
+  trigger("product_option_values", "product_option_values_integrity", "enforce_variant_integrity()", "AFTER", ["INSERT", "DELETE", "UPDATE"], { deferrable: true, deferred: true }),
+  trigger("product_option_values", "product_option_values_limit_trigger", "enforce_catalog_collection_limit()", "BEFORE", ["INSERT", "UPDATE"]),
+  trigger("product_option_values", "product_option_values_owner_trigger", "prevent_catalog_ownership_change()", "BEFORE", ["UPDATE"], { columns: ["option_type_id"], when: "(old.option_type_id IS DISTINCT FROM new.option_type_id)" }),
+  trigger("product_quick_facts", "product_quick_facts_limit_trigger", "enforce_catalog_collection_limit()", "BEFORE", ["INSERT", "UPDATE"]),
+  trigger("product_slug_history", "product_slug_history_immutable_trigger", "protect_product_slug_history()", "BEFORE", ["DELETE", "UPDATE"]),
+  trigger("product_slug_history", "product_slug_history_reservation_trigger", "reserve_catalog_slug()", "BEFORE", ["INSERT"]),
+  trigger("product_variants", "product_variant_inventory_trigger", "ensure_variant_inventory()", "AFTER", ["INSERT"]),
+  trigger("product_variants", "product_variants_delete_trigger", "prevent_retained_catalog_delete()", "BEFORE", ["DELETE"]),
+  trigger("product_variants", "product_variants_gallery_trigger", "validate_variant_gallery_image()", "BEFORE", ["INSERT", "UPDATE"], { columns: ["gallery_image_id", "product_id"] }),
+  trigger("product_variants", "product_variants_integrity", "enforce_variant_integrity()", "AFTER", ["INSERT", "DELETE", "UPDATE"], { deferrable: true, deferred: true }),
+  trigger("product_variants", "product_variants_limit_trigger", "enforce_catalog_collection_limit()", "BEFORE", ["INSERT", "UPDATE"], { columns: ["product_id", "is_active"] }),
+  trigger("product_variants", "product_variants_open_order_trigger", "protect_open_order_catalog_owner()", "BEFORE", ["DELETE"]),
+  trigger("product_variants", "product_variants_owner_trigger", "prevent_catalog_ownership_change()", "BEFORE", ["UPDATE"], { columns: ["product_id"], when: "(old.product_id IS DISTINCT FROM new.product_id)" }),
+  trigger("product_variants", "product_variants_set_integrity_trigger", "enforce_set_integrity()", "AFTER", ["INSERT", "UPDATE"], { deferrable: true }),
+  trigger("product_variants", "product_variants_sku_registry_trigger", "sync_catalog_sku()", "AFTER", ["INSERT", "UPDATE"], { columns: ["sku"] }),
+  trigger("simple_inventory_levels", "simple_inventory_delete_trigger", "prevent_simple_inventory_delete()", "BEFORE", ["DELETE"]),
+  trigger("simple_inventory_levels", "simple_inventory_history_link_trigger", "enforce_simple_inventory_history_link()", "BEFORE", ["INSERT", "UPDATE"]),
+  trigger("transactions", "transactions_immutable_trigger", "prevent_transaction_changes()", "BEFORE", ["DELETE", "UPDATE"]),
+  trigger("variant_option_values", "variant_option_values_integrity", "enforce_variant_integrity()", "AFTER", ["INSERT", "DELETE", "UPDATE"], { deferrable: true, deferred: true }),
+  trigger("variant_option_values", "variant_option_values_owner_trigger", "prevent_catalog_ownership_change()", "BEFORE", ["UPDATE"], { columns: ["variant_id", "option_type_id"], when: "((old.variant_id IS DISTINCT FROM new.variant_id) OR (old.option_type_id IS DISTINCT FROM new.option_type_id))" }),
+  trigger("variant_option_values", "variant_option_values_product_trigger", "validate_variant_assignment()", "BEFORE", ["INSERT", "UPDATE"]),
+]);
+
+/* tgtype bit layout (1=ROW, 2=BEFORE, 4=INSERT, 8=DELETE, 16=UPDATE,
+   32=TRUNCATE, 64=INSTEAD OF; AFTER is the absence of BEFORE and INSTEAD OF) is
+   the frozen catalog ABI PostgreSQL's own deparser decodes, so decoding it here
+   reproduces official behaviour rather than reimplementing it. NOT tgisinternal
+   excludes system-generated foreign-key enforcement triggers while retaining
+   user-declared CREATE CONSTRAINT TRIGGER entries, which are application
+   controls. COLLATE "C" forces byte ordering so the comparison does not depend
+   on the cluster's collation; the ORDER BY repeats the base expressions rather
+   than the output aliases because an alias is only resolvable in ORDER BY when
+   it stands alone, and `alias COLLATE "C"` is an expression, which resolves
+   against the FROM-list instead. Every alias is introduced with an explicit AS:
+   several of these words (function, level, name, enabled, events and especially
+   the reserved `deferrable`) are only accepted as bare aliases on PostgreSQL 14
+   and newer.
+
+   when_condition is extracted from pg_get_triggerdef rather than
+   pg_get_expr(tgqual, tgrelid): a trigger WHEN clause references two range-table
+   entries (OLD is varno 1, NEW is varno 2) while pg_get_expr builds a deparse
+   namespace holding only the one relation, so any NEW reference fails with
+   "bogus varno: 2" -- and varno 1 would render as the table name, not `old`.
+   This is the same extraction PostgreSQL's own information_schema.triggers uses
+   for action_condition, for the same reason. */
+export const TRIGGER_INVENTORY_SQL = `
+      SELECT n.nspname||'.'||c.relname AS relation,
+             t.tgname AS name,
+             p.proname||'('||oidvectortypes(p.proargtypes)||')' AS function,
+             t.tgenabled AS enabled,
+             CASE WHEN (t.tgtype & 1)<>0 THEN 'ROW' ELSE 'STATEMENT' END AS level,
+             CASE WHEN (t.tgtype & 64)<>0 THEN 'INSTEAD OF'
+                  WHEN (t.tgtype & 2)<>0 THEN 'BEFORE'
+                  ELSE 'AFTER' END AS timing,
+             ARRAY(SELECT event FROM (VALUES (4,'INSERT'),(8,'DELETE'),(16,'UPDATE'),(32,'TRUNCATE'))
+                     AS bits(mask,event)
+                    WHERE (t.tgtype & bits.mask)<>0
+                    ORDER BY bits.mask)::text[] AS events,
+             COALESCE((SELECT array_agg(a.attname ORDER BY cols.ord)
+                         FROM unnest(t.tgattr) WITH ORDINALITY AS cols(attnum,ord)
+                         JOIN pg_attribute a ON a.attrelid=t.tgrelid AND a.attnum=cols.attnum),
+                      ARRAY[]::name[])::text[] AS update_of_columns,
+             (regexp_match(pg_get_triggerdef(t.oid),
+                           '.{35,} WHEN \\((.+)\\) EXECUTE FUNCTION'))[1] AS when_condition,
+             t.tgdeferrable AS deferrable,
+             t.tginitdeferred AS initially_deferred
+        FROM pg_trigger t
+        JOIN pg_class c ON c.oid=t.tgrelid
+        JOIN pg_namespace n ON n.oid=c.relnamespace
+        JOIN pg_proc p ON p.oid=t.tgfoid
+       WHERE n.nspname='public' AND NOT t.tgisinternal
+       ORDER BY (n.nspname||'.'||c.relname) COLLATE "C", t.tgname::text COLLATE "C"
+    `;
+
+/* One frozen comparison, the same idiom as the ROUTINES, SEQUENCES and
+   TABLE_GRANTS certifications. Exported separately from verifyBootstrap so the
+   comparison can be exercised offline against a synthetic fixture, mirroring
+   verifyCanonicalBaseline. */
+export async function assertTriggerInventory(client) {
+  assert.deepEqual((await client.query(TRIGGER_INVENTORY_SQL)).rows, TRIGGERS);
+}
+
 const ALL_RELATIONS = Object.freeze([
   ...Object.keys(TABLE_GRANTS),
   ...INTERNAL_RELATIONS,
@@ -224,6 +391,63 @@ const REPOSITORY_ROOT = path.dirname(SERVER_ROOT);
 const fail = (message) => {
   throw new Error(`SEC1-E3 rejected: ${message}`);
 };
+
+export const FRESH_AUTHORIZATION = "SEC2-FRESH-AUTHORIZED";
+export const FRESH_AUTHORIZATION_ENVIRONMENT = "SEC2_FRESH_AUTHORIZED";
+
+/* Fresh is the only destructive mode. Both the dedicated token and the
+   dedicated environment gate are required, compared case-sensitively, and
+   neither is consumed: this prevents accidental or ungated destructive entry,
+   it is not a one-time-password scheme. */
+export function assertFreshAuthorization(
+  token,
+  environment = process.env
+) {
+  if (
+    token !== FRESH_AUTHORIZATION ||
+    environment[FRESH_AUTHORIZATION_ENVIRONMENT] !== "1"
+  )
+    throw new Error("Authorization rejected.");
+}
+
+export const SETTLEMENT_BUDGET_MS = 2_000;
+export const SETTLEMENT_POLL_INTERVAL_MS = 100;
+export const RESET_STATEMENT_TIMEOUT_MS = 120_000;
+export const RESET_LOCK_TIMEOUT_MS = 10_000;
+
+const CLIENT_BACKEND_COUNT_SQL = `
+      SELECT count(*)::integer count FROM pg_stat_activity
+       WHERE datname=current_database() AND backend_type='client backend'
+    `;
+
+const defaultWait = (milliseconds) =>
+  new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+/* Ending a client resolves when the socket closes; the server-side backend
+   leaves pg_stat_activity asynchronously afterwards. Without this the fresh
+   re-verification can observe the departing backend and fail a committed,
+   correct rebuild. Bounded polling against a hard wall-clock deadline -- not a
+   blind sleep, not an unbounded loop, and never a termination of another
+   backend. Any count other than one simply means "not settled yet"; the
+   deadline is what turns that into a failure. */
+export async function awaitConnectionSettlement(
+  client,
+  {
+    budgetMs = SETTLEMENT_BUDGET_MS,
+    pollIntervalMs = SETTLEMENT_POLL_INTERVAL_MS,
+    now = Date.now,
+    wait = defaultWait,
+  } = {}
+) {
+  const deadline = now() + budgetMs;
+  for (;;) {
+    const { rows } = await client.query(CLIENT_BACKEND_COUNT_SQL);
+    if (rows[0].count === 1) return;
+    if (now() >= deadline)
+      throw new Error("SEC1 ResetBaseline settlement timed out.");
+    await wait(pollIntervalMs);
+  }
+}
 
 export function assertNoInheritedDatabaseEnvironment(
   environment = process.env
@@ -502,15 +726,48 @@ export async function assertResetPreconditions(
                JOIN pg_roles owner ON owner.oid=database_row.datdba
               WHERE database_row.datname=current_database()) database_owner,
              (SELECT count(*)::integer FROM pg_stat_activity
-               WHERE datname=current_database() AND backend_type='client backend') client_connections
+               WHERE datname=current_database() AND backend_type='client backend') client_connections,
+             (SELECT count(*)::integer FROM pg_event_trigger) event_triggers,
+             (SELECT array_agg(extname ORDER BY extname)::text[] FROM pg_extension) extensions,
+             (SELECT count(*)::integer FROM pg_db_role_setting) role_settings,
+             (SELECT count(*)::integer FROM pg_largeobject_metadata) large_objects,
+             (SELECT count(*)::integer FROM pg_publication) publications,
+             (SELECT count(*)::integer FROM pg_subscription) subscriptions,
+             (SELECT count(*)::integer FROM pg_foreign_data_wrapper) foreign_data_wrappers,
+             (SELECT count(*)::integer FROM pg_foreign_server) foreign_servers,
+             (SELECT count(*)::integer FROM pg_user_mappings) user_mappings,
+             (SELECT count(*)::integer FROM pg_replication_slots
+               WHERE database=current_database()) replication_slots,
+             (SELECT count(*)::integer FROM pg_prepared_xacts
+               WHERE database=current_database()) prepared_transactions
     `)
   ).rows;
+  /* Database-scope residue survives DROP SCHEMA public CASCADE, so a schema
+     rebuild alone cannot be assumed equivalent to a pristine database without
+     proving these are absent. prepared_transactions matters most: a prepared
+     transaction holds locks that would otherwise block the drop and has no
+     backend, so client_connections cannot see it. The plural pg_user_mappings
+     view is read here rather than the singular pg_user_mapping catalog: the
+     latter carries REVOKE ALL ... FROM public with no compensating column
+     grants, so the asserted non-superuser migrator would get permission denied
+     and Fresh could never pass its own preconditions. */
   assert.deepEqual(safety, [
     {
       dev_present: false,
       prod_present: false,
       database_owner: MIGRATOR_ROLE,
       client_connections: 1,
+      event_triggers: 0,
+      extensions: ["plpgsql"],
+      role_settings: 0,
+      large_objects: 0,
+      publications: 0,
+      subscriptions: 0,
+      foreign_data_wrappers: 0,
+      foreign_servers: 0,
+      user_mappings: 0,
+      replication_slots: 0,
+      prepared_transactions: 0,
     },
   ]);
 
@@ -726,6 +983,8 @@ export async function verifyBootstrap(client) {
       (left, right) => left.name.localeCompare(right.name)
     )
   );
+
+  await assertTriggerInventory(client);
 
   const tablePrivileges = (
     await client.query(`
@@ -1041,6 +1300,16 @@ export async function resetBaseline(
           password: migratorPassword,
           ssl: false,
           connectionTimeoutMillis: 3000,
+          /* connectionTimeoutMillis bounds connection establishment only. Both
+             values below are sent as startup parameters by pg and are ordinary
+             session GUCs requiring no privilege. lock_timeout is the one that
+             matters for DROP SCHEMA public CASCADE: it takes AccessExclusiveLock
+             on every relation, so without a bound a single conflicting lock
+             holder blocks the rebuild indefinitely. A lock timeout surfaces as
+             an ordinary statement error and rolls back through the existing
+             transaction catch -- no new failure path. */
+          statement_timeout: RESET_STATEMENT_TIMEOUT_MS,
+          lock_timeout: RESET_LOCK_TIMEOUT_MS,
         });
         await client.connect();
         return client;
@@ -1060,6 +1329,8 @@ export async function resetBaseline(
     const verifyCanonical =
       dependencies.verifyCanonical ?? verifyCanonicalBaseline;
     const verifySchema = dependencies.verifySchema ?? verifyBootstrap;
+    const settle = dependencies.settle ?? awaitConnectionSettlement;
+    await settle(fresh);
     await assertSafety(fresh, {
       expectedRoleProjection: roleProjection,
       allowedPublicOwners: [MIGRATOR_ROLE],
@@ -1245,9 +1516,18 @@ const main = async () => {
   const mode = process.argv[2];
   if (
     !new Set(["offline", "bootstrap", "certify", "reset"]).has(mode) ||
-    process.argv.length !== 3
+    process.argv.length !== (mode === "reset" ? 4 : 3)
   )
     throw new Error("Use only the SEC1-E3 PowerShell launcher.");
+  /* The destructive mode is gated inside the module that performs the drop, not
+     only by the PowerShell launcher, so a direct `node schemaBootstrap.js reset`
+     cannot proceed without the dedicated Fresh authorization. Checked before
+     standard input is read, before the configuration is parsed, and before any
+     pg import, so an unauthorized invocation never reaches the migrator
+     password. This is a one-invocation gate, not a consumable credential: the
+     environment variable is not spent, and a second rebuild requires a second
+     deliberate human launch. */
+  if (mode === "reset") assertFreshAuthorization(process.argv[3]);
   if (mode === "offline") {
     const result = await runSchemaOffline();
     console.log(

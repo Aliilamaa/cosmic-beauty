@@ -566,6 +566,17 @@ async function sessionLogoutScope(context) {
   const meter = createMeter();
   const { jarA, jarB, csrfA } = context.shared.get("session-no-concurrent-cap");
   const remoteAddress = "203.0.113.11";
+  /* Captured before the logout request: a real logout response carries
+   * Set-Cookie: cb_admin_session=; ... (Express's clearCookie serializes an
+   * empty value), and the cookie jar correctly absorbs that -- overwriting
+   * jarA's stored value with "" the instant logoutCall resolves. Reading the
+   * jar afterward would hash an empty string, match no session row, and make
+   * every downstream revocation check (session-revocation-and-ttl-reads,
+   * forged-and-revoked-session-cookie) fail for the wrong reason. The pre-
+   * logout token is exactly what those two scenarios need: the still-valid,
+   * still-hashed-and-stored identifier of the session that is ABOUT to be
+   * revoked. */
+  const revokedCookie = jarA.get(SESSION_COOKIE_NAME);
   const logoutResponse = await logoutCall(
     context,
     meter,
@@ -592,9 +603,7 @@ async function sessionLogoutScope(context) {
   assert.equal(checkA.status, 401);
   assert.equal(checkB.status, 200);
 
-  context.shared.set("session-logout-scope", {
-    revokedCookie: jarA.get(SESSION_COOKIE_NAME),
-  });
+  context.shared.set("session-logout-scope", { revokedCookie });
   return { ...meter.counts, evidence: { aRevoked: true, bStillValid: true } };
 }
 

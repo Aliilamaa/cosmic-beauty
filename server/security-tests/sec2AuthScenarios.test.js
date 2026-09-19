@@ -6,6 +6,7 @@ import {
   FIXTURE_OPERATIONS,
   PLAN_TOTALS,
 } from "./sec2AuthPlan.js";
+import { hashToken } from "../utils/authTokens.js";
 import {
   createSharedState,
   parseRecoveryActionUrl,
@@ -106,6 +107,12 @@ function fakeContext() {
   let sqlNumber = 0;
   const fixtureRegistry = fixtures();
   const shared = createSharedState();
+  /* hashToken(cookie) -> { revoked, reason }. Populated by /login, updated by
+   * /logout. This is what makes the fake behave like the real database for
+   * the session-revocation-and-ttl-reads / forged-and-revoked-session-cookie
+   * contract: a session row is only found by the hash actually bound to the
+   * query, not conjured unconditionally from matching SQL text. */
+  const sessionTokens = new Map();
   const loginState = { attempts: 0 };
   const recoveryState = { attempts: 0 };
   const memoryOnlyUrls = [];
@@ -163,13 +170,30 @@ function fakeContext() {
         const setCookie = [
           `cb_admin_session=${cookie}; HttpOnly; SameSite=Lax; Path=/`,
         ];
+        sessionTokens.set(hashToken(cookie), { revoked: false, reason: null });
         jar?.absorb(setCookie);
         return response(200, { ok: true }, {}, setCookie);
       }
       if (path.endsWith("/logout")) {
         if (scenarioId === "csrf-missing-and-invalid-token")
           return response(403);
-        return response(204);
+        /* Mirrors real Express: clearCookie serializes an empty value
+         * (cb_admin_session=; Path=/; Expires=...), and the jar absorbs it,
+         * overwriting whatever token it held. The token being revoked must be
+         * read from the jar BEFORE this response is built -- exactly the
+         * ordering constraint session-logout-scope's own fix now honours. */
+        const outgoing = jar?.get("cb_admin_session");
+        if (outgoing && sessionTokens.has(hashToken(outgoing))) {
+          sessionTokens.set(hashToken(outgoing), {
+            revoked: true,
+            reason: "logout",
+          });
+        }
+        const clearCookie = [
+          "cb_admin_session=; Path=/; Expires=" + new Date(1).toUTCString(),
+        ];
+        jar?.absorb(clearCookie);
+        return response(204, null, {}, clearCookie);
       }
       if (path.endsWith("/session")) {
         if (scenarioId === "session-logout-scope" && requestNumber === 2)
@@ -234,20 +258,39 @@ function fakeContext() {
         return { rows: [{ token_hash: "a".repeat(64) }] };
       if (text.includes("consumed_at, purpose"))
         return { rows: [{ consumed_at: new Date(), purpose: "setup" }] };
-      if (text.includes("revoked_at, revoked_reason"))
-        return { rows: [{ revoked_at: new Date(), revoked_reason: "logout" }] };
-      if (text.includes("revoked_at, expires_at"))
-        return {
-          rows: [
-            { revoked_at: null, expires_at: new Date(Date.now() + 28_800_000) },
-          ],
-        };
+      /* Token-hash-keyed session queries are answered from sessionTokens by
+       * the bound parameter, not unconditionally from SQL text. An empty or
+       * unknown hash -- exactly what a post-logout capture bug would bind --
+       * now correctly finds no row, the same way the real database would. */
+      if (text.includes("revoked_at, revoked_reason")) {
+        const state = sessionTokens.get(params[0]);
+        return state?.revoked
+          ? { rows: [{ revoked_at: new Date(), revoked_reason: state.reason }] }
+          : { rows: [] };
+      }
+      if (text.includes("revoked_at, expires_at")) {
+        const state = sessionTokens.get(params[0]);
+        return state && !state.revoked
+          ? {
+              rows: [
+                {
+                  revoked_at: null,
+                  expires_at: new Date(Date.now() + 28_800_000),
+                },
+              ],
+            }
+          : { rows: [] };
+      }
       if (text.includes("SELECT revoked_at FROM admin_sessions WHERE user_id"))
         return {
           rows: [{ revoked_at: new Date() }, { revoked_at: new Date() }],
         };
-      if (text.includes("SELECT revoked_at FROM admin_sessions"))
-        return { rows: [{ revoked_at: new Date() }] };
+      if (text.includes("SELECT revoked_at FROM admin_sessions")) {
+        const state = sessionTokens.get(params[0]);
+        return state?.revoked
+          ? { rows: [{ revoked_at: new Date() }] }
+          : { rows: [] };
+      }
       if (text.includes("last_seen_at"))
         return { rows: [{ last_seen_at: new Date(sqlNumber * 1000) }] };
       if (text.includes("count(*)")) return { rows: [{ count: 0 }] };
@@ -340,6 +383,29 @@ test("all 29 executors run socket-free and reconcile their exact contract counts
     }
   }
   assert.equal(results.size, PLAN_TOTALS.executableScenarios);
+
+  /* Regression coverage for the session-logout-scope capture-order defect:
+   * sessionLogoutScope must read the session cookie BEFORE the logout
+   * request, because a real (and this fake's) logout response clears it via
+   * an empty-value Set-Cookie that the jar absorbs. If that read ever moves
+   * back to after the logout call, revokedCookie collapses to "", which
+   * matches no entry in sessionTokens -- and, with the SQL branches above now
+   * token-aware, session-revocation-and-ttl-reads and
+   * forged-and-revoked-session-cookie would throw well before this line is
+   * reached, failing this whole test. This assertion additionally pins the
+   * captured value itself, so a regression is diagnosable without re-deriving
+   * the failure from a downstream assertion error. */
+  const loggedOut = fake.context.shared.get("session-logout-scope");
+  assert.ok(
+    loggedOut.revokedCookie,
+    "revokedCookie must be a real pre-logout token, not the post-logout empty string"
+  );
+  assert.equal(
+    loggedOut.revokedCookie,
+    "session-no-concurrent-cap-1",
+    "revokedCookie must be jarA's original login cookie, unchanged by the logout call"
+  );
+
   assert.deepEqual(
     [...fake.fixtureRegistry.requested].sort(),
     [...new Set(executableRows.flatMap((row) => row.fixtureIds))].sort(),

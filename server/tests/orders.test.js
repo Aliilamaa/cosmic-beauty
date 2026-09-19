@@ -933,3 +933,47 @@ test("Deny is retired: placed and out_for_delivery no longer accept it", async (
     );
   }
 });
+
+// F-1: a duplicated query key (?status=a&status=b) makes Express parse the
+// value as an array. Without a scalar check, that array reaches PostgreSQL
+// bound to a scalar comparison and PostgreSQL's type-mismatch error is not an
+// AppError, so it would surface as a raw 500 instead of a clean 400.
+test("listOrders rejects a non-scalar status or paymentStatus before any query runs", async () => {
+  function serviceThatThrowsOnQuery() {
+    return createOrderService({
+      pool: {
+        query: async () => {
+          throw new Error("listOrders must not query the database");
+        },
+      },
+    });
+  }
+  await assert.rejects(
+    serviceThatThrowsOnQuery().listOrders({ status: ["a", "b"] }),
+    (error) => error.code === "INVALID_ORDER_QUERY" && error.status === 400
+  );
+  await assert.rejects(
+    serviceThatThrowsOnQuery().listOrders({ paymentStatus: ["a", "b"] }),
+    (error) => error.code === "INVALID_ORDER_QUERY" && error.status === 400
+  );
+});
+
+test("listOrders still accepts valid scalar status and paymentStatus", async () => {
+  const seenValues = [];
+  const service = createOrderService({
+    pool: {
+      query: async (sql, values) => {
+        seenValues.push(values);
+        if (/^SELECT count/.test(sql)) return { rows: [{ count: 0 }] };
+        return { rows: [] };
+      },
+    },
+  });
+  const result = await service.listOrders({
+    status: "confirmed",
+    paymentStatus: "paid",
+  });
+  assert.deepEqual(result.orders, []);
+  assert.ok(seenValues[0].includes("confirmed"));
+  assert.ok(seenValues[0].includes("paid"));
+});

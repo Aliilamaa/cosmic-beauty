@@ -910,6 +910,13 @@ export function createOrderService({
         "Order pagination is invalid.",
         "INVALID_ORDER_QUERY"
       );
+    if (query.status !== undefined && typeof query.status !== "string")
+      throw publicError(400, "Order search is invalid.", "INVALID_ORDER_QUERY");
+    if (
+      query.paymentStatus !== undefined &&
+      typeof query.paymentStatus !== "string"
+    )
+      throw publicError(400, "Order search is invalid.", "INVALID_ORDER_QUERY");
     const values = [];
     const where = [];
     if (query.status) {

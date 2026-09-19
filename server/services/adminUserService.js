@@ -11,6 +11,17 @@ import {
   validateUsername,
 } from "../utils/validation.js";
 
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+// A malformed id must never reach a uuid-typed SQL parameter: PostgreSQL's
+// 22P02 type-cast error isn't translated by withTransaction's catch block, so
+// it would otherwise surface as a raw 500 instead of a clean 404.
+function assertValidUserId(userId) {
+  if (typeof userId !== "string" || !UUID_PATTERN.test(userId))
+    throw new AppError(404, "User not found", "USER_NOT_FOUND");
+}
+
 export function createAdminUserService({
   pool,
   clientUrl,
@@ -289,6 +300,7 @@ export function createAdminUserService({
     currentUsername,
     actorUserId,
   }) {
+    assertValidUserId(userId);
     const nextUsername = validateUsername(username);
     const expectedUsername = validateUsername(currentUsername);
     if (nextUsername === expectedUsername) {
@@ -332,6 +344,7 @@ export function createAdminUserService({
   }
 
   async function changeName({ userId, name, actorUserId }) {
+    assertValidUserId(userId);
     const nextName = validateName(name);
     return withTransaction(async (client) => {
       const result = await client.query(
@@ -358,6 +371,7 @@ export function createAdminUserService({
   // credential), so changing one never touches the other -- the same
   // separation changeUsername already relies on.
   async function changeEmail({ userId, email, currentPassword, actorUserId }) {
+    assertValidUserId(userId);
     const nextEmail = validateEmail(email);
     const isSelf = actorUserId === userId;
     return withTransaction(async (client) => {
@@ -413,6 +427,7 @@ export function createAdminUserService({
   }
 
   async function setActive({ userId, isActive, actorUserId }) {
+    assertValidUserId(userId);
     return withTransaction(async (client) => {
       const target = await client.query(
         "SELECT role FROM admin_users WHERE id = $1 FOR UPDATE",
@@ -463,6 +478,7 @@ export function createAdminUserService({
     confirmPassword,
     actorUserId,
   }) {
+    assertValidUserId(userId);
     const validatedPassword = validatePassword(password);
     if (validatedPassword !== confirmPassword) {
       throw new AppError(
@@ -542,6 +558,7 @@ export function createAdminUserService({
   }
 
   async function generatePasswordLink({ userId, purpose, actorUserId }) {
+    assertValidUserId(userId);
     if (!["setup", "reset"].includes(purpose)) {
       throw new AppError(
         422,
@@ -587,6 +604,7 @@ export function createAdminUserService({
   }
 
   async function sendPasswordEmail({ userId, purpose, actorUserId }) {
+    assertValidUserId(userId);
     requireEmailDelivery();
     if (!["setup", "reset"].includes(purpose)) {
       throw new AppError(

@@ -262,7 +262,7 @@ test("Admin-triggered reset queues email and revokes sessions in one transaction
 
   assert.deepEqual(
     await service.sendPasswordEmail({
-      userId: "target-user",
+      userId: "11111111-1111-4111-8111-111111111111",
       purpose: "reset",
       actorUserId: "actor-user",
     }),
@@ -312,7 +312,7 @@ test("a replacement password token terminally suppresses its pending email", asy
     emailDeliveryService: { enqueue: async () => {} },
   });
   await service.sendPasswordEmail({
-    userId: "target-user",
+    userId: "11111111-1111-4111-8111-111111111111",
     purpose: "setup",
     actorUserId: "actor-user",
   });
@@ -489,7 +489,7 @@ test("username change is optimistic, audited, and revokes sessions", async () =>
 
   assert.equal(
     await service.changeUsername({
-      userId: "target-user",
+      userId: "11111111-1111-4111-8111-111111111111",
       username: " New.Name ",
       currentUsername: " Old.Name ",
       actorUserId: "actor-user",
@@ -499,7 +499,11 @@ test("username change is optimistic, audited, and revokes sessions", async () =>
   const update = queries.find(({ sql }) =>
     sql.includes("UPDATE admin_users SET username")
   );
-  assert.deepEqual(update.parameters, ["new.name", "target-user", "old.name"]);
+  assert.deepEqual(update.parameters, [
+    "new.name",
+    "11111111-1111-4111-8111-111111111111",
+    "old.name",
+  ]);
   assert.ok(
     queries.some(({ sql }) =>
       sql.includes("revoked_reason = 'username_changed'")
@@ -535,7 +539,7 @@ test("stale username changes return a controlled conflict", async () => {
   });
   await assert.rejects(
     service.changeUsername({
-      userId: "target-user",
+      userId: "11111111-1111-4111-8111-111111111111",
       username: "new.name",
       currentUsername: "old.name",
       actorUserId: "actor-user",
@@ -569,7 +573,7 @@ test("username uniqueness receives its own controlled conflict", async () => {
   });
   await assert.rejects(
     service.changeUsername({
-      userId: "target-user",
+      userId: "11111111-1111-4111-8111-111111111111",
       username: "taken.name",
       currentUsername: "old.name",
       actorUserId: "actor-user",
@@ -581,7 +585,7 @@ test("username uniqueness receives its own controlled conflict", async () => {
 test("emergency reactivation types a null actor as UUID", async () => {
   const queries = [];
   const recoveredUser = {
-    id: "recovered-user",
+    id: "22222222-2222-4222-8222-222222222222",
     name: "Recovered Admin",
     username: "recovered.admin",
     email: "recovered@example.test",
@@ -612,7 +616,7 @@ test("emergency reactivation types a null actor as UUID", async () => {
 
   assert.equal(
     await service.setActive({
-      userId: "recovered-user",
+      userId: "22222222-2222-4222-8222-222222222222",
       isActive: true,
       actorUserId: null,
     }),
@@ -622,7 +626,11 @@ test("emergency reactivation types a null actor as UUID", async () => {
     sql.includes("UPDATE admin_users SET is_active")
   );
   assert.match(update.sql, /ELSE \$2::uuid END/);
-  assert.deepEqual(update.parameters, [true, null, "recovered-user"]);
+  assert.deepEqual(update.parameters, [
+    true,
+    null,
+    "22222222-2222-4222-8222-222222222222",
+  ]);
   const audit = queries.find(({ sql }) =>
     sql.includes("INSERT INTO audit_events")
   );
@@ -647,7 +655,7 @@ test("normal APIs cannot deactivate the Admin account", async () => {
   });
   await assert.rejects(
     service.setActive({
-      userId: "admin-user",
+      userId: "33333333-3333-4333-8333-333333333333",
       isActive: false,
       actorUserId: "admin-user",
     }),
@@ -689,7 +697,7 @@ test("setting a pending Staff password activates safely and invalidates setup st
     authConfig: { passwordTokenTtlMilliseconds: 60_000, bcryptCost: 4 },
   });
   const result = await service.setPendingStaffPassword({
-    userId: "pending-staff",
+    userId: "44444444-4444-4444-8444-444444444444",
     password: "ValidPassword123",
     confirmPassword: "ValidPassword123",
     actorUserId: "admin-user",
@@ -722,7 +730,7 @@ test("pending password rejects mismatch before database access", async () => {
   });
   await assert.rejects(
     service.setPendingStaffPassword({
-      userId: "pending-staff",
+      userId: "44444444-4444-4444-8444-444444444444",
       password: "ValidPassword123",
       confirmPassword: "DifferentPass123",
       actorUserId: "admin-user",
@@ -754,7 +762,7 @@ test("pending password cannot overwrite a concurrently configured account", asyn
   });
   await assert.rejects(
     service.setPendingStaffPassword({
-      userId: "staff-user",
+      userId: "55555555-5555-4555-8555-555555555555",
       password: "ValidPassword123",
       confirmPassword: "ValidPassword123",
       actorUserId: "admin-user",
@@ -812,4 +820,177 @@ test("self username change clears the session cookie", async () => {
   assert.equal(cleared[0][0], "cb_admin_session");
   assert.equal(responseBody.requiresReauthentication, true);
   assert.equal(responseBody.user.username, "new.name");
+});
+
+// F-2: none of the seven admin_users mutators validated userId's shape
+// before binding it into a uuid-typed SQL parameter. A malformed id (not a
+// valid UUID string) reached PostgreSQL as a bad type-cast (22P02), which
+// withTransaction's catch block does not translate to an AppError, so it
+// surfaced as a raw 500 instead of a controlled 404. Each must now reject it
+// before opening any transaction at all.
+test("a malformed userId is rejected with a controlled 404 before any transaction opens", async () => {
+  const service = createAdminUserService({
+    pool: {
+      async connect() {
+        throw new Error("must not connect");
+      },
+    },
+    clientUrl: "http://localhost:5173",
+    authConfig: { passwordTokenTtlMilliseconds: 60_000, bcryptCost: 4 },
+  });
+  const malformed = "not-a-uuid";
+  const attempts = [
+    () =>
+      service.changeUsername({
+        userId: malformed,
+        username: "new.name",
+        currentUsername: "old.name",
+        actorUserId: "actor",
+      }),
+    () =>
+      service.changeName({
+        userId: malformed,
+        name: "New Name",
+        actorUserId: "actor",
+      }),
+    () =>
+      service.changeEmail({
+        userId: malformed,
+        email: "new@example.test",
+        currentPassword: "irrelevant",
+        actorUserId: "someone-else",
+      }),
+    () =>
+      service.setActive({
+        userId: malformed,
+        isActive: true,
+        actorUserId: "actor",
+      }),
+    () =>
+      service.setPendingStaffPassword({
+        userId: malformed,
+        password: "ValidPassword123",
+        confirmPassword: "ValidPassword123",
+        actorUserId: "actor",
+      }),
+    () =>
+      service.generatePasswordLink({
+        userId: malformed,
+        purpose: "reset",
+        actorUserId: "actor",
+      }),
+    () =>
+      service.sendPasswordEmail({
+        userId: malformed,
+        purpose: "reset",
+        actorUserId: "actor",
+      }),
+  ];
+  for (const attempt of attempts) {
+    await assert.rejects(
+      attempt(),
+      (error) => error.status === 404 && error.code === "USER_NOT_FOUND"
+    );
+  }
+});
+
+test("changeName updates a valid user", async () => {
+  const row = {
+    id: "66666666-6666-4666-8666-666666666666",
+    name: "New Name",
+    username: "user",
+    email: "user@example.test",
+    role: "staff",
+    is_active: true,
+    password_set_at: new Date(),
+  };
+  const client = {
+    async query(sql) {
+      if (sql === "BEGIN" || sql === "COMMIT") return { rowCount: 0 };
+      if (sql.includes("UPDATE admin_users SET name"))
+        return { rows: [row], rowCount: 1 };
+      if (sql.includes("INSERT INTO audit_events")) return { rowCount: 1 };
+      throw new Error(`Unexpected query: ${sql}`);
+    },
+    release() {},
+  };
+  const service = createAdminUserService({
+    pool: { connect: async () => client },
+    clientUrl: "http://localhost:5173",
+    authConfig: { passwordTokenTtlMilliseconds: 60_000 },
+  });
+  assert.equal(
+    await service.changeName({
+      userId: "66666666-6666-4666-8666-666666666666",
+      name: "New Name",
+      actorUserId: "actor",
+    }),
+    row
+  );
+});
+
+test("changeEmail updates another user without requiring a current password", async () => {
+  const row = {
+    id: "77777777-7777-4777-8777-777777777777",
+    name: "Staff",
+    username: "user",
+    email: "new@example.test",
+    role: "staff",
+    is_active: true,
+    password_set_at: new Date(),
+  };
+  const client = {
+    async query(sql) {
+      if (sql === "BEGIN" || sql === "COMMIT") return { rowCount: 0 };
+      if (sql.includes("UPDATE admin_users SET email"))
+        return { rows: [row], rowCount: 1 };
+      if (sql.includes("INSERT INTO audit_events")) return { rowCount: 1 };
+      throw new Error(`Unexpected query: ${sql}`);
+    },
+    release() {},
+  };
+  const service = createAdminUserService({
+    pool: { connect: async () => client },
+    clientUrl: "http://localhost:5173",
+    authConfig: { passwordTokenTtlMilliseconds: 60_000 },
+  });
+  assert.equal(
+    await service.changeEmail({
+      userId: "77777777-7777-4777-8777-777777777777",
+      email: "new@example.test",
+      actorUserId: "actor",
+    }),
+    row
+  );
+});
+
+test("generatePasswordLink returns a url for a valid active user", async () => {
+  const client = {
+    async query(sql) {
+      if (sql === "BEGIN" || sql === "COMMIT") return { rowCount: 0 };
+      if (sql.includes("SELECT id, password_hash"))
+        return {
+          rows: [{ id: "88888888-8888-4888-8888-888888888888" }],
+          rowCount: 1,
+        };
+      if (sql.includes("UPDATE admin_password_tokens"))
+        return { rows: [], rowCount: 0 };
+      if (sql.includes("INSERT INTO admin_password_tokens"))
+        return { rowCount: 1 };
+      if (sql.includes("INSERT INTO audit_events")) return { rowCount: 1 };
+      return { rows: [], rowCount: 0 };
+    },
+    release() {},
+  };
+  const service = createAdminUserService({
+    pool: { connect: async () => client },
+    clientUrl: "http://localhost:5173",
+    authConfig: { passwordTokenTtlMilliseconds: 60_000 },
+  });
+  const result = await service.generatePasswordLink({
+    userId: "88888888-8888-4888-8888-888888888888",
+    purpose: "reset",
+    actorUserId: "actor",
+  });
+  assert.match(result.url, /\/admin\/reset-password#token=/);
 });

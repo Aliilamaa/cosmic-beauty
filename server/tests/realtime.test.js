@@ -298,6 +298,12 @@ test("publisher sanitizes envelopes, validates versions, and generates unique UU
       customer: { phone: "private" },
       amountCents: 12345,
       body: "private notification text",
+      password: "secret-password",
+      cookie: "secret-cookie",
+      sessionToken: "secret-session",
+      csrfToken: "secret-csrf",
+      passwordHash: "secret-hash",
+      config: "secret-config",
     });
   }
 
@@ -323,6 +329,7 @@ test("publisher sanitizes envelopes, validates versions, and generates unique UU
       "customer",
       "amountCents",
       "private notification text",
+      "secret-",
     ]) {
       assert.equal(serialized.includes(forbidden), false);
     }
@@ -481,7 +488,10 @@ test("recipient-targeted Admin events never leak across users", async (t) => {
       sessionFor(token, {
         user: { id: `user-${token}`, role: "staff" },
       }),
-    validateSession: async () => null,
+    validateSession: async (sessionId) =>
+      sessionFor(sessionId.replace("session-", ""), {
+        user: { id: sessionId.replace("session-", "user-"), role: "staff" },
+      }),
   });
   t.after(() => {
     realtime.close();
@@ -530,6 +540,10 @@ test("upgrade security covers both paths and all rejected Admin session classes"
           user: { id: "user-customer", role: "customer" },
         });
       }
+      if (token === "expired-record")
+        return sessionFor("admin", { expiresAt: new Date(0) });
+      if (token === "malformed-expiry")
+        return sessionFor("admin", { expiresAt: "invalid" });
       return null;
     },
     validateSession: async () => null,
@@ -556,6 +570,8 @@ test("upgrade security covers both paths and all rejected Admin session classes"
     "revoked",
     "inactive",
     "customer",
+    "expired-record",
+    "malformed-expiry",
   ]) {
     assert.equal(
       await rejectedUpgradeStatus(`${base}${ADMIN_REALTIME_PATH}`, {
@@ -687,7 +703,13 @@ test("reconnect sends a fresh ready event, rechecks authorization, and never rep
             user: { id: "user-current", role },
           })
         : null,
-    validateSession: async () => null,
+    validateSession: async () =>
+      authorized
+        ? sessionFor(role, {
+            sessionId: "session-current",
+            user: { id: "user-current", role },
+          })
+        : null,
   });
   t.after(() => {
     realtime.close();
@@ -755,4 +777,206 @@ test("client messages close realtime sockets with a policy violation", async (t)
     code: 1008,
     reason: "Realtime connections are server-push only",
   });
+});
+
+test("protected delivery rechecks revocation, expiry, and role before the next heartbeat", async (t) => {
+  const server = createServer((_request, response) => response.end());
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const publisher = createRealtimePublisher();
+  let current = sessionFor("admin");
+  let currentTime = new Date();
+  const realtime = createRealtimeWebSocketServer({
+    server,
+    publisher,
+    clientUrl: ORIGIN,
+    sessionCookieName: "cb_admin_session",
+    authenticateSession: async () => sessionFor("admin"),
+    validateSession: async () => {
+      if (current instanceof Error) throw current;
+      return current;
+    },
+    heartbeatMilliseconds: 60_000,
+    now: () => currentTime,
+  });
+  t.after(async () => {
+    await realtime.close();
+    server.close();
+  });
+  const url = `ws://127.0.0.1:${server.address().port}${ADMIN_REALTIME_PATH}`;
+  for (const state of [
+    "revoked",
+    "expired",
+    "downgraded",
+    "validation-error",
+    "identity-mismatch",
+    "invalid-expiry",
+  ]) {
+    currentTime = new Date();
+    current = sessionFor("admin");
+    const connection = await openSocket(url, {
+      origin: ORIGIN,
+      headers: { Cookie: "cb_admin_session=admin" },
+    });
+    t.after(() => connection.socket.terminate());
+    await connection.firstMessage;
+    if (state === "revoked") current = null;
+    if (state === "expired") currentTime = new Date(Date.now() + 120_000);
+    if (state === "downgraded")
+      current = sessionFor("admin", {
+        user: { id: "user-admin", role: "staff" },
+      });
+    if (state === "validation-error")
+      current = new Error("secret-session-config");
+    if (state === "identity-mismatch")
+      current = sessionFor("admin", {
+        user: { id: "another-user", role: "admin" },
+      });
+    if (state === "invalid-expiry")
+      current = sessionFor("admin", { expiresAt: "invalid" });
+    const isolated = expectNoMessage(connection.socket);
+    publisher.publishAdmin("revenue.updated", {
+      entityId: "private-financial-event",
+    });
+    await isolated;
+    if (state === "downgraded") {
+      const allowed = nextMessage(connection.socket);
+      publisher.publishAdmin("order.updated", { entityId: "shared-order" });
+      assert.equal((await allowed).type, "order.updated");
+      connection.socket.terminate();
+    }
+    await waitFor(() => realtime.connectionCounts().admin === 0);
+  }
+});
+
+test("client identity claims cannot change role or notification recipient; upgrade errors reveal no secrets", async (t) => {
+  const server = createServer((_request, response) => response.end());
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const publisher = createRealtimePublisher();
+  const logged = [];
+  t.mock.method(console, "error", (...args) => logged.push(args));
+  const realtime = createRealtimeWebSocketServer({
+    server,
+    publisher,
+    clientUrl: ORIGIN,
+    sessionCookieName: "cb_admin_session",
+    authenticateSession: async (token) => {
+      if (token === "throw") throw new Error("secret-cookie-session-config");
+      assert.equal(token, "staff");
+      return sessionFor("staff");
+    },
+    validateSession: async (sessionId) => {
+      assert.equal(sessionId, "session-staff");
+      return sessionFor("staff");
+    },
+  });
+  t.after(async () => {
+    await realtime.close();
+    server.close();
+  });
+  const base = `ws://127.0.0.1:${server.address().port}${ADMIN_REALTIME_PATH}`;
+  assert.equal(
+    await rejectedUpgradeStatus(base, {
+      origin: ORIGIN,
+      headers: { Cookie: "cb_admin_session=throw" },
+    }),
+    500
+  );
+  const connection = await openSocket(
+    `${base}?role=admin&userId=user-other&sessionId=session-admin&room=admin&notificationChannel=user-other`,
+    {
+      origin: ORIGIN,
+      headers: {
+        Cookie: "cb_admin_session=staff",
+        "X-User-Id": "user-other",
+        "X-Role": "admin",
+      },
+    }
+  );
+  t.after(() => connection.socket.terminate());
+  const ready = await connection.firstMessage;
+  assert.doesNotMatch(
+    JSON.stringify(ready),
+    /cookie|session|secret|user-other/u
+  );
+  const isolated = expectNoMessage(connection.socket);
+  publisher.publishAdmin("revenue.updated", { entityId: "financial" });
+  publisher.publishAdmin(
+    "notification.updated",
+    { entityId: "other-private-notification" },
+    { recipientUserId: "user-other" }
+  );
+  await isolated;
+  const own = nextMessage(connection.socket);
+  publisher.publishAdmin(
+    "notification.updated",
+    { entityId: "own-notification" },
+    { recipientUserId: "user-staff" }
+  );
+  assert.equal((await own).entityId, "own-notification");
+  const closed = nextClose(connection.socket);
+  connection.socket.send(
+    JSON.stringify({
+      subscribe: "admin",
+      userId: "user-other",
+      role: "admin",
+      token: "secret-token",
+    })
+  );
+  assert.deepEqual(await closed, {
+    code: 1008,
+    reason: "Realtime connections are server-push only",
+  });
+  assert.deepEqual(logged, []);
+});
+
+test("shutdown settles pending delivery validation without sending events after admission closes", async (t) => {
+  const server = createServer((_request, response) => response.end());
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const publisher = createRealtimePublisher();
+  let release;
+  let started;
+  const validating = new Promise((resolve) => {
+    started = resolve;
+  });
+  const realtime = createRealtimeWebSocketServer({
+    server,
+    publisher,
+    clientUrl: ORIGIN,
+    sessionCookieName: "cb_admin_session",
+    authenticateSession: async () => sessionFor("admin"),
+    validateSession: () =>
+      new Promise((resolve) => {
+        release = resolve;
+        started();
+      }),
+  });
+  t.after(async () => {
+    release?.(sessionFor("admin"));
+    await realtime.close();
+    server.close();
+  });
+  const connection = await openSocket(
+    `ws://127.0.0.1:${server.address().port}${ADMIN_REALTIME_PATH}`,
+    {
+      origin: ORIGIN,
+      headers: { Cookie: "cb_admin_session=admin" },
+    }
+  );
+  t.after(() => connection.socket.terminate());
+  await connection.firstMessage;
+  const messages = [];
+  connection.socket.on("message", (data) => messages.push(data.toString()));
+  publisher.publishAdmin("order.updated", { entityId: "pending-1" });
+  publisher.publishAdmin("order.updated", { entityId: "pending-2" });
+  await validating;
+  let settled = false;
+  const shutdown = realtime.close({ drainMilliseconds: 100 }).then(() => {
+    settled = true;
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false);
+  release(sessionFor("admin"));
+  await shutdown;
+  assert.deepEqual(messages, []);
+  assert.deepEqual(realtime.connectionCounts(), { admin: 0, storefront: 0 });
 });

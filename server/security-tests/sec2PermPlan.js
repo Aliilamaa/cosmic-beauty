@@ -55,14 +55,15 @@ export const PERM_SETUP = Object.freeze([
   setup("staff-b-login", { httpRequests: 1, authAttempts: 1 }),
   setup("identity-fixture-inserts", { serviceOperations: 3 }),
   setup("notification-fixture-inserts", { serviceOperations: 3 }),
+  setup("checkout-store-details", { httpRequests: 1 }),
   setup("checkout-category", { httpRequests: 1 }),
   setup("checkout-brand", { httpRequests: 1 }),
   setup("checkout-product", { httpRequests: 1 }),
   setup("checkout-product-image", { httpRequests: 1 }),
   setup("checkout-product-activation", { httpRequests: 1 }),
   setup("checkout-inventory-adjustment", { httpRequests: 1 }),
-  setup("checkout-order-a", { httpRequests: 1 }),
-  setup("checkout-order-b", { httpRequests: 1 }),
+  setup("checkout-order-a", { httpRequests: 1, serviceOperations: 1 }),
+  setup("checkout-order-b", { httpRequests: 1, serviceOperations: 1 }),
 ]);
 
 export const PERM_FIXTURES = Object.freeze([
@@ -312,4 +313,35 @@ export const EXECUTION_BUDGET = Object.freeze({
   authAttempts: PLAN_TOTALS.authAttempts + SETUP_TOTALS.authAttempts,
   serviceOperations:
     PLAN_TOTALS.serviceOperations + SETUP_TOTALS.serviceOperations,
+});
+
+// Fast-track closure deliberately executes only this row, not the legacy matrix.
+export const PERM_SMOKE_SCENARIOS = Object.freeze([
+  scenario({
+    id: "critical-permissions-smoke",
+    coverageId: "representative-critical-permissions",
+    purpose:
+      "One representative smoke using the existing authenticated fixtures.",
+    httpRequests: 9,
+    serviceOperations: 2,
+    expectedSecuritySideEffects: [
+      "Staff confirms one Order; Admin deactivates Staff-B",
+    ],
+    forbiddenBusinessSideEffects: ["Denied requests change no business state"],
+  }),
+]);
+export const SMOKE_PLAN_TOTALS = Object.freeze({
+  executableScenarios: PERM_SMOKE_SCENARIOS.length,
+  helpers: 0,
+  totalEntries: PERM_SMOKE_SCENARIOS.length,
+  httpRequests: sum(PERM_SMOKE_SCENARIOS, "httpRequests"),
+  authAttempts: sum(PERM_SMOKE_SCENARIOS, "authAttempts"),
+  serviceOperations: sum(PERM_SMOKE_SCENARIOS, "serviceOperations"),
+});
+export const SMOKE_EXECUTION_BUDGET = Object.freeze({
+  executableScenarios: SMOKE_PLAN_TOTALS.executableScenarios,
+  httpRequests: SMOKE_PLAN_TOTALS.httpRequests + SETUP_TOTALS.httpRequests,
+  authAttempts: SMOKE_PLAN_TOTALS.authAttempts + SETUP_TOTALS.authAttempts,
+  serviceOperations:
+    SMOKE_PLAN_TOTALS.serviceOperations + SETUP_TOTALS.serviceOperations,
 });

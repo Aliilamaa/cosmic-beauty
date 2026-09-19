@@ -36,15 +36,15 @@ test("Permissions costs are derived from declarative scenario and setup rows", (
     serviceOperations: 12,
   });
   assert.deepEqual(SETUP_TOTALS, {
-    httpRequests: 11,
+    httpRequests: 12,
     authAttempts: 3,
-    serviceOperations: 6,
+    serviceOperations: 8,
   });
   assert.deepEqual(EXECUTION_BUDGET, {
     executableScenarios: 16,
-    httpRequests: 80,
+    httpRequests: 81,
     authAttempts: 3,
-    serviceOperations: 18,
+    serviceOperations: 20,
   });
 });
 

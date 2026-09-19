@@ -40,9 +40,9 @@ import {
   withTimeout,
 } from "./sec2AuthRunner.js";
 import {
-  EXECUTION_BUDGET,
-  PERM_SCENARIOS,
-  PLAN_TOTALS,
+  SMOKE_EXECUTION_BUDGET as EXECUTION_BUDGET,
+  PERM_SMOKE_SCENARIOS as PERM_SCENARIOS,
+  SMOKE_PLAN_TOTALS as PLAN_TOTALS,
   SETUP_TOTALS,
 } from "./sec2PermPlan.js";
 import {
@@ -51,6 +51,7 @@ import {
   createNotificationFixtures,
   createOrderFixture,
   PERM_KNOWN_PASSWORD,
+  PERM_STORE_DETAILS,
   runCleanup,
 } from "./sec2PermFixtures.js";
 import {
@@ -64,7 +65,8 @@ import {
 } from "./sec2AuthTransport.js";
 import {
   createSharedState,
-  SCENARIO_EXECUTORS,
+  SMOKE_EXECUTORS as SCENARIO_EXECUTORS,
+  getPermFailureEvidence,
   uploadImage,
 } from "./sec2PermScenarios.js";
 import { assertCertifiedBaseline } from "./sec2Harness.js";
@@ -123,7 +125,7 @@ const STAGE_FAILURE_CODES = Object.freeze({
   FIXTURE_CREATION: "FIXTURE_CREATION_FAILED",
   APPLICATION_POOL_START: "APPLICATION_START_FAILED",
   SESSION_ESTABLISHMENT: "SESSION_ESTABLISHMENT_FAILED",
-  SCENARIO_EXECUTION: "SCENARIO_FINDING",
+  SCENARIO_EXECUTION: "SCENARIO_EXECUTION_FAILED",
   POOL_DRAIN: "POOL_DRAIN_FAILED",
   CLEANUP: "CLEANUP_FAILED",
   FRESH_VERIFICATION: "FRESH_VERIFICATION_FAILED",
@@ -142,6 +144,8 @@ const SAFE_ERRORS_BASE = {
   FIXTURE_CREATION_FAILED: "SEC2 Perm fixture creation failed.",
   SESSION_ESTABLISHMENT_FAILED: "SEC2 Perm session establishment failed.",
   SCENARIO_FINDING: "SEC2 Perm scenario execution found a finding.",
+  SCENARIO_EXECUTION_FAILED:
+    "SEC2 Perm scenario infrastructure or fixture state failed.",
   POOL_DRAIN_FAILED: "SEC2 Perm could not drain the application pool.",
   CLEANUP_FAILED: "SEC2 Perm cleanup failed.",
   CLEANUP_DEADLINE_EXPIRED: "SEC2 Perm cleanup exceeded its deadline.",
@@ -169,7 +173,12 @@ export function sanitizeFailure(error, fallbackCode) {
   const code = Object.hasOwn(SAFE_ERRORS, error?.code)
     ? error.code
     : fallbackCode;
-  return Object.freeze({ code, message: SAFE_ERRORS[code] ?? code });
+  const evidence = getPermFailureEvidence(error);
+  return Object.freeze({
+    code,
+    message: SAFE_ERRORS[code] ?? code,
+    ...(evidence ? { evidence } : {}),
+  });
 }
 
 function scenarioReport(rows, completed = new Map(), findingId = null) {
@@ -331,7 +340,7 @@ async function endClient(raw, phase) {
   }
 }
 
-async function readOnlyConnected(raw, phase, operation) {
+export async function readOnlyConnected(raw, phase, operation) {
   await phase.wait(raw.query("BEGIN TRANSACTION READ ONLY"));
   try {
     const value = await phase.wait(operation(raw));
@@ -556,7 +565,8 @@ export async function runSec2PermLive(input, dependencies = {}) {
       }
     );
     assertCertifiedBaseline(baseline);
-    await settleClient(baselineClient, phase);
+    // Retain the verified harness-only observer until POOL_DRAIN. Each later
+    // observation uses a new READ ONLY transaction, so committed changes are visible.
     passStage(phase);
 
     phase = await beginStage("FIXTURE_CONNECTION");
@@ -657,6 +667,12 @@ export async function runSec2PermLive(input, dependencies = {}) {
       app,
       shared: createSharedState(),
       sql: pool,
+      observationSql: {
+        query: (text, values) =>
+          readOnlyConnected(baselineClient, phase, (client) =>
+            client.query(text, values)
+          ),
+      },
       transport: createInProcessTransport(app),
       sideEffects: { realtime: realtimePublisher, storage: imageStorage },
     };
@@ -732,6 +748,23 @@ export async function runSec2PermLive(input, dependencies = {}) {
         csrfToken: JSON.parse(staffBLogin.body).csrfToken,
       },
     };
+
+    // The certified empty baseline has no store_details row; checkout needs one.
+    const checkoutStore = await setupRequest({
+      method: "PUT",
+      path: "/api/admin/store-details",
+      jar: adminJar,
+      headers: {
+        origin: context.clientUrl,
+        "x-csrf-token": context.sessions.admin.csrfToken,
+      },
+      body: PERM_STORE_DETAILS,
+    });
+    assert.equal(
+      checkoutStore.status,
+      200,
+      "checkout Store Details must exist"
+    );
 
     // The Permissions plan needs a real, active, purchasable Product to
     // check out against for its Order fixtures. Built here (not through a
@@ -830,15 +863,19 @@ export async function runSec2PermLive(input, dependencies = {}) {
     assert.equal(stocked.status, 200, stocked.body);
 
     setupCounts.httpRequests += 1;
+    setupCounts.serviceOperations += 1;
     const orderA = await phase.wait(
       createOrderFixture(context.transport, {
         productSlug: activatedProduct.slug,
+        sql: context.sql,
       })
     );
     setupCounts.httpRequests += 1;
+    setupCounts.serviceOperations += 1;
     const orderB = await phase.wait(
       createOrderFixture(context.transport, {
         productSlug: activatedProduct.slug,
+        sql: context.sql,
       })
     );
     context.shared.set("perm-order-a", orderA);
@@ -886,7 +923,10 @@ export async function runSec2PermLive(input, dependencies = {}) {
   } catch (error) {
     const fallback = STAGE_FAILURE_CODES[stage] ?? "TRACKED_WORK_FAILED";
     result.errors.primary = markFailure(error, fallback);
-    if (stage === "SCENARIO_EXECUTION")
+    if (
+      stage === "SCENARIO_EXECUTION" &&
+      result.errors.primary.code === "SCENARIO_FINDING"
+    )
       result.scenarios = scenarioReport(
         PERM_SCENARIOS,
         completed,

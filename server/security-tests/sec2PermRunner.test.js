@@ -14,6 +14,8 @@ import {
 } from "./sec2PermRunner.js";
 import { APP_ROLE, MIGRATOR_ROLE } from "./schemaBootstrap.js";
 import { EXPECTED } from "./testEnvironment.js";
+import { createOrderFixture, PERM_STORE_DETAILS } from "./sec2PermFixtures.js";
+import { validateStoreDetails } from "../utils/validation.js";
 
 const source = await readFile(
   new URL("./sec2PermRunner.js", import.meta.url),
@@ -28,6 +30,66 @@ const dedicated = Object.freeze({
 const configText = `${Object.entries(dedicated)
   .map(([key, value]) => `${key}=${value}`)
   .join("\n")}\n`;
+
+test("checkout creates valid Store Details through the counted Admin setup path", () => {
+  assert.deepEqual(
+    validateStoreDetails(PERM_STORE_DETAILS),
+    PERM_STORE_DETAILS
+  );
+  assert.match(
+    source,
+    /const checkoutStore = await setupRequest\(\{\s*method: "PUT",\s*path: "\/api\/admin\/store-details",\s*jar: adminJar,\s*headers: \{\s*origin: context.clientUrl,\s*"x-csrf-token": context.sessions.admin.csrfToken,\s*\},\s*body: PERM_STORE_DETAILS,/u
+  );
+  assert.ok(
+    source.indexOf("const checkoutStore =") < source.indexOf("const orderA =")
+  );
+  assert.match(source, /assert.equal\(\s*checkoutStore.status,\s*200/u);
+});
+
+test("checkout fixtures resolve private id and version without changing public checkout", async () => {
+  const publicOrder = {
+    trackingId: "CB-00000000000000000001",
+    status: "placed",
+  };
+  const internal = { id: "c1c8ee69-d241-4275-8a0f-b60622616120", version: 1 };
+  let requests = 0;
+  let queries = 0;
+  const transport = {
+    async request(request) {
+      requests += 1;
+      assert.equal(request.method, "POST");
+      assert.equal(request.path, "/api/storefront/orders");
+      assert.equal(request.body.items[0].slug, "fixture-product");
+      return { status: 201, body: JSON.stringify({ order: publicOrder }) };
+    },
+  };
+  const sql = {
+    async query(statement, values) {
+      queries += 1;
+      assert.equal(
+        statement,
+        "SELECT id,version FROM orders WHERE tracking_id=$1"
+      );
+      assert.deepEqual(values, [publicOrder.trackingId]);
+      return { rowCount: 1, rows: [internal] };
+    },
+  };
+  assert.deepEqual(
+    await createOrderFixture(transport, {
+      productSlug: "fixture-product",
+      sql,
+    }),
+    { ...publicOrder, ...internal }
+  );
+  assert.deepEqual([requests, queries], [1, 1]);
+  await assert.rejects(
+    createOrderFixture(transport, {
+      productSlug: "fixture-product",
+      sql: { query: async () => ({ rowCount: 0, rows: [] }) },
+    }),
+    /checkout fixture Order must exist/u
+  );
+});
 
 test("app and migrator connection identities keep separate credentials", () => {
   const migratorPassword = "synthetic-migrator-password";

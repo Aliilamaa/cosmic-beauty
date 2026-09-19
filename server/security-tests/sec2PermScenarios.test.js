@@ -6,12 +6,82 @@ import {
   buildMultipartBody,
   buildTestPng,
   createSharedState,
+  uploadImage,
 } from "./sec2PermScenarios.js";
+import { productImageUpload } from "../middleware/productImageUpload.js";
+import { createCatalogImageService } from "../services/catalogImageService.js";
+import {
+  processProductImage,
+  removeImageUploadTemporaryFile,
+} from "../utils/imageProcessing.js";
+import { createInMemoryImageStorage } from "./sec2PermRunner.js";
 
 const source = await readFile(
   new URL("./sec2PermScenarios.js", import.meta.url),
   "utf8"
 );
+
+test("fixture upload passes real multipart and image validation; altText stays required", async (t) => {
+  const stopBeforeDatabase = new Error("offline preflight boundary");
+  const service = createCatalogImageService({
+    pool: {
+      query: async () => {
+        throw stopBeforeDatabase;
+      },
+    },
+    imageStorage: createInMemoryImageStorage(),
+  });
+  let verification;
+  let requests = 0;
+  const response = await uploadImage(
+    {
+      clientUrl: "http://localhost:5173",
+      app(request, response) {
+        productImageUpload(request, response, (error) => {
+          verification = (async () => {
+            assert.ifError(error);
+            t.after(() => removeImageUploadTemporaryFile(request.file));
+            assert.equal(
+              request.body.altText,
+              "SEC2 Permissions fixture image"
+            );
+            assert.equal(request.body.expectedVersion, "7");
+            const processed = await processProductImage(request.file.path, {
+              declaredMimeType: request.file.mimetype,
+            });
+            assert.equal(processed.main.width, 8);
+            const productId = "c1c8ee69-d241-4275-8a0f-b60622616120";
+            const input = { ...request.body, file: request.file };
+            await assert.rejects(
+              service.addImage(productId, input),
+              (error) => error === stopBeforeDatabase
+            );
+            await assert.rejects(
+              service.addImage(productId, { ...input, altText: undefined }),
+              {
+                status: 422,
+                code: "CATALOG_VALIDATION_ERROR",
+              }
+            );
+          })();
+          verification.then(
+            () => response.end(),
+            () => response.end()
+          );
+        });
+      },
+    },
+    {
+      countHttp() {
+        requests += 1;
+      },
+    },
+    { path: "/fixture-image", csrfToken: "synthetic-token", expectedVersion: 7 }
+  );
+  await verification;
+  assert.equal(response.status, 200);
+  assert.equal(requests, 1);
+});
 
 test("multipart fixture is valid and replacement explicitly uses PUT", () => {
   const png = buildTestPng();

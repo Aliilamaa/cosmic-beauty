@@ -82,6 +82,7 @@ export function createRealtimeWebSocketServer({
   });
   const adminConnections = new Map();
   const storefrontConnections = new Set();
+  const pendingDeliveries = new Set();
   let heartbeatRunning = false;
   /* Set by stopAccepting() so admission stops before anything is torn down. The
      upgrade handler awaits authentication, so it is checked on both sides of that
@@ -157,7 +158,8 @@ export function createRealtimeWebSocketServer({
       }
       if (
         !session ||
-        ![ADMIN_ROLES.ADMIN, ADMIN_ROLES.STAFF].includes(session.user.role)
+        ![ADMIN_ROLES.ADMIN, ADMIN_ROLES.STAFF].includes(session.user?.role) ||
+        !(new Date(session.expiresAt) > now())
       ) {
         rejectUpgrade(socket, 401, "Unauthorized");
         return;
@@ -171,6 +173,27 @@ export function createRealtimeWebSocketServer({
   }
 
   server.on("upgrade", upgrade);
+
+  async function refreshSession(socket, connection) {
+    try {
+      if (!(connection.expiresAt > now())) throw new Error("Expired session");
+      const session = await validateSession(connection.sessionId);
+      if (
+        !session ||
+        session.sessionId !== connection.sessionId ||
+        session.user?.id !== connection.userId ||
+        ![ADMIN_ROLES.ADMIN, ADMIN_ROLES.STAFF].includes(session.user.role) ||
+        !(new Date(session.expiresAt) > now())
+      )
+        throw new Error("Invalid session");
+      connection.role = session.user.role;
+      connection.expiresAt = new Date(session.expiresAt);
+      return session;
+    } catch {
+      socket.terminate();
+      return null;
+    }
+  }
 
   const unsubscribe = publisher.subscribe((message) => {
     const serialized = JSON.stringify(message.event);
@@ -188,15 +211,26 @@ export function createRealtimeWebSocketServer({
     for (const [socket, connection] of adminConnections) {
       if (
         socket.readyState === WebSocket.OPEN &&
-        message.roles.includes(connection.role) &&
         (!message.recipientUserId ||
           message.recipientUserId === connection.userId)
       ) {
-        try {
-          socket.send(serialized);
-        } catch {
-          socket.terminate();
-        }
+        // Revalidate before protected delivery, not just every 30s. Chain per
+        // connection to retain event order; shutdown settles all pending checks.
+        const delivery = (connection.delivery ?? Promise.resolve())
+          .then(async () => {
+            if (closing || socket.readyState !== WebSocket.OPEN) return;
+            const session = await refreshSession(socket, connection);
+            if (
+              !closing &&
+              session &&
+              message.roles.includes(session.user.role)
+            )
+              safeSend(socket, message.event);
+          })
+          .catch(() => socket.terminate());
+        connection.delivery = delivery;
+        pendingDeliveries.add(delivery);
+        void delivery.finally(() => pendingDeliveries.delete(delivery));
       }
     }
   });
@@ -216,21 +250,7 @@ export function createRealtimeWebSocketServer({
           socket.terminate();
           continue;
         }
-        try {
-          const session = await validateSession(connection.sessionId);
-          if (
-            !session ||
-            ![ADMIN_ROLES.ADMIN, ADMIN_ROLES.STAFF].includes(session.user.role)
-          ) {
-            socket.terminate();
-            continue;
-          }
-          connection.role = session.user.role;
-          connection.expiresAt = new Date(session.expiresAt);
-        } catch {
-          socket.terminate();
-          continue;
-        }
+        if (!(await refreshSession(socket, connection))) continue;
         socket.isAlive = false;
         socket.ping();
       }
@@ -249,8 +269,8 @@ export function createRealtimeWebSocketServer({
   heartbeat.unref?.();
 
   /* Stop admitting, without tearing anything down. Separating this from close()
-     is what makes a drain possible: existing sockets keep working while new
-     upgrades are refused. */
+     is what makes a drain possible: existing sockets remain registered until
+     close(), while new upgrades and protected deliveries are refused. */
   function stopAccepting() {
     closing = true;
     server.off("upgrade", upgrade);
@@ -269,9 +289,9 @@ export function createRealtimeWebSocketServer({
     clearInterval(heartbeat);
     unsubscribe();
 
-    // A sweep mid validateSession() holds a database client; let it finish before
-    // the caller ends the pool.
-    if (heartbeatSweep) await heartbeatSweep.catch(() => {});
+    // Heartbeat and delivery validation can hold database clients; settle both
+    // before the caller ends the pool.
+    await Promise.all([heartbeatSweep, ...pendingDeliveries]).catch(() => {});
 
     for (const socket of adminConnections.keys())
       socket.close(1001, "Server shutting down");

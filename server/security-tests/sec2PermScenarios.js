@@ -16,6 +16,62 @@ import { IncomingMessage, ServerResponse } from "node:http";
 import { Duplex } from "node:stream";
 import { createCookieJar } from "./sec2AuthTransport.js";
 
+// Only harness-authored metadata enters result evidence; never assertion values,
+// response bodies, request headers, concrete IDs, or arbitrary error properties.
+const permFailureEvidence = new WeakMap();
+export const getPermFailureEvidence = (error) => permFailureEvidence.get(error);
+const SAFE_RESPONSE_CODES = new Set([
+  "FORBIDDEN",
+  "AUTHENTICATION_REQUIRED",
+  "INVALID_CSRF_TOKEN",
+  "UNTRUSTED_ORIGIN",
+  "NOT_FOUND",
+  "USER_NOT_FOUND",
+  "ORDER_CONFLICT",
+]);
+function permFailure(check, classification, response = null) {
+  const error = Object.assign(new Error("SEC2 Permissions check failed"), {
+    code:
+      classification === "RESPONSE_MISMATCH" ||
+      classification === "RESPONSE_BODY_MISMATCH"
+        ? "SCENARIO_FINDING"
+        : "SCENARIO_EXECUTION_FAILED",
+  });
+  const actualCode = jsonBody(response ?? {})?.code;
+  permFailureEvidence.set(
+    error,
+    Object.freeze({
+      ...check,
+      actualStatus: Number.isInteger(response?.status) ? response.status : null,
+      actualCode:
+        actualCode == null
+          ? null
+          : SAFE_RESPONSE_CODES.has(actualCode)
+            ? actualCode
+            : "OTHER",
+      classification,
+    })
+  );
+  return error;
+}
+async function permRequest(context, meter, check, request) {
+  let response;
+  try {
+    response = await httpCall(context, meter, request);
+  } catch {
+    throw permFailure(check, "INFRASTRUCTURE_FAILURE");
+  }
+  if (!Number.isInteger(response?.status) || response.status >= 500)
+    throw permFailure(check, "INFRASTRUCTURE_FAILURE", response);
+  if (
+    response.status !== check.expectedStatus ||
+    (check.expectedCode !== null &&
+      jsonBody(response)?.code !== check.expectedCode)
+  )
+    throw permFailure(check, "RESPONSE_MISMATCH", response);
+  return response;
+}
+
 function createMeter() {
   let httpRequests = 0;
   let serviceOperations = 0;
@@ -174,6 +230,8 @@ async function multipartRequest(
       return;
     }
     req.push(bodyBuffer);
+    // Match the HTTP parser's completed-message state before ending the stream.
+    req.complete = true;
     req.push(null);
   });
 }
@@ -274,7 +332,10 @@ export async function uploadImage(
   meter.countHttp();
   const { boundary, buffer } = buildMultipartBody({
     data: buildTestPng(),
-    fields: { expectedVersion: String(expectedVersion) },
+    fields: {
+      expectedVersion: String(expectedVersion),
+      altText: "SEC2 Permissions fixture image",
+    },
   });
   return multipartRequest(context.app, {
     method,
@@ -292,7 +353,7 @@ export async function uploadImage(
 
 async function deniedCheckpoint(context, meter, ids = {}) {
   const database = await op(meter, () =>
-    context.sql.query(
+    context.observationSql.query(
       `SELECT
          (SELECT row_to_json(u) FROM (SELECT is_active,deactivated_at FROM admin_users WHERE id=$1) u) admin_user,
          (SELECT row_to_json(o) FROM (SELECT status,payment_status,version FROM orders WHERE id=$2) o) target_order,
@@ -370,48 +431,210 @@ async function staffDeniedAdminOnlyModules(context) {
 }
 
 /* ---- staff-denied-id-bearing-no-oracle ---------------------------------- */
-async function staffDeniedIdBearingNoOracle(context) {
+export async function staffDeniedIdBearingNoOracle(
+  context,
+  targetUserId = context.sessions.admin.userId
+) {
   const meter = createMeter();
   const staff = context.sessions.staff;
-  const admin = context.sessions.admin;
   const order = context.shared.get("perm-order-a");
   const nonexistentUser = randomUUID();
   const nonexistentOrder = randomUUID();
-  const ids = { userId: admin.userId, orderId: order.id };
-  const before = await deniedCheckpoint(context, meter, ids);
-
-  const realUser = await httpCall(context, meter, {
-    method: "POST",
-    path: `/api/admin/users/${admin.userId}/deactivate`,
-    jar: staff.jar,
-  });
-  const fakeUser = await httpCall(context, meter, {
-    method: "POST",
-    path: `/api/admin/users/${nonexistentUser}/deactivate`,
-    jar: staff.jar,
-  });
-  assert.equal(realUser.status, 403);
-  assert.equal(fakeUser.status, 403);
-  assert.deepEqual(jsonBody(realUser), jsonBody(fakeUser));
-
-  const realOrder = await httpCall(context, meter, {
-    method: "PATCH",
-    path: `/api/admin/orders/${order.id}/payment`,
-    jar: staff.jar,
-  });
-  const fakeOrder = await httpCall(context, meter, {
-    method: "PATCH",
-    path: `/api/admin/orders/${nonexistentOrder}/payment`,
-    jar: staff.jar,
-  });
-  assert.equal(realOrder.status, 403);
-  assert.equal(fakeOrder.status, 403);
-  assert.deepEqual(jsonBody(realOrder), jsonBody(fakeOrder));
-
-  await assertDeniedUnchanged(context, meter, before, ids);
+  const ids = { userId: targetUserId, orderId: order.id };
+  const checkpointCheck = {
+    step: "denied-checkpoint-before",
+    method: null,
+    route: null,
+    expectedStatus: null,
+    expectedCode: null,
+  };
+  let before;
+  try {
+    before = await deniedCheckpoint(context, meter, ids);
+  } catch {
+    throw permFailure(checkpointCheck, "INFRASTRUCTURE_FAILURE");
+  }
+  for (const [family, method, route, existing, missing] of [
+    [
+      "user",
+      "POST",
+      "/api/admin/users/:id/deactivate",
+      targetUserId,
+      nonexistentUser,
+    ],
+    [
+      "order",
+      "PATCH",
+      "/api/admin/orders/:id/payment",
+      order.id,
+      nonexistentOrder,
+    ],
+  ]) {
+    const check = {
+      method,
+      route,
+      expectedStatus: 403,
+      expectedCode: "FORBIDDEN",
+    };
+    const responses = [];
+    for (const [label, id] of [
+      ["existing", existing],
+      ["missing", missing],
+    ]) {
+      responses.push(
+        await permRequest(
+          context,
+          meter,
+          { ...check, step: `${family}-${label}-denied` },
+          {
+            method,
+            path: route.replace(":id", id),
+            jar: staff.jar,
+            headers: { "x-csrf-token": staff.csrfToken },
+            ...(family === "order"
+              ? { body: { expectedVersion: order.version, status: "paid" } }
+              : {}),
+          }
+        )
+      );
+    }
+    try {
+      assert.deepEqual(jsonBody(responses[0]), jsonBody(responses[1]));
+    } catch {
+      throw permFailure(
+        { ...check, step: `${family}-no-oracle` },
+        "RESPONSE_BODY_MISMATCH",
+        responses[1]
+      );
+    }
+  }
+  try {
+    await assertDeniedUnchanged(context, meter, before, ids);
+  } catch {
+    throw permFailure(
+      { ...checkpointCheck, step: "denied-checkpoint-after" },
+      "UNSAFE_OR_UNVERIFIED_STATE"
+    );
+  }
 
   return { ...meter.counts, evidence: { noOracle: true } };
 }
+
+export async function criticalPermissionsSmoke(context) {
+  const meter = createMeter();
+  const { admin, staff, staffB } = context.sessions;
+  const order = context.shared.get("perm-order-a");
+  const request = (
+    step,
+    method,
+    route,
+    path,
+    session,
+    body,
+    expectedStatus,
+    expectedCode = null,
+    csrf = true
+  ) =>
+    permRequest(
+      context,
+      meter,
+      { step, method, route, expectedStatus, expectedCode },
+      {
+        method,
+        path,
+        jar: session?.jar,
+        body,
+        headers: session && csrf ? { "x-csrf-token": session.csrfToken } : {},
+      }
+    );
+  await request(
+    "unauthenticated-denied",
+    "GET",
+    "/api/admin/orders",
+    "/api/admin/orders",
+    null,
+    undefined,
+    401,
+    "AUTHENTICATION_REQUIRED"
+  );
+  const allowed = await request(
+    "staff-order-confirm",
+    "PATCH",
+    "/api/admin/orders/:id/status",
+    `/api/admin/orders/${order.id}/status`,
+    staff,
+    { expectedVersion: order.version, status: "confirmed" },
+    200
+  );
+  const confirmed = jsonBody(allowed)?.order;
+  if (!Number.isInteger(confirmed?.version) || confirmed.status !== "confirmed")
+    throw permFailure(
+      {
+        step: "staff-order-confirm-state",
+        method: "PATCH",
+        route: "/api/admin/orders/:id/status",
+        expectedStatus: 200,
+        expectedCode: null,
+      },
+      "INVALID_RESPONSE_STATE",
+      allowed
+    );
+  context.shared.set("perm-order-a", { ...order, version: confirmed.version });
+  await request(
+    "staff-users-denied",
+    "GET",
+    "/api/admin/users",
+    "/api/admin/users",
+    staff,
+    undefined,
+    403,
+    "FORBIDDEN"
+  );
+  const denied = await staffDeniedIdBearingNoOracle(context, staffB.userId);
+  await request(
+    "missing-csrf-denied",
+    "PATCH",
+    "/api/admin/orders/:id/status",
+    `/api/admin/orders/${order.id}/status`,
+    staff,
+    { expectedVersion: confirmed.version, status: "cancelled" },
+    403,
+    "INVALID_CSRF_TOKEN",
+    false
+  );
+  // Staff-B is no longer needed after this final check; Admin must not target self.
+  const privileged = await request(
+    "admin-user-deactivate",
+    "POST",
+    "/api/admin/users/:id/deactivate",
+    `/api/admin/users/${staffB.userId}/deactivate`,
+    admin,
+    undefined,
+    200
+  );
+  if (jsonBody(privileged)?.user?.isActive !== false)
+    throw permFailure(
+      {
+        step: "admin-user-deactivate-state",
+        method: "POST",
+        route: "/api/admin/users/:id/deactivate",
+        expectedStatus: 200,
+        expectedCode: null,
+      },
+      "INVALID_RESPONSE_STATE",
+      privileged
+    );
+  return {
+    httpRequests: meter.counts.httpRequests + denied.httpRequests,
+    authAttempts: 0,
+    serviceOperations: denied.serviceOperations,
+    evidence: { criticalSmokePassed: true },
+  };
+}
+
+export const SMOKE_EXECUTORS = Object.freeze({
+  "critical-permissions-smoke": criticalPermissionsSmoke,
+});
 
 /* ---- staff-orders-read-allowed ------------------------------------------ */
 async function staffOrdersReadAllowed(context) {

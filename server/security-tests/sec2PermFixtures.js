@@ -135,6 +135,15 @@ const CHECKOUT_TEMPLATE = Object.freeze({
   paymentMethod: "cash_on_delivery",
 });
 
+export const PERM_STORE_DETAILS = Object.freeze({
+  supportEmail: "support@sec2-perm.invalid",
+  businessPhone: "+96170123456",
+  instagramUrl: "https://www.instagram.com/sec2perm",
+  orderNotificationEmail: "orders@sec2-perm.invalid",
+  beirutDeliveryFeeCents: 0,
+  outsideBeirutDeliveryFeeCents: 0,
+});
+
 /*
  * Places one real Order through the public checkout HTTP path (unauthenticated,
  * exactly like a real customer) so the fixture is schema-proof by construction
@@ -142,7 +151,7 @@ const CHECKOUT_TEMPLATE = Object.freeze({
  * purchasable Product slug -- passed in by the caller once the catalog
  * fixture Product exists.
  */
-export async function createOrderFixture(transport, { productSlug }) {
+export async function createOrderFixture(transport, { productSlug, sql }) {
   assert.ok(productSlug, "an active Product slug is required for checkout");
   const response = await transport.request({
     method: "POST",
@@ -159,5 +168,14 @@ export async function createOrderFixture(transport, { productSlug }) {
     `SEC2 Perm order fixture checkout failed: ${response.body}`
   );
   const body = JSON.parse(response.body);
-  return body.order;
+  // Public checkout intentionally omits the internal fields used by Admin APIs.
+  assert.ok(body.order?.trackingId, "checkout must return an Order reference");
+  const internal = await sql.query(
+    "SELECT id,version FROM orders WHERE tracking_id=$1",
+    [body.order.trackingId]
+  );
+  assert.equal(internal.rowCount, 1, "checkout fixture Order must exist");
+  assert.ok(internal.rows[0].id, "checkout fixture Order must have an id");
+  assert.ok(Number.isInteger(internal.rows[0].version));
+  return { ...body.order, ...internal.rows[0] };
 }

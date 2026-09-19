@@ -201,6 +201,61 @@ function New-SanitizedResult(
     }
 }
 
+function Assert-Properties($Value, [string[]]$Names, [string]$Description) {
+    if ($null -eq $Value) { throw "$Description is missing" }
+    $Present = @($Value.PSObject.Properties.Name)
+    foreach ($Name in $Names) {
+        if ($Present -notcontains $Name) { throw "$Description is missing $Name" }
+    }
+}
+
+function Assert-SupervisionResult($Child) {
+    Assert-Properties $Child @(
+        'output', 'exitCode', 'graceUsed', 'terminated',
+        'containmentUnproven', 'nodeInitializationMarkerReceived',
+        'supervisionFailure', 'lastStage', 'stageTimedOut', 'stageElapsedMs'
+    ) 'Node supervision result'
+    if ($Child.stageElapsedMs -isnot [ValueType] -or [int64]$Child.stageElapsedMs -lt 0) {
+        throw 'Node supervision result has invalid stageElapsedMs'
+    }
+}
+
+function ConvertTo-ValidatedNodeReport($Candidate, [int64]$StageElapsedMs) {
+    Assert-Properties $Candidate @('schemaVersion', 'mode', 'outcome', 'deadline', 'scenarios', 'lifecycle', 'errors') 'Node result'
+    Assert-Properties $Candidate.deadline @('expired', 'containmentGraceUsed') 'Node deadline evidence'
+    Assert-Properties $Candidate.lifecycle @('poolDrained', 'cleanup', 'freshVerification', 'shutdown', 'lastStage', 'stageResult') 'Node lifecycle evidence'
+    Assert-Properties $Candidate.lifecycle.cleanup @('attempted', 'state', 'baselineRestored') 'Node cleanup evidence'
+    Assert-Properties $Candidate.errors @('primary', 'poolDrain', 'cleanup', 'freshVerification', 'shutdown') 'Node error evidence'
+    if ($Candidate.schemaVersion -cne 'sec2-perm-result-v1' -or $Candidate.mode -cne 'SEC2-PERM' -or
+        $Candidate.outcome -cnotin @('PASS', 'FINDING', 'INCONCLUSIVE', 'ABORT')) {
+        throw 'Node result identity or outcome is invalid'
+    }
+    # PowerShell owns stage timing because it observes the stage markers and
+    # enforces their deadlines. Node emits names only; never merge two clocks.
+    $Candidate.lifecycle | Add-Member -NotePropertyName stageElapsedMs -NotePropertyValue $StageElapsedMs -Force
+    return $Candidate
+}
+
+function Get-SafePrimaryError($Value) {
+    if ($null -eq $Value -or @($Value.PSObject.Properties.Name) -notcontains 'errors' -or
+        $null -eq $Value.errors -or @($Value.errors.PSObject.Properties.Name) -notcontains 'primary') {
+        return $null
+    }
+    return $Value.errors.primary
+}
+
+function Invoke-ShutdownOnce([bool]$Required, [scriptblock]$Action) {
+    if (-not $Required) {
+        return [ordered]@{ invoked = $false; result = $null; failure = $null }
+    }
+    try {
+        return [ordered]@{ invoked = $true; result = (& $Action); failure = $null }
+    }
+    catch {
+        return [ordered]@{ invoked = $true; result = $null; failure = $_ }
+    }
+}
+
 function Get-NodeInitializationBudget(
     [ValidateSet('Live')]
     [string]$RequestedMode
@@ -1057,6 +1112,7 @@ try {
     $NodeMode = 'live'
     [Environment]::SetEnvironmentVariable($DeadlineEnvironmentName, [string]$OperationalDeadline.ToUnixTimeMilliseconds(), 'Process')
     $Child = Invoke-NodeChild "`"$LauncherPath`" $NodeMode $Authorization" ([ref]$InputObject) $NodeInitializationBudgetMilliseconds $LauncherDeadline $OperationalDeadline $ContainmentDeadline
+    Assert-SupervisionResult $Child
     if ($Child.containmentUnproven) { $ForceContainmentUnproven = $true }
     if ($null -ne $Child.supervisionFailure) {
         $Report = New-SanitizedResult $Child.supervisionFailure.code $Child.supervisionFailure.message $Mode
@@ -1086,9 +1142,13 @@ try {
         $Report.lifecycle.stageElapsedMs = $Child.stageElapsedMs
     }
     else {
-        try { $Report = $Child.output | ConvertFrom-Json -ErrorAction Stop }
+        try {
+            $CandidateReport = $Child.output | ConvertFrom-Json -ErrorAction Stop
+            $Report = ConvertTo-ValidatedNodeReport $CandidateReport $Child.stageElapsedMs
+        }
         catch {
-            $Report = New-SanitizedResult 'NODE_CHILD_FAILED' 'The Permissions child process failed' $Mode
+            $Report = New-SanitizedResult 'NODE_RESULT_INVALID' 'The Permissions child result was invalid' $Mode
+            $Report.outcome = 'INCONCLUSIVE'
             $Report.lifecycle.lastStage = $Child.lastStage
             $Report.lifecycle.stageResult = 'FAILED'
             $Report.lifecycle.stageElapsedMs = $Child.stageElapsedMs
@@ -1123,47 +1183,19 @@ catch {
         $Report.lifecycle.lastStage = $CurrentPhaseStage
         Complete-OperationalPhase 'FAILED'
     }
+    elseif ($StartupState -ne 'NOT_STARTED') {
+        $Report = New-SanitizedResult 'SUPERVISOR_FAILURE' 'The Permissions supervisor failed' $Mode
+        $Report.outcome = 'INCONCLUSIVE'
+    }
 }
 finally {
-    [Environment]::SetEnvironmentVariable($DeadlineEnvironmentName, $PreviousDeadlineEnvironment, 'Process')
-    $NodePassEvidenceValid = $false
-    if ($Report.outcome -ceq 'PASS') {
-        try {
-            $NodePassEvidenceValid =
-                $Report.schemaVersion -ceq 'sec2-perm-result-v1' -and
-                $Report.mode -ceq 'SEC2-PERM' -and
-                $Report.lifecycle.poolDrained -eq $true -and
-                $Report.lifecycle.cleanup.state -ceq 'COMMITTED' -and
-                $Report.lifecycle.cleanup.baselineRestored -eq $true -and
-                $Report.lifecycle.freshVerification -ceq 'PASS' -and
-                $Report.deadline.expired -ne $true -and
-                $null -eq $Report.errors.primary -and
-                $null -eq $Report.errors.poolDrain -and
-                $null -eq $Report.errors.cleanup -and
-                $null -eq $Report.errors.freshVerification
-        }
-        catch { $NodePassEvidenceValid = $false }
-    }
-    if ($Report.outcome -ceq 'PASS' -and -not $NodePassEvidenceValid) {
-        $Report.outcome = 'INCONCLUSIVE'
-        $Report.errors.primary = [ordered]@{
-            code = 'NODE_RESULT_INVARIANT_FAILED'
-            message = 'The Permissions child reported PASS without complete lifecycle evidence'
-        }
-    }
-    $FailedLifecycle = if ($Report.outcome -cne 'PASS') {
-        [ordered]@{
-            lastStage = $Report.lifecycle.lastStage
-            stageResult = $Report.lifecycle.stageResult
-            stageElapsedMs = $Report.lifecycle.stageElapsedMs
-        }
-    }
-    else { $null }
-    $InputObject = $null
-    $MigratorPassword = $null
-    $ConfigText = $null
-    $Config = $null
-    if ($StartupState -in @('START_REQUESTED', 'CANDIDATE_IDENTIFIED', 'VERIFIED')) {
+    # Nothing that consumes child/report shape may run before this block.
+    # Once startup was requested, shutdown is the first fallible final action.
+    $ShutdownFailure = $null
+    $ShutdownStageResult = $null
+    $ShutdownStageElapsedMs = 0
+    $ShutdownStarted = [DateTimeOffset]::UtcNow
+    $ShutdownAttempt = Invoke-ShutdownOnce ($StartupState -in @('START_REQUESTED', 'CANDIDATE_IDENTIFIED', 'VERIFIED')) {
         try {
             Assert-BeforeDeadline $ContainmentDeadline
             $CurrentPid = Get-IsolatedCandidatePid $ContainmentDeadline
@@ -1179,13 +1211,11 @@ finally {
                         $StopPhaseDeadline = Start-OperationalPhase 'POSTGRES_SHUTDOWN' $PostgresShutdownMilliseconds $FinalHandoffReserveMilliseconds 'POSTGRES_SHUTDOWN_DEADLINE_EXPIRED' 'PostgreSQL shutdown exceeded its operational phase budget' $OperationalDeadline
                     }
                     catch {
-                        $Report.errors.shutdown = [ordered]@{
+                        $ShutdownFailure = [ordered]@{
                             code = 'POSTGRES_SHUTDOWN_DEADLINE_EXPIRED'
                             message = 'PostgreSQL shutdown exceeded its operational phase budget'
                         }
-                        $Report.lifecycle.lastStage = 'POSTGRES_SHUTDOWN'
-                        $Report.lifecycle.stageResult = 'BUDGET_UNAVAILABLE'
-                        $Report.lifecycle.stageElapsedMs = 0
+                        $ShutdownStageResult = 'BUDGET_UNAVAILABLE'
                         $StopPhaseDeadline = $ContainmentDeadline
                         $NormalShutdown = $false
                     }
@@ -1206,12 +1236,11 @@ finally {
                 $StopStatus = Complete-SupervisedProcess $StopChild $StopActionDeadline $StopPhaseDeadline $false
                 $ProofDeadline = $StopPhaseDeadline
                 if ($NormalShutdown -and $StopStatus.timedOut) {
-                    $Report.errors.shutdown = [ordered]@{
+                    $ShutdownFailure = [ordered]@{
                         code = 'POSTGRES_SHUTDOWN_DEADLINE_EXPIRED'
                         message = 'PostgreSQL shutdown exceeded its operational phase budget'
                     }
-                    $Report.lifecycle.lastStage = 'POSTGRES_SHUTDOWN'
-                    $Report.lifecycle.stageResult = 'DEADLINE_EXPIRED'
+                    $ShutdownStageResult = 'DEADLINE_EXPIRED'
                     $ProofDeadline = $ContainmentDeadline
                 }
 
@@ -1226,7 +1255,8 @@ finally {
                     $StopStatus.outputHandlingSafe -and $StopStatus.exitCode -eq 0 -and
                     $null -eq $CandidateProcess -and -not $PidFilePresent -and $PortAvailable
                 $StartupState = if ($Stopped) { 'STOPPED' } else { 'CONTAINMENT_UNPROVEN' }
-                if ($NormalShutdown) { Complete-OperationalPhase $(if ($Stopped) { 'PASS' } else { 'FAILED' }) }
+                $ShutdownStageResult = if ($Stopped) { 'PASS' } else { 'FAILED' }
+                $ShutdownStageElapsedMs = [Math]::Min($PostgresShutdownMilliseconds, [Math]::Max(0, [int][Math]::Floor(([DateTimeOffset]::UtcNow - $ShutdownStarted).TotalMilliseconds)))
             }
             else {
                 $StartupState = 'CONTAINMENT_UNPROVEN'
@@ -1234,35 +1264,142 @@ finally {
         }
         catch {
             $StartupState = 'CONTAINMENT_UNPROVEN'
+            if ($null -eq $ShutdownFailure) {
+                $ShutdownFailure = [ordered]@{
+                    code = 'CONTAINMENT_UNPROVEN'
+                    message = 'Exact isolated-process containment could not be proven'
+                }
+            }
+            if ($null -eq $ShutdownStageResult) { $ShutdownStageResult = 'FAILED' }
+        }
+        return [ordered]@{
+            startupState = $StartupState
+            failure = $ShutdownFailure
+            stageResult = $ShutdownStageResult
+            stageElapsedMs = $ShutdownStageElapsedMs
         }
     }
-    if ($ForceContainmentUnproven) { $StartupState = 'CONTAINMENT_UNPROVEN' }
-    if ($null -ne $OperationalDeadline -and [DateTimeOffset]::UtcNow -ge $OperationalDeadline) {
-        $ContainmentGraceUsed = $true
+    if ($ShutdownAttempt.invoked) {
+        if ($null -ne $ShutdownAttempt.failure) {
+            $StartupState = 'CONTAINMENT_UNPROVEN'
+            $ShutdownFailure = [ordered]@{
+                code = 'CONTAINMENT_UNPROVEN'
+                message = 'Exact isolated-process containment could not be proven'
+            }
+            $ShutdownStageResult = 'FAILED'
+        }
+        else {
+            $StartupState = $ShutdownAttempt.result.startupState
+            $ShutdownFailure = $ShutdownAttempt.result.failure
+            $ShutdownStageResult = $ShutdownAttempt.result.stageResult
+            $ShutdownStageElapsedMs = $ShutdownAttempt.result.stageElapsedMs
+        }
     }
-    if ($null -ne $OperationalDeadline -and [DateTimeOffset]::UtcNow -ge $OperationalDeadline) {
-        $Report.deadline.expired = $true
-        $Report.outcome = if ($Report.outcome -eq 'ABORT') { 'ABORT' } else { 'INCONCLUSIVE' }
+    if ($ForceContainmentUnproven) {
+        $StartupState = 'CONTAINMENT_UNPROVEN'
     }
-    if ($ContainmentGraceUsed) { $Report.deadline.containmentGraceUsed = $true }
-    $Report.lifecycle.shutdown = $StartupState
-    if ($StartupState -eq 'STOPPED' -and $Report.outcome -ceq 'PASS') {
-        $Report.lifecycle.lastStage = 'COMPLETE'
-        $Report.lifecycle.stageResult = 'PASS'
-        $Report.lifecycle.stageElapsedMs = 0
-    }
-    elseif ($null -ne $FailedLifecycle) {
-        $Report.lifecycle.lastStage = $FailedLifecycle.lastStage
-        $Report.lifecycle.stageResult = $FailedLifecycle.stageResult
-        $Report.lifecycle.stageElapsedMs = $FailedLifecycle.stageElapsedMs
-    }
-    if ($StartupState -eq 'CONTAINMENT_UNPROVEN') {
-        $Report.outcome = if ($Report.outcome -eq 'ABORT') { 'ABORT' } else { 'INCONCLUSIVE' }
-        $Report.errors.shutdown = [ordered]@{
+    if ($StartupState -eq 'CONTAINMENT_UNPROVEN' -and $null -eq $ShutdownFailure) {
+        $ShutdownFailure = [ordered]@{
             code = 'CONTAINMENT_UNPROVEN'
             message = 'Exact isolated-process containment could not be proven'
         }
+        if ($null -eq $ShutdownStageResult) { $ShutdownStageResult = 'FAILED' }
+    }
+
+    # Shutdown is complete (or separately failed) before any result shape is
+    # consumed. Reporting failures can no longer bypass containment.
+    $OriginalReport = $Report
+    try {
+        [Environment]::SetEnvironmentVariable($DeadlineEnvironmentName, $PreviousDeadlineEnvironment, 'Process')
+        $InputObject = $null
+        $MigratorPassword = $null
+        $ConfigText = $null
+        $Config = $null
+
+        Assert-Properties $Report @('schemaVersion', 'mode', 'outcome', 'deadline', 'lifecycle', 'errors') 'Final report'
+        Assert-Properties $Report.deadline @('expired', 'containmentGraceUsed') 'Final deadline evidence'
+        Assert-Properties $Report.lifecycle @('poolDrained', 'cleanup', 'freshVerification', 'shutdown', 'lastStage', 'stageResult', 'stageElapsedMs') 'Final lifecycle evidence'
+        Assert-Properties $Report.errors @('primary', 'poolDrain', 'cleanup', 'freshVerification', 'shutdown') 'Final error evidence'
+
+        $NodePassEvidenceValid = $false
+        if ($Report.outcome -ceq 'PASS') {
+            $NodePassEvidenceValid =
+                $Report.schemaVersion -ceq 'sec2-perm-result-v1' -and
+                $Report.mode -ceq 'SEC2-PERM' -and
+                $Report.lifecycle.poolDrained -eq $true -and
+                $Report.lifecycle.cleanup.state -ceq 'COMMITTED' -and
+                $Report.lifecycle.cleanup.baselineRestored -eq $true -and
+                $Report.lifecycle.freshVerification -ceq 'PASS' -and
+                $Report.deadline.expired -ne $true -and
+                $null -eq $Report.errors.primary -and
+                $null -eq $Report.errors.poolDrain -and
+                $null -eq $Report.errors.cleanup -and
+                $null -eq $Report.errors.freshVerification
+        }
+        if ($Report.outcome -ceq 'PASS' -and -not $NodePassEvidenceValid) {
+            $Report.outcome = 'INCONCLUSIVE'
+            $Report.errors.primary = [ordered]@{
+                code = 'NODE_RESULT_INVARIANT_FAILED'
+                message = 'The Permissions child reported PASS without complete lifecycle evidence'
+            }
+        }
+        $FailedLifecycle = if ($Report.outcome -cne 'PASS') {
+            [ordered]@{
+                lastStage = $Report.lifecycle.lastStage
+                stageResult = $Report.lifecycle.stageResult
+                stageElapsedMs = $Report.lifecycle.stageElapsedMs
+            }
+        }
+        else { $null }
+
+        if ($null -ne $OperationalDeadline -and [DateTimeOffset]::UtcNow -ge $OperationalDeadline) {
+            $ContainmentGraceUsed = $true
+            $Report.deadline.expired = $true
+            $Report.outcome = if ($Report.outcome -eq 'ABORT') { 'ABORT' } else { 'INCONCLUSIVE' }
+        }
+        if ($ContainmentGraceUsed) { $Report.deadline.containmentGraceUsed = $true }
+        $Report.lifecycle.shutdown = $StartupState
+        if ($null -ne $ShutdownFailure) {
+            $Report.errors.shutdown = $ShutdownFailure
+            if ($StartupState -ne 'NOT_STARTED') { $Report.outcome = 'INCONCLUSIVE' }
+            $Report.lifecycle.lastStage = 'POSTGRES_SHUTDOWN'
+            $Report.lifecycle.stageResult = if ($null -eq $ShutdownStageResult) { 'FAILED' } else { $ShutdownStageResult }
+            $Report.lifecycle.stageElapsedMs = $ShutdownStageElapsedMs
+        }
+        elseif ($StartupState -eq 'STOPPED' -and $Report.outcome -ceq 'PASS') {
+            $Report.lifecycle.lastStage = 'COMPLETE'
+            $Report.lifecycle.stageResult = 'PASS'
+            $Report.lifecycle.stageElapsedMs = 0
+        }
+        elseif ($null -ne $FailedLifecycle) {
+            $Report.lifecycle.lastStage = $FailedLifecycle.lastStage
+            $Report.lifecycle.stageResult = $FailedLifecycle.stageResult
+            $Report.lifecycle.stageElapsedMs = $FailedLifecycle.stageElapsedMs
+        }
+    }
+    catch {
+        $Primary = Get-SafePrimaryError $OriginalReport
+        $Report = New-SanitizedResult 'SUPERVISOR_RESULT_PROCESSING_FAILED' 'The Permissions supervisor could not validate its result' $Mode
+        $Report.outcome = if ($StartupState -eq 'NOT_STARTED') { 'ABORT' } else { 'INCONCLUSIVE' }
+        if ($null -ne $Primary) { $Report.errors.primary = $Primary }
+        $Report.lifecycle.shutdown = $StartupState
+        $Report.lifecycle.lastStage = if ($StartupState -eq 'NOT_STARTED') { 'AUTHORIZED' } else { 'POSTGRES_SHUTDOWN' }
+        $Report.lifecycle.stageResult = 'FAILED'
+        $Report.lifecycle.stageElapsedMs = $ShutdownStageElapsedMs
+        if ($null -ne $ShutdownFailure) { $Report.errors.shutdown = $ShutdownFailure }
     }
 }
 
-$Report | ConvertTo-Json -Depth 8 -Compress
+try {
+    $FinalJson = $Report | ConvertTo-Json -Depth 8 -Compress -ErrorAction Stop
+}
+catch {
+    $Primary = Get-SafePrimaryError $Report
+    $Fallback = New-SanitizedResult 'SUPERVISOR_RESULT_PROCESSING_FAILED' 'The Permissions supervisor could not serialize its result' $Mode
+    $Fallback.outcome = if ($StartupState -eq 'NOT_STARTED') { 'ABORT' } else { 'INCONCLUSIVE' }
+    if ($null -ne $Primary) { $Fallback.errors.primary = $Primary }
+    $Fallback.lifecycle.shutdown = $StartupState
+    if ($null -ne $ShutdownFailure) { $Fallback.errors.shutdown = $ShutdownFailure }
+    $FinalJson = $Fallback | ConvertTo-Json -Depth 8 -Compress
+}
+Write-Output $FinalJson

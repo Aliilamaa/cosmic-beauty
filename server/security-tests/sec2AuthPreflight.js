@@ -29,6 +29,8 @@ const BLOCKED_ENVIRONMENT_KEYS = Object.freeze([
   "PGSERVICEFILE",
   "PGPASSFILE",
   "PGOPTIONS",
+  "PGSSLMODE",
+  "PGSSLNEGOTIATION",
   "DATABASE_URL",
 ]);
 
@@ -38,7 +40,6 @@ const BLOCKED_CONFIG_KEYS = Object.freeze([
   "uri",
   "dsn",
   "options",
-  "ssl",
 ]);
 
 export const KNOWN_ROLES = Object.freeze([APP_ROLE, MIGRATOR_ROLE]);
@@ -56,6 +57,13 @@ export function assertIsolatedConnectionTarget(
       Object.hasOwn(config, key),
       false,
       `SEC2 preflight rejects a "${key}" connection override`
+    );
+  }
+  if (Object.hasOwn(config, "ssl")) {
+    assert.equal(
+      config.ssl,
+      false,
+      'SEC2 preflight only permits the explicit isolated-target setting "ssl: false"'
     );
   }
   assert.equal(

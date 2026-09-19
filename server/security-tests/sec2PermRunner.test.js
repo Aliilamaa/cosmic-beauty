@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 import {
+  createApplicationConfig,
+  createConnectionConfig,
   createInMemoryImageStorage,
   createRecordingRealtimePublisher,
   createSanitizedAbortResult,
@@ -10,11 +12,87 @@ import {
   runSec2PermLive,
   runSec2PermOffline,
 } from "./sec2PermRunner.js";
+import { APP_ROLE, MIGRATOR_ROLE } from "./schemaBootstrap.js";
+import { EXPECTED } from "./testEnvironment.js";
 
 const source = await readFile(
   new URL("./sec2PermRunner.js", import.meta.url),
   "utf8"
 );
+
+const appPassword = "synthetic-app-password";
+const dedicated = Object.freeze({
+  ...EXPECTED,
+  SECURITY_TEST_DB_PASSWORD: appPassword,
+});
+const configText = `${Object.entries(dedicated)
+  .map(([key, value]) => `${key}=${value}`)
+  .join("\n")}\n`;
+
+test("app and migrator connection identities keep separate credentials", () => {
+  const migratorPassword = "synthetic-migrator-password";
+  const app = createConnectionConfig(dedicated, APP_ROLE, appPassword);
+  const migrator = createConnectionConfig(
+    dedicated,
+    MIGRATOR_ROLE,
+    migratorPassword
+  );
+
+  assert.deepEqual(
+    {
+      host: app.host,
+      port: app.port,
+      database: app.database,
+      user: app.user,
+    },
+    {
+      host: "127.0.0.1",
+      port: 55432,
+      database: "cosmic_beauty_test",
+      user: APP_ROLE,
+    }
+  );
+  assert.equal(app.password, appPassword);
+  assert.equal(migrator.password, migratorPassword);
+  assert.notEqual(app.password, migrator.password);
+  assert.equal(app.ssl, false);
+  for (const key of ["connectionString", "options"])
+    assert.equal(Object.hasOwn(app, key), false);
+});
+
+test("in-memory application configuration satisfies local storage validation", () => {
+  const config = createApplicationConfig(dedicated);
+  assert.equal(config.database.user, APP_ROLE);
+  assert.equal(config.database.password, appPassword);
+  assert.equal(config.catalog.imageStorageDirectory, "SEC2-PERM-IN-MEMORY");
+  assert.equal(config.content.imageStorageDirectory, "SEC2-PERM-IN-MEMORY");
+});
+
+test("missing migrator credential fails before guards or database startup", async () => {
+  let touched = false;
+  const result = await runSec2PermLive(
+    {
+      authorization: "SEC2-PERM-AUTHORIZED",
+      environment: { SEC2_PERM_LIVE_AUTHORIZED: "1", NODE_ENV: "test" },
+      configText,
+      deadlineEpochMilliseconds: Date.now() + 60_000,
+    },
+    {
+      installGuards: () => {
+        touched = true;
+        return () => {};
+      },
+      importPg: async () => {
+        touched = true;
+        return {};
+      },
+    }
+  );
+  assert.equal(result.outcome, "ABORT");
+  assert.equal(result.errors.primary.code, "CONFIGURATION_REJECTED");
+  assert.equal(touched, false);
+  assert.doesNotMatch(JSON.stringify(result), new RegExp(appPassword, "u"));
+});
 
 test("realtime recorder and image storage expose checkpoint deltas", async () => {
   const realtime = createRecordingRealtimePublisher();

@@ -14,6 +14,7 @@ const validConfig = () => ({
   host: "127.0.0.1",
   port: 55432,
   user: APP_ROLE,
+  ssl: false,
 });
 
 const cleanEnvironment = () => ({ NODE_ENV: "test" });
@@ -64,7 +65,6 @@ test("assertIsolatedConnectionTarget rejects every connection-string/bypass key"
     "uri",
     "dsn",
     "options",
-    "ssl",
   ]) {
     assert.throws(
       () =>
@@ -75,6 +75,12 @@ test("assertIsolatedConnectionTarget rejects every connection-string/bypass key"
       new RegExp(key)
     );
   }
+  assert.throws(() =>
+    assertIsolatedConnectionTarget(
+      { ...validConfig(), ssl: true },
+      cleanEnvironment()
+    )
+  );
 });
 
 test("assertIsolatedConnectionTarget rejects every inherited PG*/DATABASE_URL override", () => {
@@ -88,6 +94,8 @@ test("assertIsolatedConnectionTarget rejects every inherited PG*/DATABASE_URL ov
     "PGSERVICEFILE",
     "PGPASSFILE",
     "PGOPTIONS",
+    "PGSSLMODE",
+    "PGSSLNEGOTIATION",
     "DATABASE_URL",
   ]) {
     assert.throws(() =>

@@ -121,7 +121,7 @@ const STAGE_FAILURE_CODES = Object.freeze({
   BASELINE_CAPTURE: "BASELINE_CAPTURE_FAILED",
   FIXTURE_CONNECTION: "DATABASE_CONNECTION_FAILED",
   FIXTURE_CREATION: "FIXTURE_CREATION_FAILED",
-  APPLICATION_POOL_START: "DATABASE_CONNECTION_FAILED",
+  APPLICATION_POOL_START: "APPLICATION_START_FAILED",
   SESSION_ESTABLISHMENT: "SESSION_ESTABLISHMENT_FAILED",
   SCENARIO_EXECUTION: "SCENARIO_FINDING",
   POOL_DRAIN: "POOL_DRAIN_FAILED",
@@ -135,6 +135,8 @@ const SAFE_ERRORS_BASE = {
   LAUNCHER_INPUT_INVALID: "SEC2 Perm launcher input was invalid.",
   CONFIGURATION_REJECTED: "SEC2 Perm configuration was rejected.",
   DATABASE_CONNECTION_FAILED: "SEC2 Perm could not connect to the database.",
+  APPLICATION_START_FAILED:
+    "SEC2 Perm could not start the in-process application.",
   IDENTITY_REJECTED: "SEC2 Perm connection identity verification failed.",
   BASELINE_CAPTURE_FAILED: "SEC2 Perm baseline capture failed.",
   FIXTURE_CREATION_FAILED: "SEC2 Perm fixture creation failed.",
@@ -271,16 +273,43 @@ function createPhaseDeadline(parent, stage) {
   });
 }
 
-function connectionConfig(config, user, password) {
+export function createConnectionConfig(config, user, password) {
   return {
     host: config.SECURITY_TEST_DB_HOST,
     port: Number(config.SECURITY_TEST_DB_PORT),
     database: config.SECURITY_TEST_DB_NAME,
     user,
     password,
+    ssl: false,
     connectionTimeoutMillis: SEC2_LIMITS.databaseConnectTimeoutMs,
     statement_timeout: SEC2_LIMITS.databaseStatementTimeoutMs,
   };
+}
+
+export function createApplicationConfig(
+  config,
+  { makeHmacKey = () => "0".repeat(64), makeEncryptionKey } = {}
+) {
+  return loadConfig({
+    NODE_ENV: "test",
+    PORT: "5000",
+    CLIENT_URL: "http://localhost:5173",
+    DB_HOST: config.SECURITY_TEST_DB_HOST,
+    DB_PORT: config.SECURITY_TEST_DB_PORT,
+    DB_NAME: config.SECURITY_TEST_DB_NAME,
+    DB_USER: APP_ROLE,
+    DB_PASSWORD: config.SECURITY_TEST_DB_PASSWORD,
+    ADMIN_COOKIE_SAME_SITE: "lax",
+    AUTH_RATE_LIMIT_HMAC_KEY: makeHmacKey(),
+    EMAIL_PROVIDER: "console",
+    EMAIL_PAYLOAD_ENCRYPTION_KEY: (
+      makeEncryptionKey ?? (() => Buffer.alloc(32, 7).toString("base64"))
+    )(),
+    // createApp receives in-memory adapters below; loadConfig still requires
+    // non-empty local-provider paths even though this harness never reads them.
+    CATALOG_IMAGE_STORAGE_DIR: "SEC2-PERM-IN-MEMORY",
+    CONTENT_IMAGE_STORAGE_DIR: "SEC2-PERM-IN-MEMORY",
+  });
 }
 
 async function connectClient(Client, options, phase) {
@@ -458,6 +487,11 @@ export async function runSec2PermLive(input, dependencies = {}) {
 
     dedicated = parseDedicatedConfig(input.configText ?? "");
     assertExpectedConfig(dedicated);
+    if (
+      typeof input.migratorPassword !== "string" ||
+      input.migratorPassword.length === 0
+    )
+      throw codedError("CONFIGURATION_REJECTED");
     deadline = createParentDeadline(input.deadlineEpochMilliseconds, {
       now: dependencies.now ?? Date.now,
     });
@@ -468,7 +502,7 @@ export async function runSec2PermLive(input, dependencies = {}) {
 
     pgModule = await (dependencies.importPg ?? (() => import("pg")))();
     const { Client, Pool } = pgModule;
-    appOptions = connectionConfig(
+    appOptions = createConnectionConfig(
       dedicated,
       APP_ROLE,
       dedicated.SECURITY_TEST_DB_PASSWORD
@@ -486,7 +520,7 @@ export async function runSec2PermLive(input, dependencies = {}) {
     passStage(phase);
 
     phase = await beginStage("MIGRATOR_CONNECTION");
-    const migratorOptions = connectionConfig(
+    const migratorOptions = createConnectionConfig(
       dedicated,
       MIGRATOR_ROLE,
       input.migratorPassword
@@ -580,27 +614,19 @@ export async function runSec2PermLive(input, dependencies = {}) {
     pool = createVerifiedPool(rawPool, (client) =>
       assertConnectedIdentity(client, { role: APP_ROLE, readOnly: false })
     );
-    const warm = await phase.wait(pool.connect());
+    let warm;
+    try {
+      warm = await phase.wait(pool.connect());
+    } catch (error) {
+      if (Object.hasOwn(SAFE_ERRORS, error?.code)) throw error;
+      throw codedError(
+        error?.code === "ERR_ASSERTION"
+          ? "IDENTITY_REJECTED"
+          : "DATABASE_CONNECTION_FAILED"
+      );
+    }
     warm.release();
-    const appConfig = loadConfig({
-      NODE_ENV: "test",
-      PORT: "5000",
-      CLIENT_URL: "http://localhost:5173",
-      DB_HOST: dedicated.SECURITY_TEST_DB_HOST,
-      DB_PORT: dedicated.SECURITY_TEST_DB_PORT,
-      DB_NAME: dedicated.SECURITY_TEST_DB_NAME,
-      DB_USER: APP_ROLE,
-      DB_PASSWORD: dedicated.SECURITY_TEST_DB_PASSWORD,
-      ADMIN_COOKIE_SAME_SITE: "lax",
-      AUTH_RATE_LIMIT_HMAC_KEY: (
-        dependencies.makeHmacKey ?? (() => "0".repeat(64))
-      )(),
-      EMAIL_PROVIDER: "console",
-      EMAIL_PAYLOAD_ENCRYPTION_KEY: (
-        dependencies.makeEncryptionKey ??
-        (() => Buffer.alloc(32, 7).toString("base64"))
-      )(),
-    });
+    const appConfig = createApplicationConfig(dedicated, dependencies);
     const payloadCrypto = createEmailPayloadCrypto(
       appConfig.email.payloadEncryptionKey
     );
@@ -900,7 +926,11 @@ export async function runSec2PermLive(input, dependencies = {}) {
         const phase = await beginStage("CLEANUP");
         cleanupClient = await openClient(
           pgModule.Client,
-          connectionConfig(dedicated, MIGRATOR_ROLE, input.migratorPassword),
+          createConnectionConfig(
+            dedicated,
+            MIGRATOR_ROLE,
+            input.migratorPassword
+          ),
           phase
         );
         await phase.wait(
@@ -932,7 +962,11 @@ export async function runSec2PermLive(input, dependencies = {}) {
           const phase = await beginStage("FRESH_VERIFICATION");
           const verifyClient = await openClient(
             pgModule.Client,
-            connectionConfig(dedicated, MIGRATOR_ROLE, input.migratorPassword),
+            createConnectionConfig(
+              dedicated,
+              MIGRATOR_ROLE,
+              input.migratorPassword
+            ),
             phase
           );
           const freshBaseline = await readOnlyConnected(

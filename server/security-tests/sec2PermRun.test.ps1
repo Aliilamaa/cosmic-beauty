@@ -153,6 +153,9 @@ $PreStart = Invoke-ShutdownOnce $false { $script:ShutdownCalls += 1 }
 Assert-True ($ShutdownCalls -eq 0 -and -not $PreStart.invoked) 'pre-start rejection invoked shutdown'
 
 Assert-Match 'Read-Host.+-AsSecureString' 'secure password prompt'
+Assert-Match '\$InputObject = ConvertTo-Json -Compress @\{' 'owned stdin JSON payload'
+Assert-Match 'Invoke-NodeChild "`"\$LauncherPath`" \$NodeMode \$Authorization" \(\[ref\]\$InputObject\)' 'secret-bearing payload passed only by stdin'
+Assert-NoMatch 'Invoke-NodeChild[^\r\n]*(\$MigratorPassword|\$ConfigText|SECURITY_TEST_DB_PASSWORD)' 'secret in Node argv'
 Assert-Match 'Text\.UTF8Encoding.+\$false' 'UTF-8 no-BOM encoding'
 Assert-Match 'ReadToEndAsync\(\)' 'concurrent stdout draining'
 Assert-Match 'StandardError\.BaseStream\.CopyToAsync' 'concurrent stderr draining'

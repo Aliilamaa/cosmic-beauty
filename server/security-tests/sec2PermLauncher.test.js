@@ -52,6 +52,8 @@ test("trusted launcher fields override malicious stdin fields", async () => {
   assert.equal(received.environment, environment);
   assert.equal(received.mode, "SEC2-PERM");
   assert.equal(received.deadlineEpochMilliseconds, 2_000_000_000_000);
+  assert.equal(received.configText, "safe-config");
+  assert.equal(received.migratorPassword, "safe-password");
   assert.equal(Object.hasOwn(received, "emitStage"), false);
 });
 

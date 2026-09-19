@@ -149,23 +149,22 @@ export async function createFixture(
   assertCanStart();
   const passwordHash = await hashPassword(knownPassword, authConfig.bcryptCost);
   assertCanStart();
-  const timestamp = now();
-  assertCanStart();
+  /* password_set_at and deactivated_at are supplied by the database, not by
+   * this process. admin_users defaults created_at/updated_at to now() and
+   * migration 001's admin_users_timestamps_check requires
+   * deactivated_at >= created_at. A JavaScript Date is necessarily captured
+   * before the statement is serialised and sent, whereas now() is the
+   * transaction timestamp of the statement that arrives afterwards, so a
+   * client-generated value is always strictly earlier than created_at and the
+   * inactive fixture could never satisfy the check. Using now() for both makes
+   * every timestamp on the row identical and the check trivially true. Still
+   * exactly one INSERT, so the FIXTURE_OPERATIONS opsEach=1 cost contract is
+   * unchanged. */
   const result = await client.query(
     `INSERT INTO admin_users
       (id, name, email, username, role, password_hash, password_set_at, is_active, deactivated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-    [
-      id,
-      name,
-      email,
-      username,
-      role,
-      passwordHash,
-      timestamp,
-      isActive,
-      isActive ? null : timestamp,
-    ]
+     VALUES ($1, $2, $3, $4, $5, $6, now(), $7, CASE WHEN $7 THEN NULL ELSE now() END)`,
+    [id, name, email, username, role, passwordHash, isActive]
   );
   assertCanStart();
   assert.equal(
@@ -234,9 +233,16 @@ export async function captureBaseline(migratorClient) {
      WHERE namespace.nspname = 'public' AND relation.relname = ANY($1::text[])`,
     [APPLICATION_TABLES]
   );
+  /* Ordered at the source so the capture does not depend on plan stability,
+   * and sorted again on the way into the fingerprint below so the
+   * representation is deterministic even if the catalog ever returned rows in
+   * another order. baselineFingerprint canonicalises object keys but preserves
+   * array order, so an unordered privilege list would silently make the
+   * pre/post cleanup comparison order-sensitive. */
   const acls = await migratorClient.query(
     `SELECT table_name, privilege_type FROM information_schema.role_table_grants
-     WHERE grantee = $1 AND table_schema = 'public' AND table_name = ANY($2::text[])`,
+     WHERE grantee = $1 AND table_schema = 'public' AND table_name = ANY($2::text[])
+     ORDER BY table_name, privilege_type`,
     [APP_ROLE, APPLICATION_TABLES]
   );
 
@@ -266,20 +272,42 @@ export async function captureBaseline(migratorClient) {
     ownership: Object.fromEntries(
       ownership.rows.map((row) => [row.table_name, row.owner])
     ),
-    acls: acls.rows.reduce((acc, row) => {
-      (acc[row.table_name] ??= []).push(row.privilege_type);
-      return acc;
-    }, {}),
+    acls: Object.fromEntries(
+      Object.entries(
+        acls.rows.reduce((acc, row) => {
+          (acc[row.table_name] ??= []).push(row.privilege_type);
+          return acc;
+        }, {})
+      ).map(([table, privileges]) => [table, [...privileges].sort()])
+    ),
     sequences,
   };
 }
 
+/* Proves both TRUNCATE companions hold no rows. They are PROTECTED_OBJECTS, so
+ * captureBaseline never counts them and baseline.rowCounts cannot answer this
+ * -- the check has to read the catalog itself, through harness-owned SQL. A
+ * non-empty companion fails closed: cleanup never truncates it, never deletes
+ * its contents and never restores them; the caller rolls back and the state is
+ * preserved for inspection. */
+async function assertCompanionsEmpty(migratorClient, plan, phase) {
+  for (const check of plan.companionZeroRowChecks) {
+    const result = await migratorClient.query(check.text);
+    assert.equal(
+      result.rows[0].count,
+      0,
+      `SEC2 cleanup: protected companion relation ${check.relation} held rows ${phase} TRUNCATE; failing closed without deleting or restoring them`
+    );
+  }
+}
+
 /*
- * Runs SEC2-B1's own 9-step CLEANUP_ORDER, unmodified: capture baseline
+ * Runs SEC2-B1's own 11-step CLEANUP_ORDER, unmodified: capture baseline
  * (already done by the caller before fixtures/scenarios ran) -> begin
- * transaction -> truncate -> restore categories -> restore sequences ->
- * compare -> commit only on exact match, else rollback and preserve the
- * failed state -> reverify on a fresh connection. This function performs
+ * transaction -> prove the two protected TRUNCATE companions are empty ->
+ * truncate -> prove them empty again -> restore categories -> restore
+ * sequences -> compare -> commit only on exact match, else rollback and
+ * preserve the failed state -> reverify on a fresh connection. This function performs
  * everything except the final fresh-connection reverify, which the
  * composition root does with its own newly opened migrator connection so the
  * "fresh connection" requirement is real, not simulated by reusing this one.
@@ -308,7 +336,9 @@ export async function runCleanup({ migratorClient, baseline }) {
 
   await migratorClient.query("BEGIN");
   try {
+    await assertCompanionsEmpty(migratorClient, plan, "before");
     await migratorClient.query(plan.truncateSql);
+    await assertCompanionsEmpty(migratorClient, plan, "after");
     for (const statement of plan.restoreCategories) {
       await migratorClient.query(statement.text, statement.values);
     }

@@ -6,6 +6,7 @@ import {
   MIGRATIONS_TABLE,
   SEQUENCES,
   TABLE_GRANTS,
+  VIEW_RELATIONS,
 } from "./schemaBootstrap.js";
 import { installNoOutboundGuards } from "./testEnvironment.js";
 import {
@@ -14,18 +15,66 @@ import {
   SEC2_LIMITS,
 } from "./sec2Manifest.js";
 
+/* The grant and capture surface: every relation the application role holds a
+ * table grant on. This is NOT the truncation set -- it includes a view, and it
+ * excludes the retained relations that hold foreign keys into it. */
 export const APPLICATION_TABLES = Object.freeze(Object.keys(TABLE_GRANTS));
+
+/* Protection means, exactly:
+ *   - never captured as restorable application state (absent from the baseline
+ *     categories, rowCounts, ownership, ACL and sequence snapshots), and
+ *   - never restored (absent from the category and sequence restoration sets).
+ *
+ * It does NOT mean "never named in any statement". The two migration-020
+ * retained relations in TRUNCATE_COMPANION_RELATIONS below are named in the
+ * cleanup TRUNCATE, and only there, because PostgreSQL's RESTRICT refuses to
+ * truncate a relation that is referenced by a foreign key from a relation
+ * outside the same statement -- and both of them reference catalog_products,
+ * catalog_skus and admin_users. They may participate solely because cleanup
+ * certifies each of them to hold zero rows immediately before the truncate and
+ * again immediately after it; their contents are never captured, never
+ * restored and never deleted on their behalf.
+ *
+ * pgmigrations and pgmigrations_id_seq are NOT companions. pgmigrations is
+ * never named in the truncate, so the ledger and its sequence are untouched. */
 export const PROTECTED_OBJECTS = Object.freeze([
   ...INTERNAL_RELATIONS,
   "pgmigrations_id_seq",
 ]);
 
+/* Application relations that are real base tables, so TRUNCATE can name them.
+ * product_set_components is a view from migration 020 onward (VIEW_RELATIONS is
+ * the single shared declaration, also consumed by Fresh's relkind
+ * certification), and truncating a view fails with "is not a table". */
+export const TRUNCATABLE_TABLES = Object.freeze(
+  APPLICATION_TABLES.filter((relation) => !VIEW_RELATIONS.includes(relation))
+);
+
+/* Exactly the two retained relations migration 020 leaves behind holding
+ * foreign keys into truncated application tables. Named in TRUNCATE only, and
+ * only after the zero-row proof described above. */
+export const TRUNCATE_COMPANION_RELATIONS = Object.freeze([
+  "migration_020_custom_set_legacy_state",
+  "migration_020_legacy_product_set_components",
+]);
+
+/* The exact relation list the cleanup TRUNCATE statement names. This is also
+ * the foreign-key dependency boundary: RESTRICT is satisfied precisely when no
+ * certified foreign key crosses it. */
+export const TRUNCATE_RELATIONS = Object.freeze([
+  ...TRUNCATABLE_TABLES,
+  ...TRUNCATE_COMPANION_RELATIONS,
+]);
+
 /* Sequences that TRUNCATE ... RESTART IDENTITY will reset, keyed by the
  * application relation whose column owns them. Ownership is asserted against
  * the live catalog by certifyOwnedSequenceInventory; this allowlist only fixes
- * what the harness is willing to touch. pgmigrations_id_seq is owned by no
- * truncated relation and is listed in PROTECTED_OBJECTS, so it can never be
- * captured, reset or restored. */
+ * what the harness is willing to touch. pgmigrations_id_seq is owned by
+ * pgmigrations, which is never named in the cleanup TRUNCATE, so it is never
+ * reset -- and being listed in PROTECTED_OBJECTS it is never captured or
+ * restored either. The unfiltered catalog inventory still reports it, because
+ * pgmigrations.id is SERIAL; certifyOwnedSequenceInventory excludes it by
+ * owner, not by pretending the catalog does not contain it. */
 export const OWNED_SEQUENCE_ALLOWLIST = Object.freeze({
   orders_order_number_seq: Object.freeze({
     ownerTable: "orders",
@@ -76,7 +125,9 @@ const SIDE_EFFECT_TYPES = Object.freeze([
 export const CLEANUP_ORDER = Object.freeze([
   "capture-certified-baseline-before-mutation",
   "begin-cleanup-transaction",
+  "prove-truncate-companions-empty-before-truncate",
   "truncate-application-tables-restart-identity-restrict",
+  "prove-truncate-companions-empty-after-truncate",
   "restore-migration-owned-category-rows",
   "restore-certified-owned-sequences",
   "compare-data-categories-sequences-ledger-ownership-acl",
@@ -137,6 +188,19 @@ export const FOREIGN_KEY_INVENTORY_SQL = `
     AND referenced_namespace.nspname = 'public'
   ORDER BY constraint_name
 `;
+
+/* Harness-owned zero-row probe for a TRUNCATE companion. The companions are
+ * deliberately absent from the captured baseline -- they are protected, so they
+ * are not restorable application state and captureBaseline never counts them --
+ * which is exactly why their emptiness has to be proven explicitly here rather
+ * than read out of baseline.rowCounts. */
+export const companionCountSql = (relation) => {
+  assert.ok(
+    TRUNCATE_COMPANION_RELATIONS.includes(relation),
+    `${relation} is not a TRUNCATE companion relation`
+  );
+  return `SELECT count(*)::integer AS count FROM ${qualified(relation)}`;
+};
 
 export const sequenceSnapshotSql = (sequenceName) => {
   assert.ok(
@@ -254,12 +318,20 @@ export const certifyOwnedSequenceInventory = ({ sql, rows }) => {
         typeof row.owner_column === "string",
       "malformed sequence inventory record"
     );
+    /* Exclude by owner first. The inventory is deliberately unfiltered, so it
+     * always reports pgmigrations_id_seq (pgmigrations.id is SERIAL) even
+     * though pgmigrations is never truncated and its sequence is therefore
+     * never reset. Only a sequence owned by a relation this cleanup actually
+     * truncates can be reset, so only those are candidates for restoration --
+     * and only those need to be tested against PROTECTED_OBJECTS. A protected
+     * sequence reported as owned by a truncated relation still fails closed
+     * below, which is the case that would matter. */
+    if (!TRUNCATE_RELATIONS.includes(row.owner_table)) continue;
     assert.equal(
       PROTECTED_OBJECTS.includes(row.sequence_name),
       false,
       `protected sequence ${row.sequence_name} must never be captured or restored`
     );
-    if (!APPLICATION_TABLES.includes(row.owner_table)) continue;
     assert.equal(
       ownedByTruncated.has(row.sequence_name),
       false,
@@ -300,7 +372,15 @@ export const certifyOwnedSequenceInventory = ({ sql, rows }) => {
 };
 
 /* Establishes dependency completeness from the catalog. RESTRICT would fail
- * closed at the database anyway; this proves the plan, not just the engine. */
+ * closed at the database anyway; this proves the plan, not just the engine.
+ *
+ * The boundary is TRUNCATE_RELATIONS -- the exact relation list the cleanup
+ * TRUNCATE names -- not APPLICATION_TABLES. RESTRICT is satisfied exactly when
+ * every foreign key touching a truncated relation has both ends inside that
+ * list, so the two migration-020 companions belong inside the boundary rather
+ * than being treated as violations of it. Anything still crossing it fails
+ * closed, which is what a newly added relation outside the reviewed cleanup
+ * model would do. */
 export const certifyForeignKeyInventory = ({ sql, rows }) => {
   assertUnfiltered(sql, FOREIGN_KEY_INVENTORY_SQL, "foreign-key inventory");
   assert.ok(
@@ -317,16 +397,16 @@ export const certifyForeignKeyInventory = ({ sql, rows }) => {
         typeof row.referenced_table === "string",
       "malformed foreign-key inventory record"
     );
-    const referencingIsApplication = APPLICATION_TABLES.includes(
+    const referencingIsTruncated = TRUNCATE_RELATIONS.includes(
       row.referencing_table
     );
-    const referencedIsApplication = APPLICATION_TABLES.includes(
+    const referencedIsTruncated = TRUNCATE_RELATIONS.includes(
       row.referenced_table
     );
-    if (!referencingIsApplication && !referencedIsApplication) continue;
+    if (!referencingIsTruncated && !referencedIsTruncated) continue;
     assert.ok(
-      referencingIsApplication && referencedIsApplication,
-      `${row.constraint_name}: ${row.referencing_table} -> ${row.referenced_table} crosses the cleanup inventory boundary`
+      referencingIsTruncated && referencedIsTruncated,
+      `${row.constraint_name}: ${row.referencing_table} -> ${row.referenced_table} crosses the cleanup truncation boundary`
     );
     relevant.push(
       Object.freeze({
@@ -341,6 +421,16 @@ export const certifyForeignKeyInventory = ({ sql, rows }) => {
     relevant.length > 0,
     "no application foreign keys were reported; the inventory was filtered"
   );
+  /* The RESTRICT safety proof, stated over the certified set rather than left
+   * to the engine: every relation on either end of a certified foreign key is
+   * named in the same TRUNCATE statement. */
+  for (const constraint of relevant) {
+    assert.ok(
+      TRUNCATE_RELATIONS.includes(constraint.referencingTable) &&
+        TRUNCATE_RELATIONS.includes(constraint.referencedTable),
+      `${constraint.constraintName} is certified but not fully covered by the TRUNCATE relation list`
+    );
+  }
   return Object.freeze({
     [CERTIFIED]: "foreign-keys",
     constraints: Object.freeze(relevant),
@@ -443,7 +533,34 @@ export const buildCleanupPlan = ({
     );
   }
 
-  const qualifiedTables = APPLICATION_TABLES.map(qualified).join(", ");
+  /* A view can never be truncated, and the shared VIEW_RELATIONS declaration is
+   * what keeps this in step with Fresh's relkind certification. */
+  for (const view of VIEW_RELATIONS) {
+    assert.equal(
+      TRUNCATE_RELATIONS.includes(view),
+      false,
+      `view ${view} entered the TRUNCATE relation list`
+    );
+  }
+
+  /* The only protected objects the TRUNCATE may name are the two reviewed
+   * companions -- never the ledger, never its sequence, never anything else. */
+  assert.deepEqual(
+    TRUNCATE_RELATIONS.filter((relation) =>
+      PROTECTED_OBJECTS.includes(relation)
+    ).sort(),
+    [...TRUNCATE_COMPANION_RELATIONS].sort(),
+    "only the reviewed zero-row companions may be truncated among protected objects"
+  );
+  for (const companion of TRUNCATE_COMPANION_RELATIONS) {
+    assert.equal(
+      Object.hasOwn(baseline.rowCounts, companion),
+      false,
+      `companion ${companion} must never be captured as restorable application state`
+    );
+  }
+
+  const qualifiedTables = TRUNCATE_RELATIONS.map(qualified).join(", ");
   const restoreSql = `INSERT INTO ${qualified("catalog_categories")} (${RESTORABLE_CATEGORY_COLUMNS.map(quoteIdentifier).join(", ")}) VALUES (${RESTORABLE_CATEGORY_COLUMNS.map((_, index) => `$${index + 1}`).join(", ")})`;
   const setvalSql =
     "SELECT pg_catalog.setval($1::regclass, $2::bigint, $3::boolean)";
@@ -476,7 +593,14 @@ export const buildCleanupPlan = ({
         })
       )
     ),
+    companionZeroRowChecks: Object.freeze(
+      TRUNCATE_COMPANION_RELATIONS.map((relation) =>
+        Object.freeze({ relation, text: companionCountSql(relation) })
+      )
+    ),
     verification: Object.freeze({
+      proveCompanionsEmptyBeforeTruncate: true,
+      proveCompanionsEmptyAfterTruncate: true,
       compareDataToBaseline: true,
       compareCategoriesToBaseline: true,
       compareLedgerToBaseline: true,

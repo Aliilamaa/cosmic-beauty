@@ -475,3 +475,156 @@ test("webhook verifier module import is offline and entrypoint-safe", async () =
   assert.equal(typeof verifier.verifyWebhookHotfix, "function");
   assert.equal(typeof verifier.runCleanupPhases, "function");
 });
+
+/* The privilege matrix verifyDatabaseIdentity asserts is the sixth and last of
+ * its queries. The two identity tests above stop at the first query -- one
+ * throws on query two by design, the other only mutates identity fields -- so
+ * before these rows nothing offline ever reached the privilege comparison at
+ * all. That is exactly how public_usage stayed wrong until a live run rejected
+ * it: the literal was never compared against anything but itself. */
+const APPROVED_PRIVILEGES = Object.freeze({
+  test_connect: true,
+  test_create: false,
+  test_temp: false,
+  postgres_connect: false,
+  template1_connect: false,
+  public_usage: true,
+  public_create: false,
+});
+
+const restrictedRoleRow = (rolname) => ({
+  rolname,
+  rolsuper: false,
+  rolcreatedb: false,
+  rolcreaterole: false,
+  rolreplication: false,
+  rolbypassrls: false,
+});
+
+function isolatedTargetClient({
+  identity = {},
+  privileges = {},
+  present = false,
+  owner = "cosmic_beauty_test_migrator",
+  roles,
+  memberships = [],
+} = {}) {
+  const queries = [];
+  return {
+    queries,
+    query: async (sql) => {
+      queries.push(sql);
+      if (sql.includes("inet_server_port()")) {
+        return { rows: [exactIdentity(identity)] };
+      }
+      if (sql.includes("AS present")) return { rows: [{ present }] };
+      if (sql.includes("AS owner")) return { rows: [{ owner }] };
+      if (sql.includes("rolcreaterole, rolreplication")) {
+        return {
+          rows: roles ?? [
+            restrictedRoleRow("cosmic_beauty_test_app"),
+            restrictedRoleRow("cosmic_beauty_test_migrator"),
+          ],
+        };
+      }
+      if (sql.includes("pg_auth_members")) return { rows: memberships };
+      if (sql.includes("has_schema_privilege")) {
+        return { rows: [{ ...APPROVED_PRIVILEGES, ...privileges }] };
+      }
+      throw new Error(`unexpected query: ${sql.slice(0, 60)}`);
+    },
+  };
+}
+
+test("database identity verification reaches and accepts the approved privilege matrix", async () => {
+  const client = isolatedTargetClient();
+  await verifyDatabaseIdentity(client);
+  assert.equal(client.queries.length, 6, "all six probes must run");
+  assert.ok(
+    client.queries.some((sql) => sql.includes("has_schema_privilege")),
+    "the privilege matrix must actually be queried"
+  );
+});
+
+test("every privilege field is compared, including public_usage", async () => {
+  for (const field of Object.keys(APPROVED_PRIVILEGES)) {
+    const flipped = !APPROVED_PRIVILEGES[field];
+    await assert.rejects(
+      verifyDatabaseIdentity(
+        isolatedTargetClient({ privileges: { [field]: flipped } })
+      ),
+      `${field} = ${flipped} must be rejected`
+    );
+  }
+});
+
+/* Named separately because this exact field, with this exact wrong value, is
+ * what stopped the first live SEC2-C2B attempt at APP_IDENTITY. The canonical
+ * Fresh state grants the application role USAGE on schema public, so true is
+ * the correct expectation and false must fail closed. */
+test("public_usage false is rejected and public_usage true is accepted", async () => {
+  await assert.rejects(
+    verifyDatabaseIdentity(
+      isolatedTargetClient({ privileges: { public_usage: false } })
+    )
+  );
+  await verifyDatabaseIdentity(
+    isolatedTargetClient({ privileges: { public_usage: true } })
+  );
+});
+
+test("a missing or extra privilege field is rejected", async () => {
+  const missing = Object.fromEntries(
+    Object.entries(APPROVED_PRIVILEGES).filter(
+      ([field]) => field !== "public_usage"
+    )
+  );
+  await assert.rejects(
+    verifyDatabaseIdentity({
+      query: async (sql) =>
+        sql.includes("has_schema_privilege")
+          ? { rows: [missing] }
+          : isolatedTargetClient().query(sql),
+    })
+  );
+  await assert.rejects(
+    verifyDatabaseIdentity({
+      query: async (sql) =>
+        sql.includes("has_schema_privilege")
+          ? { rows: [{ ...APPROVED_PRIVILEGES, unexpected_grant: true }] }
+          : isolatedTargetClient().query(sql),
+    })
+  );
+});
+
+test("the checks between identity and privileges are compared too", async () => {
+  await assert.rejects(
+    verifyDatabaseIdentity(isolatedTargetClient({ present: true })),
+    "the development database must be absent"
+  );
+  await assert.rejects(
+    verifyDatabaseIdentity(
+      isolatedTargetClient({ owner: "cosmic_beauty_test_app" })
+    ),
+    "the test database owner is asserted"
+  );
+  await assert.rejects(
+    verifyDatabaseIdentity(
+      isolatedTargetClient({
+        roles: [
+          { ...restrictedRoleRow("cosmic_beauty_test_app"), rolsuper: true },
+          restrictedRoleRow("cosmic_beauty_test_migrator"),
+        ],
+      })
+    ),
+    "a superuser restricted role must be rejected"
+  );
+  await assert.rejects(
+    verifyDatabaseIdentity(
+      isolatedTargetClient({
+        memberships: [{ rolname: "cosmic_beauty_test_app" }],
+      })
+    ),
+    "a role membership must be rejected"
+  );
+});

@@ -146,6 +146,16 @@ export const INTERNAL_RELATIONS = Object.freeze([
   "migration_020_legacy_product_set_components",
 ]);
 
+/* Relations in TABLE_GRANTS that are views rather than base tables. Migration
+   020 renames the product_set_components base table to
+   migration_020_legacy_product_set_components and creates a view of the same
+   name over the custom-set tables, so the grant surface keeps the name while
+   the object changes kind. Declared once and consumed both by verifyBootstrap's
+   relkind certification below and by the SEC2 cleanup truncation set, so the
+   two can never disagree: a view can be granted SELECT and counted, but
+   TRUNCATE against it fails with "is not a table". */
+export const VIEW_RELATIONS = Object.freeze(["product_set_components"]);
+
 export const CANONICAL_CATEGORIES = Object.freeze(
   ["Makeup", "Skincare", "Haircare", "Supplements", "Body Care"].map(
     (name, displayOrder) =>
@@ -937,7 +947,7 @@ export async function verifyBootstrap(client) {
   const expectedKinds = [
     ...Object.keys(TABLE_GRANTS).map((name) => ({
       name,
-      kind: name === "product_set_components" ? "v" : "r",
+      kind: VIEW_RELATIONS.includes(name) ? "v" : "r",
       owner: MIGRATOR_ROLE,
     })),
     ...INTERNAL_RELATIONS.map((name) => ({

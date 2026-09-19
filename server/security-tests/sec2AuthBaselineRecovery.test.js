@@ -17,6 +17,10 @@ import {
   OWNED_SEQUENCE_INVENTORY_SQL,
 } from "./sec2Harness.js";
 import { deriveFixtureUsername } from "./sec2AuthFixtures.js";
+import {
+  TRUNCATE_COMPANION_RELATIONS,
+  TRUNCATE_RELATIONS,
+} from "./sec2Harness.js";
 import { FIXTURE_OPERATIONS } from "./sec2AuthPlan.js";
 import {
   APP_ROLE,
@@ -28,14 +32,24 @@ import {
   SEQUENCES,
   TRIGGERS,
   EXECUTE_GRANTS,
+  VIEW_RELATIONS,
 } from "./schemaBootstrap.js";
 import { EXPECTED } from "./testEnvironment.js";
 
+/* The real catalog: pgmigrations.id is SERIAL, so the unfiltered owned-sequence
+   inventory always reports pgmigrations_id_seq alongside the orders sequence.
+   certifyOwnedSequenceInventory excludes it by owner -- pgmigrations is never
+   truncated -- rather than by pretending the catalog omits it. */
 const inventory = [
   {
     sequence_name: "orders_order_number_seq",
     owner_table: "orders",
     owner_column: "order_number",
+  },
+  {
+    sequence_name: "pgmigrations_id_seq",
+    owner_table: "pgmigrations",
+    owner_column: "id",
   },
 ];
 
@@ -199,7 +213,12 @@ test("recovery rejects authorization before importing pg and imports no live exe
 // functions run unchanged. Unknown SQL fails instead of silently succeeding.
 function recoveryDatabase({ residue = false, before, fresh, settlement } = {}) {
   const state = {
-    tables: Object.fromEntries(APPLICATION_TABLES.map((table) => [table, []])),
+    tables: Object.fromEntries(
+      [...APPLICATION_TABLES, ...TRUNCATE_COMPANION_RELATIONS].map((table) => [
+        table,
+        [],
+      ])
+    ),
     ledger: EXPECTED_MIGRATIONS.map((name, index) => ({
       id: index + 1,
       name: name.slice(0, -3),
@@ -214,7 +233,7 @@ function recoveryDatabase({ residue = false, before, fresh, settlement } = {}) {
     relations: [...APPLICATION_TABLES, ...INTERNAL_RELATIONS]
       .map((name) => ({
         name,
-        kind: name === "product_set_components" ? "v" : "r",
+        kind: VIEW_RELATIONS.includes(name) ? "v" : "r",
         owner: MIGRATOR_ROLE,
       }))
       .sort((a, b) => a.name.localeCompare(b.name)),
@@ -297,7 +316,7 @@ function recoveryDatabase({ residue = false, before, fresh, settlement } = {}) {
       if (normalized.startsWith("TRUNCATE TABLE")) {
         assert.equal(this.readOnly, false);
         mutations.push(normalized);
-        for (const table of APPLICATION_TABLES) state.tables[table] = [];
+        for (const table of TRUNCATE_RELATIONS) state.tables[table] = [];
         state.sequences.orders_order_number_seq = {
           last_value: "1",
           is_called: false,
@@ -449,7 +468,7 @@ function recoveryDatabase({ residue = false, before, fresh, settlement } = {}) {
         );
       }
       const count = normalized.match(
-        /^SELECT count\(\*\)::integer AS count FROM public\."?([a-z_]+)"?$/u
+        /^SELECT count\(\*\)::integer AS count FROM public\."?([a-z0-9_]+)"?$/u
       );
       if (count)
         return rows([

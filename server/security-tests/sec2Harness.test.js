@@ -9,6 +9,7 @@ import {
   PERMISSION_MANIFEST,
   SEC2_LIMITS,
 } from "./sec2Manifest.js";
+import { VIEW_RELATIONS } from "./schemaBootstrap.js";
 import {
   APPLICATION_TABLES,
   BASELINE_CATEGORY_COLUMNS,
@@ -18,6 +19,9 @@ import {
   OWNED_SEQUENCE_INVENTORY_SQL,
   OWNED_SEQUENCE_NAMES,
   PROTECTED_OBJECTS,
+  TRUNCATABLE_TABLES,
+  TRUNCATE_COMPANION_RELATIONS,
+  TRUNCATE_RELATIONS,
   assertBaselineRestored,
   buildCleanupPlan,
   certifyForeignKeyInventory,
@@ -67,16 +71,37 @@ const baseline = () => ({
   },
 });
 
-/* Synthetic catalog results. No database is contacted anywhere in this suite. */
+/* Synthetic catalog results. No database is contacted anywhere in this suite.
+ *
+ * These rows mirror what the real public schema reports after migrations
+ * 001-026, not a convenient subset. Both sequences are present because
+ * OWNED_SEQUENCE_INVENTORY_SQL is deliberately unfiltered and pgmigrations.id
+ * is SERIAL, so pgmigrations_id_seq always appears with pgmigrations as its
+ * owner -- a fixture that omitted it would describe a catalog state that cannot
+ * occur. */
 const sequenceRows = (overrides = []) => [
   {
     sequence_name: "orders_order_number_seq",
     owner_table: "orders",
     owner_column: "order_number",
   },
+  {
+    sequence_name: "pgmigrations_id_seq",
+    owner_table: "pgmigrations",
+    owner_column: "id",
+  },
   ...overrides,
 ];
 
+/* The four real foreign keys the migration-020 retained relations still hold
+ * into truncated application tables. 012 creates product_set_components with
+ * three inline REFERENCES clauses, which PostgreSQL auto-names
+ * <table>_<column>_fkey; 020 renames the table to
+ * migration_020_legacy_product_set_components, and a table rename does not
+ * rename its constraints, so the constraint names keep the original prefix
+ * while conrelid follows the renamed relation. 020 also creates
+ * migration_020_custom_set_legacy_state with product_id REFERENCES
+ * catalog_products. None of the four is dropped by 020-026. */
 const foreignKeyRows = (overrides = []) => [
   {
     constraint_name: "order_items_order_id_fkey",
@@ -89,9 +114,24 @@ const foreignKeyRows = (overrides = []) => [
     referenced_table: "catalog_categories",
   },
   {
-    constraint_name: "migration_020_legacy_self_fkey",
+    constraint_name: "product_set_components_set_product_id_fkey",
+    referencing_table: "migration_020_legacy_product_set_components",
+    referenced_table: "catalog_products",
+  },
+  {
+    constraint_name: "product_set_components_component_sku_fkey",
+    referencing_table: "migration_020_legacy_product_set_components",
+    referenced_table: "catalog_skus",
+  },
+  {
+    constraint_name: "product_set_components_created_by_user_id_fkey",
+    referencing_table: "migration_020_legacy_product_set_components",
+    referenced_table: "admin_users",
+  },
+  {
+    constraint_name: "migration_020_custom_set_legacy_state_product_id_fkey",
     referencing_table: "migration_020_custom_set_legacy_state",
-    referenced_table: "migration_020_legacy_product_set_components",
+    referenced_table: "catalog_products",
   },
   ...overrides,
 ];
@@ -247,16 +287,55 @@ test("fixture labels and denied-side-effect tracking are fail closed", () => {
 test("cleanup uses the exact SEC1 allowlist, RESTRICT, and parameterized baseline restore", () => {
   const certifiedBaseline = baseline();
   const cleanup = plan({ baseline: certifiedBaseline });
-  assert.deepEqual(APPLICATION_TABLES, Object.keys(TABLE_GRANTS));
   assert.match(cleanup.truncateSql, /^TRUNCATE TABLE /u);
   assert.match(cleanup.truncateSql, / RESTART IDENTITY RESTRICT$/u);
   assert.doesNotMatch(cleanup.truncateSql, /CASCADE/iu);
-  for (const protectedObject of PROTECTED_OBJECTS) {
-    assert.doesNotMatch(
-      cleanup.truncateSql,
-      new RegExp(`\\b${protectedObject}\\b`, "u")
+
+  /* The truncate list is the truncatable application tables plus exactly the
+   * two reviewed zero-row companions -- never the view, never the ledger. */
+  const truncated = [
+    ...cleanup.truncateSql.matchAll(/public."([a-z0-9_]+)"/gu),
+  ].map(([, name]) => name);
+  assert.deepEqual(truncated, [...TRUNCATE_RELATIONS]);
+  assert.deepEqual(
+    [...TRUNCATABLE_TABLES].sort(),
+    APPLICATION_TABLES.filter(
+      (relation) => !VIEW_RELATIONS.includes(relation)
+    ).sort()
+  );
+  for (const view of VIEW_RELATIONS) {
+    assert.ok(
+      APPLICATION_TABLES.includes(view),
+      `${view} must keep its application grant`
+    );
+    assert.ok(
+      !truncated.includes(view),
+      `${view} is a view and must never be truncated`
     );
   }
+  for (const protectedObject of PROTECTED_OBJECTS) {
+    assert.equal(
+      truncated.includes(protectedObject),
+      TRUNCATE_COMPANION_RELATIONS.includes(protectedObject),
+      `${protectedObject} presence in TRUNCATE must match the reviewed companion set`
+    );
+  }
+  assert.ok(!truncated.includes("pgmigrations"));
+  assert.ok(!truncated.includes("pgmigrations_id_seq"));
+
+  /* Companions are truncated, but never captured and never restored. */
+  for (const companion of TRUNCATE_COMPANION_RELATIONS) {
+    assert.ok(!Object.hasOwn(certifiedBaseline.rowCounts, companion));
+    assert.ok(
+      !cleanup.restoreSequences.some(({ sequence }) => sequence === companion)
+    );
+  }
+  assert.deepEqual(
+    cleanup.companionZeroRowChecks.map(({ relation }) => relation),
+    [...TRUNCATE_COMPANION_RELATIONS]
+  );
+  assert.equal(cleanup.verification.proveCompanionsEmptyBeforeTruncate, true);
+  assert.equal(cleanup.verification.proveCompanionsEmptyAfterTruncate, true);
   assert.deepEqual(PROTECTED_OBJECTS, [
     ...INTERNAL_RELATIONS,
     "pgmigrations_id_seq",
@@ -310,6 +389,25 @@ test("cleanup restores every owned sequence exactly, after truncate and before c
 
   assert.deepEqual(cleanup.order, CLEANUP_ORDER);
   const step = (name) => cleanup.order.indexOf(name);
+  assert.ok(
+    step("begin-cleanup-transaction") <
+      step("prove-truncate-companions-empty-before-truncate"),
+    "the companion proof runs inside the cleanup transaction"
+  );
+  assert.ok(
+    step("prove-truncate-companions-empty-before-truncate") <
+      step("truncate-application-tables-restart-identity-restrict"),
+    "a non-empty companion must be discovered before anything is truncated"
+  );
+  assert.ok(
+    step("truncate-application-tables-restart-identity-restrict") <
+      step("prove-truncate-companions-empty-after-truncate")
+  );
+  assert.ok(
+    step("prove-truncate-companions-empty-after-truncate") <
+      step("compare-data-categories-sequences-ledger-ownership-acl"),
+    "the post-truncate proof precedes the comparison and the commit"
+  );
   assert.ok(
     step("truncate-application-tables-restart-identity-restrict") <
       step("restore-migration-owned-category-rows")
@@ -403,7 +501,14 @@ test("owned-sequence completeness is established from the catalog", () => {
   assert.deepEqual(certifiedSequences().sequences, [...OWNED_SEQUENCE_NAMES]);
 
   assert.throws(
-    () => certifiedSequences([]),
+    () =>
+      certifiedSequences([
+        {
+          sequence_name: "pgmigrations_id_seq",
+          owner_table: "pgmigrations",
+          owner_column: "id",
+        },
+      ]),
     /differ from the certified restoration set/u,
     "a missing expected owned sequence must fail closed"
   );
@@ -435,18 +540,60 @@ test("owned-sequence completeness is established from the catalog", () => {
     /not owned by the expected allowlisted column/u
   );
 
+  /* The real catalog always reports pgmigrations_id_seq, owned by pgmigrations.
+   * pgmigrations is never truncated, so that sequence is never reset and must
+   * be excluded from the restoration set silently -- not treated as an error.
+   * sequenceRows() already contains it, so the default certification above
+   * proves the exclusion; this asserts it explicitly. */
+  assert.deepEqual(
+    certifiedSequences(sequenceRows()).sequences,
+    ["orders_order_number_seq"],
+    "the ledger's own SERIAL sequence is observed by the unfiltered inventory but excluded by owner"
+  );
+  assert.ok(
+    sequenceRows().some(
+      ({ sequence_name }) => sequence_name === "pgmigrations_id_seq"
+    ),
+    "the fixture must represent the real two-sequence catalog"
+  );
+
+  /* The genuine failure: a protected sequence reported as owned by a relation
+   * this cleanup actually truncates would be reset by RESTART IDENTITY, so it
+   * must still fail closed. */
   assert.throws(
     () =>
-      certifiedSequences(
-        sequenceRows([
-          {
-            sequence_name: "pgmigrations_id_seq",
-            owner_table: "pgmigrations",
-            owner_column: "id",
-          },
-        ])
-      ),
-    /must never be captured or restored/u
+      certifiedSequences([
+        {
+          sequence_name: "orders_order_number_seq",
+          owner_table: "orders",
+          owner_column: "order_number",
+        },
+        {
+          sequence_name: "pgmigrations_id_seq",
+          owner_table: "orders",
+          owner_column: "id",
+        },
+      ]),
+    /must never be captured or restored/u,
+    "a protected sequence owned by a truncated relation must fail closed"
+  );
+
+  assert.throws(
+    () =>
+      certifiedSequences([
+        {
+          sequence_name: "orders_order_number_seq",
+          owner_table: "orders",
+          owner_column: "order_number",
+        },
+        {
+          sequence_name: "pgmigrations_id_seq",
+          owner_table: "migration_020_custom_set_legacy_state",
+          owner_column: "id",
+        },
+      ]),
+    /must never be captured or restored/u,
+    "a protected sequence owned by a TRUNCATE companion must fail closed too"
   );
 
   assert.throws(
@@ -483,7 +630,7 @@ test("foreign-key completeness is established from the catalog, not a caller arr
           },
         ])
       ),
-    /crosses the cleanup inventory boundary/u,
+    /crosses the cleanup truncation boundary/u,
     "an outside relation referencing a truncated relation must fail closed"
   );
 
@@ -498,7 +645,7 @@ test("foreign-key completeness is established from the catalog, not a caller arr
           },
         ])
       ),
-    /crosses the cleanup inventory boundary/u
+    /crosses the cleanup truncation boundary/u
   );
 
   assert.throws(
@@ -515,17 +662,59 @@ test("foreign-key completeness is established from the catalog, not a caller arr
     /not produced by the harness-owned unfiltered query/u
   );
 
+  /* Both ends outside the truncation boundary: skipped, and an inventory that
+   * yields nothing at all means it was narrowed before the harness saw it. */
   assert.throws(
     () =>
       certifiedForeignKeys([
         {
-          constraint_name: "migration_020_legacy_self_fkey",
-          referencing_table: "migration_020_custom_set_legacy_state",
-          referenced_table: "migration_020_legacy_product_set_components",
+          constraint_name: "unreviewed_pair_fkey",
+          referencing_table: "some_unreviewed_table",
+          referenced_table: "another_unreviewed_table",
         },
       ]),
     /the inventory was filtered/u
   );
+
+  /* The four real migration-020 companion -> application foreign keys certify,
+   * because both ends are named in the same TRUNCATE statement. */
+  const certified = certifiedForeignKeys().constraints;
+  for (const companion of TRUNCATE_COMPANION_RELATIONS) {
+    assert.ok(
+      certified.some(({ referencingTable }) => referencingTable === companion),
+      `${companion} must appear as a certified referencing relation`
+    );
+  }
+  assert.deepEqual(
+    certified
+      .filter(({ referencingTable }) =>
+        TRUNCATE_COMPANION_RELATIONS.includes(referencingTable)
+      )
+      .map(({ constraintName }) => constraintName)
+      .sort(),
+    [
+      "migration_020_custom_set_legacy_state_product_id_fkey",
+      "product_set_components_component_sku_fkey",
+      "product_set_components_created_by_user_id_fkey",
+      "product_set_components_set_product_id_fkey",
+    ]
+  );
+
+  /* The RESTRICT safety proof: for every certified foreign key whose referenced
+   * relation is truncated, the referencing relation is named in the same
+   * TRUNCATE statement. PostgreSQL would refuse otherwise. */
+  const truncateList = [...TRUNCATE_RELATIONS];
+  for (const {
+    constraintName,
+    referencingTable,
+    referencedTable,
+  } of certified) {
+    if (!truncateList.includes(referencedTable)) continue;
+    assert.ok(
+      truncateList.includes(referencingTable),
+      `${constraintName}: ${referencingTable} references truncated ${referencedTable} but is not truncated in the same statement`
+    );
+  }
 });
 
 test("cleanup planning rejects uncertified inventories and altered baselines", () => {

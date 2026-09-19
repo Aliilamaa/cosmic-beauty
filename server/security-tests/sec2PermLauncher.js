@@ -34,18 +34,19 @@ const NODE_STAGES = Object.freeze([
 const NODE_STAGE_SET = new Set(NODE_STAGES);
 const loadLiveRunner = () => import("./sec2PermRunner.js");
 
+const writeText = (write, text) =>
+  new Promise((resolve, reject) => {
+    try {
+      write(text, (error) => (error ? reject(error) : resolve()));
+    } catch (error) {
+      reject(error);
+    }
+  });
+
 export function createStageEmitter(write) {
   return (stage) => {
     if (!NODE_STAGE_SET.has(stage)) return Promise.resolve();
-    return new Promise((resolve, reject) => {
-      try {
-        write(`SEC2_STAGE:${stage}\n`, (error) =>
-          error ? reject(error) : resolve()
-        );
-      } catch (error) {
-        reject(error);
-      }
-    });
+    return writeText(write, `SEC2_STAGE:${stage}\n`);
   };
 }
 
@@ -77,6 +78,7 @@ export async function launchSec2Perm({
     return runner.createSanitizedAbortResult("ENVIRONMENT_REJECTED");
   }
   try {
+    await emitStage("NODE_INITIALIZATION");
     const input = JSON.parse(await readInput());
     if (!input || typeof input !== "object" || Array.isArray(input))
       throw new Error("launcher input must be an object");
@@ -108,6 +110,47 @@ export async function launchSec2Perm({
   }
 }
 
+async function runOfflineContract(caseName, authorization, writeStderr) {
+  if (authorization !== "SEC2-PERM-OFFLINE-CONTRACT")
+    throw new Error("offline contract authorization rejected");
+  const emitStage = createStageEmitter(writeStderr);
+  if (caseName === "crlf")
+    await writeText(writeStderr, "SEC2_STAGE:NODE_INITIALIZATION\r\n");
+  else if (caseName !== "missing-marker") {
+    if (caseName === "unknown-stage")
+      await writeText(writeStderr, "SEC2_STAGE:UNKNOWN_STAGE\n");
+    await emitStage("NODE_INITIALIZATION");
+  }
+  if (caseName === "extra-stderr")
+    await writeText(writeStderr, "offline contract diagnostic\n");
+  await readStandardInput();
+  if (caseName === "malformed-json")
+    return { stdout: "not-json\n", exitCode: 0 };
+  if (caseName === "truncated-json")
+    return { stdout: '{"schemaVersion":', exitCode: 0 };
+  if (caseName === "nonzero") return { stdout: "", exitCode: 7 };
+
+  const runner = await loadLiveRunner();
+  const result = runner.createSanitizedAbortResult();
+  result.lifecycle.stageElapsedMs = 999999;
+  if (caseName === "inconclusive") result.outcome = "INCONCLUSIVE";
+  if (caseName === "pass" || caseName === "missing-marker") {
+    result.outcome = "PASS";
+    result.lifecycle.poolDrained = true;
+    result.lifecycle.cleanup = {
+      attempted: true,
+      state: "COMMITTED",
+      baselineRestored: true,
+    };
+    result.lifecycle.freshVerification = "PASS";
+    result.lifecycle.lastStage = "FRESH_VERIFICATION";
+    result.lifecycle.stageResult = "PASSED";
+    result.errors.primary = null;
+  }
+  if (caseName === "malformed-lifecycle") delete result.lifecycle.cleanup;
+  return { stdout: `${JSON.stringify(result)}\n`, exitCode: 0 };
+}
+
 const isMain =
   process.argv[1] &&
   new URL(import.meta.url).pathname.replace(/^\/[A-Za-z]:/u, (value) =>
@@ -125,10 +168,19 @@ if (isMain) {
   const finish = (result) => {
     process.stdout.write(`${JSON.stringify(result)}\n`, () => process.exit(0));
   };
-  launchSec2Perm({ mode, authorization, emitStage })
-    .then(finish)
-    .catch(async () => {
-      const { createSanitizedAbortResult } = await loadLiveRunner();
-      finish(createSanitizedAbortResult("LAUNCHER_INPUT_INVALID"));
-    });
+  if (mode === "contract") {
+    runOfflineContract(process.argv[4], authorization, originalStderrWrite)
+      .then(({ stdout, exitCode }) => {
+        if (!stdout) process.exit(exitCode);
+        else process.stdout.write(stdout, () => process.exit(exitCode));
+      })
+      .catch(() => process.exit(8));
+  } else {
+    launchSec2Perm({ mode, authorization, emitStage })
+      .then(finish)
+      .catch(async () => {
+        const { createSanitizedAbortResult } = await loadLiveRunner();
+        finish(createSanitizedAbortResult("LAUNCHER_INPUT_INVALID"));
+      });
+  }
 }

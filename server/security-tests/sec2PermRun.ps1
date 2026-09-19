@@ -11,7 +11,10 @@
 param(
     [ValidateSet('Offline', 'Live')]
     [string]$Mode = 'Offline',
-    [string]$Authorization = ''
+    [string]$Authorization = '',
+    [ValidateSet('', 'abort', 'inconclusive', 'pass', 'malformed-json', 'missing-marker', 'unknown-stage',
+        'truncated-json', 'extra-stderr', 'nonzero', 'malformed-lifecycle', 'crlf')]
+    [string]$OfflineContractCase = ''
 )
 
 Set-StrictMode -Version Latest
@@ -41,6 +44,7 @@ $PowerShellPath = Join-Path $PSHOME 'powershell.exe'
 $StartupState = 'NOT_STARTED'
 $CandidatePid = $null
 $NodeProcess = $null
+$NodeChildProcessCount = 0
 $NodeStageBudgets = @{
     NODE_INITIALIZATION = 15000
     APP_CONNECTION = 15000
@@ -128,7 +132,8 @@ public sealed class Sec2PermStageSink : Stream
                     dropping = false;
                     continue;
                 }
-                if (value > 127 || value == 13 || line.Length >= 64)
+                if (value == 13) continue;
+                if (value > 127 || line.Length >= 64)
                 {
                     line.Clear();
                     dropping = true;
@@ -203,10 +208,17 @@ function New-SanitizedResult(
 
 function Assert-Properties($Value, [string[]]$Names, [string]$Description) {
     if ($null -eq $Value) { throw "$Description is missing" }
-    $Present = @($Value.PSObject.Properties.Name)
+    $Present = if ($Value -is [Collections.IDictionary]) { @($Value.Keys) } else { @($Value.PSObject.Properties.Name) }
     foreach ($Name in $Names) {
         if ($Present -notcontains $Name) { throw "$Description is missing $Name" }
     }
+}
+
+function Assert-FinalReport($Candidate) {
+    Assert-Properties $Candidate @('schemaVersion', 'mode', 'outcome', 'deadline', 'lifecycle', 'errors') 'Final report'
+    Assert-Properties $Candidate.deadline @('expired', 'containmentGraceUsed') 'Final deadline evidence'
+    Assert-Properties $Candidate.lifecycle @('poolDrained', 'cleanup', 'freshVerification', 'shutdown', 'lastStage', 'stageResult', 'stageElapsedMs') 'Final lifecycle evidence'
+    Assert-Properties $Candidate.errors @('primary', 'poolDrain', 'cleanup', 'freshVerification', 'shutdown') 'Final error evidence'
 }
 
 function Assert-SupervisionResult($Child) {
@@ -221,7 +233,8 @@ function Assert-SupervisionResult($Child) {
 }
 
 function ConvertTo-ValidatedNodeReport($Candidate, [int64]$StageElapsedMs) {
-    Assert-Properties $Candidate @('schemaVersion', 'mode', 'outcome', 'deadline', 'scenarios', 'lifecycle', 'errors') 'Node result'
+    Assert-Properties $Candidate @('schemaVersion', 'mode', 'outcome', 'target', 'deadline', 'scenarios', 'lifecycle', 'errors') 'Node result'
+    Assert-Properties $Candidate.target @('host', 'port', 'database') 'Node target evidence'
     Assert-Properties $Candidate.deadline @('expired', 'containmentGraceUsed') 'Node deadline evidence'
     Assert-Properties $Candidate.lifecycle @('poolDrained', 'cleanup', 'freshVerification', 'shutdown', 'lastStage', 'stageResult') 'Node lifecycle evidence'
     Assert-Properties $Candidate.lifecycle.cleanup @('attempted', 'state', 'baselineRestored') 'Node cleanup evidence'
@@ -237,11 +250,85 @@ function ConvertTo-ValidatedNodeReport($Candidate, [int64]$StageElapsedMs) {
 }
 
 function Get-SafePrimaryError($Value) {
-    if ($null -eq $Value -or @($Value.PSObject.Properties.Name) -notcontains 'errors' -or
-        $null -eq $Value.errors -or @($Value.errors.PSObject.Properties.Name) -notcontains 'primary') {
+    if ($null -eq $Value) { return $null }
+    $ReportProperties = if ($Value -is [Collections.IDictionary]) { @($Value.Keys) } else { @($Value.PSObject.Properties.Name) }
+    if ($ReportProperties -notcontains 'errors' -or $null -eq $Value.errors) { return $null }
+    $ErrorProperties = if ($Value.errors -is [Collections.IDictionary]) { @($Value.errors.Keys) } else { @($Value.errors.PSObject.Properties.Name) }
+    if ($ErrorProperties -notcontains 'primary') {
         return $null
     }
     return $Value.errors.primary
+}
+
+function Set-NodeInitializationEvidence($Report, [bool]$Received) {
+    $Report.lifecycle | Add-Member -NotePropertyName nodeInitializationMarkerReceived -NotePropertyValue $Received -Force
+    if (-not $Received -and $Report.outcome -ceq 'PASS') {
+        $Report.outcome = 'INCONCLUSIVE'
+        $Report.errors.primary = [ordered]@{
+            code = 'NODE_INITIALIZATION_MARKER_MISSING'
+            message = 'The Permissions child completed without its initialization marker'
+        }
+    }
+    return $Report
+}
+
+function ConvertFrom-SupervisedNodeChild($Child) {
+    Assert-SupervisionResult $Child
+    if ($null -ne $Child.supervisionFailure) {
+        $Report = New-SanitizedResult $Child.supervisionFailure.code $Child.supervisionFailure.message 'Live'
+        $Report.outcome = 'INCONCLUSIVE'
+        $Report.lifecycle.lastStage = $Child.supervisionFailure.stage
+        $Report.lifecycle.stageResult = $Child.supervisionFailure.result
+        $Report.lifecycle.stageElapsedMs = $Child.stageElapsedMs
+    }
+    elseif ($null -ne $Child.stageTimedOut) {
+        $Report = New-SanitizedResult "$($Child.stageTimedOut)_DEADLINE_EXPIRED" 'A Node lifecycle stage exceeded its operational phase budget' 'Live'
+        $Report.outcome = 'INCONCLUSIVE'
+        $Report.lifecycle.lastStage = $Child.lastStage
+        $Report.lifecycle.stageResult = 'DEADLINE_EXPIRED'
+        $Report.lifecycle.stageElapsedMs = $Child.stageElapsedMs
+    }
+    elseif ($Child.terminated) {
+        $Report = New-SanitizedResult 'NODE_CHILD_TERMINATED' 'The Permissions child process was terminated' 'Live'
+        $Report.lifecycle.lastStage = $Child.lastStage
+        $Report.lifecycle.stageResult = 'FAILED'
+        $Report.lifecycle.stageElapsedMs = $Child.stageElapsedMs
+    }
+    elseif ($Child.exitCode -ne 0) {
+        $Report = New-SanitizedResult 'NODE_CHILD_FAILED' 'The Permissions child process failed' 'Live'
+        $Report.lifecycle.lastStage = $Child.lastStage
+        $Report.lifecycle.stageResult = 'FAILED'
+        $Report.lifecycle.stageElapsedMs = $Child.stageElapsedMs
+    }
+    else {
+        try {
+            $CandidateReport = $Child.output | ConvertFrom-Json -ErrorAction Stop
+            $Report = ConvertTo-ValidatedNodeReport $CandidateReport $Child.stageElapsedMs
+        }
+        catch {
+            $Report = New-SanitizedResult 'SUPERVISOR_RESULT_PROCESSING_FAILED' 'The Permissions supervisor could not validate the child result' 'Live'
+            $Report.outcome = 'INCONCLUSIVE'
+            $Report.lifecycle.lastStage = $Child.lastStage
+            $Report.lifecycle.stageResult = 'FAILED'
+            $Report.lifecycle.stageElapsedMs = $Child.stageElapsedMs
+        }
+    }
+    return Set-NodeInitializationEvidence $Report $Child.nodeInitializationMarkerReceived
+}
+
+function Test-NodePassEvidence($Report) {
+    return $Report.schemaVersion -ceq 'sec2-perm-result-v1' -and
+        $Report.mode -ceq 'SEC2-PERM' -and
+        $Report.lifecycle.poolDrained -eq $true -and
+        $Report.lifecycle.cleanup.state -ceq 'COMMITTED' -and
+        $Report.lifecycle.cleanup.baselineRestored -eq $true -and
+        $Report.lifecycle.freshVerification -ceq 'PASS' -and
+        $Report.lifecycle.nodeInitializationMarkerReceived -eq $true -and
+        $Report.deadline.expired -ne $true -and
+        $null -eq $Report.errors.primary -and
+        $null -eq $Report.errors.poolDrain -and
+        $null -eq $Report.errors.cleanup -and
+        $null -eq $Report.errors.freshVerification
 }
 
 function Invoke-ShutdownOnce([bool]$Required, [scriptblock]$Action) {
@@ -517,6 +604,7 @@ function Start-SupervisedProcess(
     else {
         $null = $Process.Start()
     }
+    if ($OutputMode -eq 'Node') { $Script:NodeChildProcessCount += 1 }
     $StageSink = if ($OutputMode -eq 'Node') { [Sec2PermStageSink]::new() } else { $null }
     $OutputTask = if ($OutputMode -in @('Capture', 'Node')) {
         $Process.StandardOutput.ReadToEndAsync()
@@ -1007,8 +1095,30 @@ function Invoke-NodeChild(
 
 if ($Mode -eq 'Offline') {
     Assert-SupportedLaunch
-    & $NodePath $LauncherPath offline
-    exit $LASTEXITCODE
+    if (-not $OfflineContractCase) {
+        & $NodePath $LauncherPath offline
+        exit $LASTEXITCODE
+    }
+    Add-Type -TypeDefinition $StageSinkTypeDefinition
+    $ContractStarted = [DateTimeOffset]::UtcNow
+    $ContractOperationalDeadline = $ContractStarted.AddSeconds(30)
+    $ContractContainmentDeadline = $ContractOperationalDeadline.AddSeconds(5)
+    $ContractInput = '{}'
+    $ContractChild = Invoke-NodeChild "`"$LauncherPath`" contract SEC2-PERM-OFFLINE-CONTRACT $OfflineContractCase" ([ref]$ContractInput) 15000 $ContractOperationalDeadline $ContractOperationalDeadline $ContractContainmentDeadline
+    $ContractReport = ConvertFrom-SupervisedNodeChild $ContractChild
+    $ContractReport.lifecycle.shutdown = 'NOT_STARTED'
+    $ContractReport.lifecycle | Add-Member -NotePropertyName offlineContractNodeInvocations -NotePropertyValue $NodeChildProcessCount -Force
+    $ContractReport.lifecycle | Add-Member -NotePropertyName supervisorLastStage -NotePropertyValue $ContractChild.lastStage -Force
+    Assert-FinalReport $ContractReport
+    if ($ContractReport.outcome -ceq 'PASS' -and -not (Test-NodePassEvidence $ContractReport)) {
+        $ContractReport.outcome = 'INCONCLUSIVE'
+        $ContractReport.errors.primary = [ordered]@{
+            code = 'NODE_RESULT_INVARIANT_FAILED'
+            message = 'The Permissions child reported PASS without complete lifecycle evidence'
+        }
+    }
+    $ContractReport | ConvertTo-Json -Depth 8 -Compress -ErrorAction Stop
+    exit 0
 }
 
 $Report = New-SanitizedResult 'LAUNCHER_INPUT_INVALID' 'Live launcher input was rejected' $Mode
@@ -1112,49 +1222,8 @@ try {
     $NodeMode = 'live'
     [Environment]::SetEnvironmentVariable($DeadlineEnvironmentName, [string]$OperationalDeadline.ToUnixTimeMilliseconds(), 'Process')
     $Child = Invoke-NodeChild "`"$LauncherPath`" $NodeMode $Authorization" ([ref]$InputObject) $NodeInitializationBudgetMilliseconds $LauncherDeadline $OperationalDeadline $ContainmentDeadline
-    Assert-SupervisionResult $Child
     if ($Child.containmentUnproven) { $ForceContainmentUnproven = $true }
-    if ($null -ne $Child.supervisionFailure) {
-        $Report = New-SanitizedResult $Child.supervisionFailure.code $Child.supervisionFailure.message $Mode
-        $Report.outcome = 'INCONCLUSIVE'
-        $Report.lifecycle.lastStage = $Child.supervisionFailure.stage
-        $Report.lifecycle.stageResult = $Child.supervisionFailure.result
-        $Report.lifecycle.stageElapsedMs = $Child.stageElapsedMs
-    }
-    elseif ($null -ne $Child.stageTimedOut) {
-        $TimeoutCode = "$($Child.stageTimedOut)_DEADLINE_EXPIRED"
-        $Report = New-SanitizedResult $TimeoutCode 'A Node lifecycle stage exceeded its operational phase budget' $Mode
-        $Report.outcome = 'INCONCLUSIVE'
-        $Report.lifecycle.lastStage = $Child.lastStage
-        $Report.lifecycle.stageResult = 'DEADLINE_EXPIRED'
-        $Report.lifecycle.stageElapsedMs = $Child.stageElapsedMs
-    }
-    elseif ($Child.terminated) {
-        $Report = New-SanitizedResult 'NODE_CHILD_TERMINATED' 'The Permissions child process was terminated' $Mode
-        $Report.lifecycle.lastStage = $Child.lastStage
-        $Report.lifecycle.stageResult = 'FAILED'
-        $Report.lifecycle.stageElapsedMs = $Child.stageElapsedMs
-    }
-    elseif ($Child.exitCode -ne 0) {
-        $Report = New-SanitizedResult 'NODE_CHILD_FAILED' 'The Permissions child process failed' $Mode
-        $Report.lifecycle.lastStage = $Child.lastStage
-        $Report.lifecycle.stageResult = 'FAILED'
-        $Report.lifecycle.stageElapsedMs = $Child.stageElapsedMs
-    }
-    else {
-        try {
-            $CandidateReport = $Child.output | ConvertFrom-Json -ErrorAction Stop
-            $Report = ConvertTo-ValidatedNodeReport $CandidateReport $Child.stageElapsedMs
-        }
-        catch {
-            $Report = New-SanitizedResult 'NODE_RESULT_INVALID' 'The Permissions child result was invalid' $Mode
-            $Report.outcome = 'INCONCLUSIVE'
-            $Report.lifecycle.lastStage = $Child.lastStage
-            $Report.lifecycle.stageResult = 'FAILED'
-            $Report.lifecycle.stageElapsedMs = $Child.stageElapsedMs
-        }
-    }
-    $Report.lifecycle | Add-Member -NotePropertyName nodeInitializationMarkerReceived -NotePropertyValue $Child.nodeInitializationMarkerReceived -Force
+    $Report = ConvertFrom-SupervisedNodeChild $Child
     if ($Child.graceUsed) {
         $ContainmentGraceUsed = $true
         $Report.deadline.expired = $true
@@ -1316,25 +1385,11 @@ finally {
         $ConfigText = $null
         $Config = $null
 
-        Assert-Properties $Report @('schemaVersion', 'mode', 'outcome', 'deadline', 'lifecycle', 'errors') 'Final report'
-        Assert-Properties $Report.deadline @('expired', 'containmentGraceUsed') 'Final deadline evidence'
-        Assert-Properties $Report.lifecycle @('poolDrained', 'cleanup', 'freshVerification', 'shutdown', 'lastStage', 'stageResult', 'stageElapsedMs') 'Final lifecycle evidence'
-        Assert-Properties $Report.errors @('primary', 'poolDrain', 'cleanup', 'freshVerification', 'shutdown') 'Final error evidence'
+        Assert-FinalReport $Report
 
         $NodePassEvidenceValid = $false
         if ($Report.outcome -ceq 'PASS') {
-            $NodePassEvidenceValid =
-                $Report.schemaVersion -ceq 'sec2-perm-result-v1' -and
-                $Report.mode -ceq 'SEC2-PERM' -and
-                $Report.lifecycle.poolDrained -eq $true -and
-                $Report.lifecycle.cleanup.state -ceq 'COMMITTED' -and
-                $Report.lifecycle.cleanup.baselineRestored -eq $true -and
-                $Report.lifecycle.freshVerification -ceq 'PASS' -and
-                $Report.deadline.expired -ne $true -and
-                $null -eq $Report.errors.primary -and
-                $null -eq $Report.errors.poolDrain -and
-                $null -eq $Report.errors.cleanup -and
-                $null -eq $Report.errors.freshVerification
+            $NodePassEvidenceValid = Test-NodePassEvidence $Report
         }
         if ($Report.outcome -ceq 'PASS' -and -not $NodePassEvidenceValid) {
             $Report.outcome = 'INCONCLUSIVE'

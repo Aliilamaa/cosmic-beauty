@@ -119,3 +119,19 @@ test("stage emitter includes SESSION_ESTABLISHMENT and ignores unknown stages", 
   await emit("RECOVERY");
   assert.equal(output, "SEC2_STAGE:SESSION_ESTABLISHMENT\n");
 });
+
+test("live launcher emits NODE_INITIALIZATION before reading stdin", async () => {
+  const events = [];
+  const result = await launchSec2Perm({
+    mode: "live",
+    authorization: "SEC2-PERM-AUTHORIZED",
+    environment,
+    emitStage: async (stage) => events.push(stage),
+    readInput: async () => {
+      events.push("stdin");
+      return "{";
+    },
+  });
+  assert.equal(result.outcome, "ABORT");
+  assert.deepEqual(events, ["NODE_INITIALIZATION", "stdin"]);
+});

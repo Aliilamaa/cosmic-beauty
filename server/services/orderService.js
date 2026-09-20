@@ -262,8 +262,13 @@ async function resolveCustomComponents(
   selections,
   orderQuantity
 ) {
-  const result = await client.query(
-    `SELECT group_row.id group_id,group_row.name group_name,group_row.display_order,
+  async function readSelectedComponents() {
+    /* Composition is already serialized by the parent catalog_products FOR UPDATE
+       resolveProducts holds, which every group/choice writer takes first, so this
+       reads those tables unlocked. registry stays locked: a SKU rename cascades
+       into choice.component_sku without touching the parent row. */
+    const result = await client.query(
+      `SELECT group_row.id group_id,group_row.name group_name,group_row.display_order,
             group_row.required_quantity,choice.component_sku,
             registry.product_id,registry.variant_id,
             COALESCE(simple_product.name,variant_product.name) product_name,
@@ -286,22 +291,25 @@ async function resolveCustomComponents(
        LEFT JOIN product_variants variant ON variant.id=registry.variant_id
        LEFT JOIN catalog_products variant_product ON variant_product.id=variant.product_id
       WHERE group_row.custom_set_product_id=$1 ORDER BY group_row.display_order,choice.display_order
-      FOR SHARE OF group_row,choice,registry`,
-    [product.id]
-  );
-  const selected = selections.map((selection) =>
-    result.rows.find(
-      (row) =>
-        row.group_id === selection.groupId &&
-        row.component_sku === selection.sku
-    )
-  );
-  if (selected.length < 2 || selected.some((row) => !row || !row.eligible))
-    throw publicError(
-      409,
-      "Custom Set contents are no longer available.",
-      "ORDER_SET_UNAVAILABLE"
+      FOR SHARE OF registry`,
+      [product.id]
     );
+    const selected = selections.map((selection) =>
+      result.rows.find(
+        (row) =>
+          row.group_id === selection.groupId &&
+          row.component_sku === selection.sku
+      )
+    );
+    if (selected.length < 2 || selected.some((row) => !row || !row.eligible))
+      throw publicError(
+        409,
+        "Custom Set contents are no longer available.",
+        "ORDER_SET_UNAVAILABLE"
+      );
+    return selected;
+  }
+  const selected = await readSelectedComponents();
   for (const ownerId of [
     ...new Set(selected.map((row) => row.owner_product_id)),
   ].sort())
@@ -318,7 +326,10 @@ async function resolveCustomComponents(
         "A Custom Set choice is no longer eligible.",
         "ORDER_SET_UNAVAILABLE"
       );
-  return selected.map((row) => ({
+  // Catalog writers lock these owner products before changing component prices.
+  // A writer may have committed while we waited: discard the pre-lock snapshot.
+  const lockedComponents = await readSelectedComponents();
+  return lockedComponents.map((row) => ({
     ...row,
     totalQuantity: row.required_quantity * orderQuantity,
   }));

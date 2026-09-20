@@ -34,6 +34,148 @@ test("manual inventory request UUID remains separate from its source reference",
   assert.equal(value.reason, "damaged_item");
 });
 
+test("SEC3 inventory versions are retained, validated, and reject stale writes", async () => {
+  const input = {
+    requestId: IDS.request,
+    quantityChange: 2,
+    reason: "new_stock_received",
+    version: 1,
+  };
+  assert.equal(validateInventoryAdjustment(input).version, 1);
+  assert.equal(
+    validateInventoryAdjustment({ ...input, version: undefined }).version,
+    undefined
+  );
+  const statements = [];
+  let connections = 0;
+  let released = false;
+  const service = createInventoryService({
+    pool: {
+      async connect() {
+        connections += 1;
+        return {
+          async query(sql) {
+            statements.push(sql);
+            if (
+              /^(BEGIN|ROLLBACK)/.test(sql) ||
+              sql.includes("pg_advisory_xact_lock")
+            )
+              return { rows: [], rowCount: 0 };
+            if (sql.includes("FROM inventory_history WHERE request_id"))
+              return { rows: [], rowCount: 0 };
+            if (sql.includes("SELECT product_id FROM product_variants"))
+              return { rows: [{ product_id: IDS.product }], rowCount: 1 };
+            if (sql.includes("SELECT status FROM catalog_products"))
+              return { rows: [{ status: "active" }], rowCount: 1 };
+            if (sql.includes("SELECT is_active FROM product_variants"))
+              return { rows: [{ is_active: true }], rowCount: 1 };
+            if (sql.includes("SELECT * FROM inventory_levels"))
+              return {
+                rows: [
+                  { version: 2, on_hand_quantity: 5, reserved_quantity: 0 },
+                ],
+                rowCount: 1,
+              };
+            assert.fail(`Unexpected query: ${sql}`);
+          },
+          release() {
+            released = true;
+          },
+        };
+      },
+    },
+  });
+  for (const version of [null, "1", 0, -1, 1.5, 2147483648, {}, []])
+    await assert.rejects(
+      service.adjustInventory(IDS.variant, { ...input, version }, IDS.actor),
+      (error) => error.code === "CATALOG_VALIDATION_ERROR"
+    );
+  assert.equal(connections, 0, "malformed versions never reach the database");
+  await assert.rejects(
+    service.adjustInventory(IDS.variant, input, IDS.actor),
+    (error) => error.code === "INVENTORY_VERSION_CONFLICT"
+  );
+  assert.equal(
+    statements.some((sql) => /^(INSERT|UPDATE|DELETE)/.test(sql)),
+    false
+  );
+  assert.equal(statements.at(-1), "ROLLBACK");
+  assert.equal(released, true);
+});
+
+test("SEC3 inventory replay accepts the original stale version without another adjustment", async () => {
+  const statements = [];
+  const service = createInventoryService({
+    pool: {
+      connect: async () => ({
+        async query(sql) {
+          statements.push(sql);
+          if (
+            /^(BEGIN|COMMIT)/.test(sql) ||
+            sql.includes("pg_advisory_xact_lock")
+          )
+            return { rows: [], rowCount: 0 };
+          if (sql.includes("FROM inventory_history WHERE request_id"))
+            return {
+              rows: [
+                {
+                  id: IDS.history1,
+                  variant_id: IDS.variant,
+                  on_hand_change: 2,
+                  reserved_change: 0,
+                  on_hand_after: 7,
+                  available_after: 7,
+                  source: "manual_adjustment",
+                  source_reference_type: "inventory_adjustment",
+                  source_reference_id: IDS.request,
+                  reason: "new_stock_received",
+                  note: null,
+                  actor_user_id: IDS.actor,
+                },
+              ],
+              rowCount: 1,
+            };
+          if (sql.includes("WITH sellable AS"))
+            return {
+              rows: [
+                {
+                  variant_id: IDS.variant,
+                  inventory_version: 2,
+                  on_hand_quantity: 7,
+                  reserved_quantity: 0,
+                  available_quantity: 7,
+                },
+              ],
+              rowCount: 1,
+            };
+          assert.fail(`Replay must not adjust or check a new version: ${sql}`);
+        },
+        release() {},
+      }),
+    },
+  });
+  const result = await service.adjustInventory(
+    IDS.variant,
+    {
+      requestId: IDS.request,
+      quantityChange: 2,
+      reason: "new_stock_received",
+      version: 1,
+    },
+    IDS.actor
+  );
+  assert.equal(result.replayed, true);
+  assert.equal(result.historyId, IDS.history1);
+  assert.equal(result.quantityAfter, 7);
+  assert.equal(result.availableQuantity, 7);
+  assert.equal(result.inventory.inventoryVersion, 2);
+  assert.equal(
+    statements.some((sql) => /^(INSERT|UPDATE|DELETE)/.test(sql)),
+    false
+  );
+  assert.equal(statements.at(-1), "COMMIT");
+});
+
 test("invalid reason directions fail before inventory connects or locks", async () => {
   let connections = 0;
   const service = createInventoryService({
@@ -380,6 +522,7 @@ test("manual adjustment locks variant/product then inventory and records approve
               on_hand_quantity: 5,
               reserved_quantity: 1,
               available_quantity: 4,
+              version: 1,
             },
           ],
           rowCount: 1,
@@ -436,6 +579,7 @@ test("manual adjustment locks variant/product then inventory and records approve
       requestId: IDS.request,
       quantityChange: 2,
       reason: "new_stock_received",
+      version: 1,
     },
     IDS.actor
   );

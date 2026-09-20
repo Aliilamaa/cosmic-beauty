@@ -325,7 +325,14 @@ export function validateInventoryAdjustment(input) {
   const note = text(input?.note, "Note", 500, { optional: true });
   if (input.reason === "other" && !note)
     fail("A note is required when the reason is Other");
-  return { requestId, quantityChange, reason: input.reason, note };
+  return {
+    requestId,
+    quantityChange,
+    reason: input.reason,
+    note,
+    version:
+      input.version === undefined ? undefined : validateVersion(input.version),
+  };
 }
 export function validateLowStockThresholdUpdate(input) {
   if (
@@ -357,7 +364,8 @@ export function validateLowStockThresholdUpdate(input) {
 export function validateBrandLogoFields(input) {
   const raw = input?.expectedVersion;
   return {
-    altText: text(input?.altText ?? "", "Alt text", 300, { optional: true }) ?? "",
+    altText:
+      text(input?.altText ?? "", "Alt text", 300, { optional: true }) ?? "",
     version: validateVersion(
       typeof raw === "string" && /^\d+$/u.test(raw) ? Number(raw) : raw
     ),

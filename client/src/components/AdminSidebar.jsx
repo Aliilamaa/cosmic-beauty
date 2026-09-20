@@ -82,18 +82,23 @@ export default function AdminSidebar({ open, onNavigate, onLogout }) {
 
   // The group containing the current route opens automatically, on mount
   // and on every subsequent route change -- a manually-opened group is
-  // never closed by this, only the active one is guaranteed open.
-  useEffect(() => {
+  // never closed by this, only the active one is guaranteed open. Adjusted
+  // during render against the last synced path rather than in an effect, so
+  // the open group is correct in the first paint instead of one render later;
+  // this mirrors useCategoryExpansion in CategoryTree.jsx.
+  const [syncedPath, setSyncedPath] = useState(null);
+  if (syncedPath !== location.pathname) {
+    setSyncedPath(location.pathname);
     const activeGroup = GROUPS.find(
       (group) => group.label && groupMatchesPath(group, location.pathname)
     );
-    if (!activeGroup) return;
-    setOpenGroups((current) =>
-      current.has(activeGroup.label)
-        ? current
-        : new Set(current).add(activeGroup.label)
-    );
-  }, [location.pathname]);
+    if (activeGroup)
+      setOpenGroups((current) =>
+        current.has(activeGroup.label)
+          ? current
+          : new Set(current).add(activeGroup.label)
+      );
+  }
 
   function toggleGroup(label) {
     setOpenGroups((current) => {

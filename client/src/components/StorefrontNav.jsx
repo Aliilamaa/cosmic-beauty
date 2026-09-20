@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { CategoryTree, useCategoryExpansion } from "./CategoryTree.jsx";
+import { CategoryTree } from "./CategoryTree.jsx";
+import { useCategoryExpansion } from "./useCategoryExpansion.js";
 import {
   rootsWithChildren,
   shopPathForCategory,

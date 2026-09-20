@@ -1,6 +1,3 @@
-import { useCallback, useMemo, useState } from "react";
-import { categoryAncestorSlugs } from "../utils/storefrontNavigation.js";
-
 /**
  * Shared by Shop's category filter popover and the storefront navbar's
  * category menus, so there is exactly one collapsed-tree/chevron/expansion
@@ -97,34 +94,5 @@ export function CategoryTree({
   );
 }
 
-/**
- * Which branches are open.
- *
- * The applied category's ancestors are unioned in whenever that path
- * changes, so arriving with `?category=moisturizer` already applied opens
- * the tree exactly as far as Moisturizer and no further. Everything the
- * customer opens or closes by hand survives until the applied path changes,
- * which is the only event that makes the old answer wrong.
- */
-export function useCategoryExpansion(categories, selected) {
-  const ancestors = useMemo(
-    () => categoryAncestorSlugs(categories, selected),
-    [categories, selected]
-  );
-  const [expanded, setExpanded] = useState(() => new Set());
-  const ancestorKey = ancestors.join("/");
-  const [lastAncestorKey, setLastAncestorKey] = useState(null);
-  if (lastAncestorKey !== ancestorKey) {
-    setLastAncestorKey(ancestorKey);
-    if (ancestors.length)
-      setExpanded((current) => new Set([...current, ...ancestors]));
-  }
-  const toggle = useCallback((slug) => {
-    setExpanded((current) => {
-      const next = new Set(current);
-      if (!next.delete(slug)) next.add(slug);
-      return next;
-    });
-  }, []);
-  return [expanded, toggle];
-}
+/* useCategoryExpansion moved to ./useCategoryExpansion.js so this file exports
+   only components and Fast Refresh can reload it. */

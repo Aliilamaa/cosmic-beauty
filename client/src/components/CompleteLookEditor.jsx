@@ -121,8 +121,13 @@ const CompleteLookEditor = forwardRef(function CompleteLookEditor(
   const selected = controlledSelected ?? localSelected,
     setSelected = setControlledSelected ?? setLocalSelected,
     globallySaved = !onSave;
+  /* Mirrors the current selection for the debounced candidate fetch below, which
+     resolves long after the render that started it. Written after commit rather
+     than during render: the only reader runs in that async callback. */
   const selectedRef = useRef(selected);
-  selectedRef.current = selected;
+  useEffect(() => {
+    selectedRef.current = selected;
+  }, [selected]);
 
   function requestFocus(request) {
     pendingFocusRef.current = request;

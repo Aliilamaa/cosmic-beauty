@@ -1,10 +1,14 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import {
-  CategoryTree,
-  ChevronIcon,
-  useCategoryExpansion,
-} from "./CategoryTree.jsx";
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
+import { CategoryTree, ChevronIcon } from "./CategoryTree.jsx";
+import { useCategoryExpansion } from "./useCategoryExpansion.js";
 import { buildCategoryTree } from "../utils/storefrontNavigation.js";
 
 export function AdminCategoryPicker({
@@ -21,35 +25,36 @@ export function AdminCategoryPicker({
     panelRef = useRef(null),
     panelFocusedRef = useRef(false),
     triggerRef = useRef(null),
-    controlId = useId(),
-    treeCategories = useMemo(
-      () =>
-        categories.map((category) => ({
-          ...category,
-          slug: category.id,
-          parentSlug: category.parentId || null,
-        })),
-      [categories]
-    ),
-    tree = useMemo(
-      () => buildCategoryTree(treeCategories),
-      [treeCategories]
-    ),
-    [expanded, toggle] = useCategoryExpansion(treeCategories, categoryId),
-    selectedPath = useMemo(() => {
-      const byId = new Map(
-          categories.map((category) => [category.id, category])
-        ),
-        names = [],
-        seen = new Set();
-      let category = byId.get(categoryId);
-      while (category && !seen.has(category.id)) {
-        seen.add(category.id);
-        names.unshift(category.name);
-        category = byId.get(category.parentId);
-      }
-      return names.join(" › ");
-    }, [categories, categoryId]);
+    controlId = useId();
+  /* Declared separately rather than continuing the comma chain above: the
+     memoized values depend on each other, and chaining them defeats the
+     compiler's ability to preserve the memoization it can otherwise keep. */
+  const treeCategories = useMemo(
+    () =>
+      categories.map((category) => ({
+        ...category,
+        slug: category.id,
+        parentSlug: category.parentId || null,
+      })),
+    [categories]
+  );
+  const tree = useMemo(
+    () => buildCategoryTree(treeCategories),
+    [treeCategories]
+  );
+  const [expanded, toggle] = useCategoryExpansion(treeCategories, categoryId);
+  const selectedPath = useMemo(() => {
+    const byId = new Map(categories.map((category) => [category.id, category])),
+      names = [],
+      seen = new Set();
+    let category = byId.get(categoryId);
+    while (category && !seen.has(category.id)) {
+      seen.add(category.id);
+      names.unshift(category.name);
+      category = byId.get(category.parentId);
+    }
+    return names.join(" › ");
+  }, [categories, categoryId]);
 
   /* The panel is portalled to document.body (below) rather than positioned
      relative to the trigger in place, because every place this control is
@@ -305,8 +310,7 @@ export function AdminBrandPicker({
       triggerRef.current?.focus();
       return;
     }
-    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key))
-      return;
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
     const options = [...panelRef.current.querySelectorAll("button")],
       current = options.indexOf(document.activeElement);
     if (!options.length) return;

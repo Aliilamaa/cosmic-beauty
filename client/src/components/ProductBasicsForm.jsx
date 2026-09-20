@@ -1,11 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 import FormField from "./FormField.jsx";
 import CurrencyInput from "./CurrencyInput.jsx";
-import {
-  AdminBrandPicker,
-  AdminCategoryPicker,
-} from "./CatalogFilters.jsx";
-import { centsToDollars } from "../utils/catalogForm.js";
+import { AdminBrandPicker, AdminCategoryPicker } from "./CatalogFilters.jsx";
 
 /* The two left-column cards of the product editor. Both live inside one
    <form id="product-basics-form"> so the header's Save button keeps

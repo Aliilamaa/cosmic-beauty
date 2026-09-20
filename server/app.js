@@ -151,7 +151,7 @@ export function createApp({
   /* Mounted before the gate so the bypass is structural rather than a path allowlist
      that could drift from the routes it is meant to exempt. All three are GETs, so
      sitting ahead of the body parsers costs nothing. */
-  app.use("/api", createHealthRoutes({ pool, readiness }));
+  app.use("/api", createHealthRoutes({ pool, readiness, authenticateAdmin }));
 
   /* Nothing that touches business data is admitted until startup completes, and
      admission is withdrawn the instant shutdown begins. */
@@ -260,6 +260,13 @@ export function createApp({
     "/api/storefront/orders",
     createPublicOrderRoutes({ orderService, getClientAddress })
   );
+  /* Every Admin response carries operational or personal data, so none of it may
+     sit in a shared browser cache or an intermediary. Set once at the prefix so a
+     new Admin router cannot be added without it. */
+  app.use("/api/admin", (_request, response, next) => {
+    response.set("Cache-Control", "no-store");
+    next();
+  });
   app.use(
     "/api/admin/catalog",
     createCatalogRoutes({

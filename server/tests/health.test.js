@@ -2,6 +2,21 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import test from "node:test";
 import { createApp } from "../app.js";
+import { createHealthController } from "../controllers/healthController.js";
+
+/* The 200 and 503 bodies are controller behaviour, exercised directly now that the
+   route itself sits behind Admin authentication. */
+async function captureJson(handler) {
+  let status;
+  const response = {
+    status(code) {
+      status = code;
+      return response;
+    },
+    json: (body) => ({ status, body }),
+  };
+  return handler({}, response);
+}
 
 const CLIENT_URL = "http://localhost:5173";
 const AUTH_CONFIG = {
@@ -69,48 +84,96 @@ test("GET /api/health reports API availability", async () => {
   });
 });
 
-test("GET /api/db-health reports database availability", async () => {
-  const databaseTime = new Date("2026-01-01T00:00:00.000Z");
+/* db-health is the only health route that queries PostgreSQL, so an anonymous
+   caller must be turned away before the pool is ever reached -- otherwise a
+   flood drains the connections checkout and login share. */
+test("GET /api/db-health rejects an anonymous caller without touching the pool", async () => {
+  const queries = [];
   const pool = {
     query: async (query) => {
-      assert.equal(query, "SELECT NOW() AS now");
-      return { rows: [{ now: databaseTime }] };
+      queries.push(query);
+      return { rows: [{ now: new Date() }] };
     },
   };
 
   await withTestServer(pool, async (baseUrl) => {
     const response = await fetch(`${baseUrl}/api/db-health`);
 
-    assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), {
-      status: "ok",
-      message: "PostgreSQL connection successful",
-      databaseTime: databaseTime.toISOString(),
-    });
+    assert.equal(response.status, 401);
+    assert.deepEqual(queries, []);
+    assert.equal(
+      JSON.stringify(await response.json()).includes("databaseTime"),
+      false
+    );
   });
 });
 
-test("GET /api/db-health returns a generic 503 response on failure", async (context) => {
-  context.mock.method(console, "error", () => {});
-  const pool = {
-    query: async () => {
-      throw new Error("private connection detail");
+test("the database health check reports availability once authenticated", async () => {
+  const databaseTime = new Date("2026-01-01T00:00:00.000Z");
+  const controller = createHealthController({
+    pool: {
+      query: async (query) => {
+        assert.equal(query, "SELECT NOW() AS now");
+        return { rows: [{ now: databaseTime }] };
+      },
     },
-  };
+  });
+
+  assert.deepEqual(await captureJson(controller.getDatabaseHealth), {
+    status: 200,
+    body: {
+      status: "ok",
+      message: "PostgreSQL connection successful",
+      databaseTime,
+    },
+  });
+});
+
+test("the database health check returns a generic 503 response on failure", async (context) => {
+  context.mock.method(console, "error", () => {});
+  const controller = createHealthController({
+    pool: {
+      query: async () => {
+        throw new Error("private connection detail");
+      },
+    },
+  });
+
+  const result = await captureJson(controller.getDatabaseHealth);
+
+  assert.deepEqual(result, {
+    status: 503,
+    body: { status: "error", message: "PostgreSQL connection failed" },
+  });
+  assert.equal(
+    JSON.stringify(result).includes("private connection detail"),
+    false
+  );
+});
+
+/* Set at the /api/admin prefix rather than per router, so routers that never had
+   their own header -- users, revenue, transactions, store-details, content -- are
+   covered too, and a newly added Admin router cannot miss it. */
+test("every Admin API response is marked no-store", async () => {
+  const pool = { query: async () => ({ rows: [] }) };
 
   await withTestServer(pool, async (baseUrl) => {
-    const response = await fetch(`${baseUrl}/api/db-health`);
-    const body = await response.json();
+    for (const path of [
+      "/api/admin/users",
+      "/api/admin/revenue",
+      "/api/admin/transactions",
+      "/api/admin/store-details",
+      "/api/admin/catalog/products",
+      "/api/admin/unknown",
+    ]) {
+      const response = await fetch(`${baseUrl}${path}`);
 
-    assert.equal(response.status, 503);
-    assert.deepEqual(body, {
-      status: "error",
-      message: "PostgreSQL connection failed",
-    });
-    assert.equal(
-      JSON.stringify(body).includes("private connection detail"),
-      false
-    );
+      assert.equal(
+        response.headers.get("cache-control"),
+        "no-store",
+        `${path} was cacheable`
+      );
+    }
   });
 });
 

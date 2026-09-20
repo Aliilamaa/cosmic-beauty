@@ -1120,8 +1120,10 @@ test("db-health reports 503 during shutdown without touching the pool", async (t
   const runtime = await startRuntime(harness.options);
   const url = baseUrl(harness.server);
 
+  /* Anonymous either way: while running it is refused by authentication, while
+     draining it is refused earlier still. Both answers must leave the pool alone. */
   const healthy = await fetch(`${url}/api/db-health`);
-  assert.equal(healthy.status, 200);
+  assert.equal(healthy.status, 401);
 
   harness.readiness.shuttingDown = true;
   const before = harness.pool.queries.length;

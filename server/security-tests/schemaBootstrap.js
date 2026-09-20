@@ -48,6 +48,12 @@ export const EXPECTED_MIGRATIONS = Object.freeze([
  * sync_catalog_sku), inventory_levels INSERT (005 ensure_variant_inventory),
  * orders_order_number_seq USAGE (025's orders default), and EXECUTE on the
  * three validator functions called by other trigger functions (004/012/020).
+ *
+ * brand_images, category_images, content_images and content_policies are never
+ * UPDATEd; they hold it because PostgreSQL charges SELECT ... FOR UPDATE against
+ * ACL_UPDATE, and each takes that lock to serialise a delete against a concurrent
+ * reference drop. This file must stay identical to readinessManifest for every
+ * shared relation -- grantManifestParity.test.js fails if it drifts.
  */
 export const TABLE_GRANTS = Object.freeze({
   admin_notifications: ["SELECT", "INSERT", "UPDATE", "DELETE"],
@@ -58,19 +64,19 @@ export const TABLE_GRANTS = Object.freeze({
   audit_events: ["INSERT"],
   auth_rate_limits: ["SELECT", "INSERT", "UPDATE", "DELETE"],
   brand_image_cleanup_queue: ["SELECT", "INSERT", "UPDATE", "DELETE"],
-  brand_images: ["SELECT", "INSERT", "DELETE"],
+  brand_images: ["SELECT", "INSERT", "UPDATE", "DELETE"],
   catalog_brands: ["SELECT", "INSERT", "UPDATE", "DELETE"],
   catalog_categories: ["SELECT", "INSERT", "UPDATE", "DELETE"],
   catalog_image_cleanup_queue: ["SELECT", "INSERT", "UPDATE", "DELETE"],
   catalog_products: ["SELECT", "INSERT", "UPDATE", "DELETE"],
   catalog_skus: ["SELECT", "INSERT", "UPDATE", "DELETE"],
   category_image_cleanup_queue: ["SELECT", "INSERT", "UPDATE", "DELETE"],
-  category_images: ["SELECT", "INSERT", "DELETE"],
+  category_images: ["SELECT", "INSERT", "UPDATE", "DELETE"],
   content_about: ["SELECT", "INSERT", "UPDATE"],
   content_homepage: ["SELECT", "INSERT", "UPDATE"],
   content_image_cleanup_queue: ["SELECT", "INSERT", "UPDATE", "DELETE"],
-  content_images: ["SELECT", "INSERT", "DELETE"],
-  content_policies: ["SELECT", "INSERT"],
+  content_images: ["SELECT", "INSERT", "UPDATE", "DELETE"],
+  content_policies: ["SELECT", "INSERT", "UPDATE"],
   custom_set_component_groups: ["SELECT", "INSERT", "DELETE"],
   custom_set_group_choices: ["SELECT", "INSERT", "DELETE"],
   email_deliveries: ["SELECT", "INSERT", "UPDATE", "DELETE"],
@@ -274,59 +280,423 @@ const trigger = (
   });
 
 export const TRIGGERS = Object.freeze([
-  trigger("admin_users", "admin_users_retention_trigger", "protect_admin_users()", "BEFORE", ["DELETE", "UPDATE"], { columns: ["role", "is_active"] }),
-  trigger("audit_events", "audit_events_immutable_trigger", "prevent_audit_event_changes()", "BEFORE", ["DELETE", "UPDATE"]),
-  trigger("catalog_brands", "catalog_brand_product_dependency_trigger", "protect_active_product_taxonomy_dependencies()", "BEFORE", ["UPDATE"], { columns: ["is_active"], when: "(old.is_active AND (NOT new.is_active))" }),
-  trigger("catalog_categories", "catalog_category_integrity_trigger", "validate_catalog_category()", "BEFORE", ["INSERT", "UPDATE"], { columns: ["parent_id", "is_active"] }),
-  trigger("catalog_categories", "catalog_category_product_dependency_trigger", "protect_active_product_taxonomy_dependencies()", "BEFORE", ["UPDATE"], { columns: ["is_active"], when: "(old.is_active AND (NOT new.is_active))" }),
-  trigger("catalog_products", "catalog_products_activation_integrity", "enforce_variant_integrity()", "AFTER", ["INSERT", "UPDATE"], { deferrable: true, deferred: true }),
-  trigger("catalog_products", "catalog_products_delete_trigger", "prevent_retained_catalog_delete()", "BEFORE", ["DELETE"]),
-  trigger("catalog_products", "catalog_products_open_order_trigger", "protect_open_order_catalog_owner()", "BEFORE", ["DELETE"]),
-  trigger("catalog_products", "catalog_products_set_integrity_trigger", "enforce_set_integrity()", "AFTER", ["INSERT", "UPDATE"], { deferrable: true }),
-  trigger("catalog_products", "catalog_products_sku_registry_trigger", "sync_catalog_sku()", "AFTER", ["INSERT", "UPDATE"], { columns: ["simple_sku"] }),
-  trigger("catalog_products", "catalog_products_slug_reservation_trigger", "reserve_catalog_slug()", "BEFORE", ["INSERT", "UPDATE"], { columns: ["slug", "first_published_at"] }),
-  trigger("content_policies", "content_policies_immutable_trigger", "protect_content_policy_versions()", "BEFORE", ["DELETE", "UPDATE"]),
-  trigger("custom_set_component_groups", "custom_set_groups_integrity_trigger", "enforce_set_integrity()", "AFTER", ["INSERT", "DELETE", "UPDATE"], { deferrable: true, deferred: true }),
-  trigger("custom_set_group_choices", "custom_set_choices_integrity_trigger", "enforce_set_integrity()", "AFTER", ["INSERT", "DELETE", "UPDATE"], { deferrable: true, deferred: true }),
-  trigger("email_deliveries", "email_deliveries_password_token_trigger", "validate_email_delivery_password_token()", "BEFORE", ["INSERT", "UPDATE"], { columns: ["message_type", "admin_user_id", "password_token_id"] }),
-  trigger("inventory_history", "inventory_history_immutable_trigger", "prevent_inventory_history_changes()", "BEFORE", ["DELETE", "UPDATE"]),
-  trigger("inventory_history", "inventory_history_snapshot_trigger", "populate_inventory_history_snapshot()", "BEFORE", ["INSERT"]),
-  trigger("inventory_levels", "inventory_levels_delete_trigger", "prevent_inventory_level_delete()", "BEFORE", ["DELETE"]),
-  trigger("inventory_levels", "inventory_levels_history_link_trigger", "enforce_inventory_level_history_link()", "BEFORE", ["INSERT", "UPDATE"]),
-  trigger("order_item_components", "order_item_components_immutable_trigger", "prevent_order_child_changes()", "BEFORE", ["DELETE", "UPDATE"]),
-  trigger("order_items", "order_items_immutable_trigger", "prevent_order_child_changes()", "BEFORE", ["DELETE", "UPDATE"]),
-  trigger("order_status_history", "order_status_history_immutable_trigger", "prevent_order_child_changes()", "BEFORE", ["DELETE", "UPDATE"]),
-  trigger("orders", "orders_retained_trigger", "prevent_order_record_changes()", "BEFORE", ["DELETE", "UPDATE"]),
-  trigger("product_complete_look", "product_complete_look_integrity_trigger", "protect_complete_look()", "BEFORE", ["INSERT", "UPDATE"]),
-  trigger("product_images", "product_images_delete_trigger", "prevent_retained_catalog_delete()", "BEFORE", ["DELETE"]),
-  trigger("product_images", "product_images_lifecycle_trigger", "protect_product_image()", "BEFORE", ["DELETE", "UPDATE"], { columns: ["product_id", "archived_at", "restored_at", "purged_at", "main_storage_key", "thumbnail_storage_key"] }),
-  trigger("product_images", "product_images_limit_trigger", "protect_product_image_limit()", "BEFORE", ["INSERT", "UPDATE"], { columns: ["product_id", "archived_at"] }),
-  trigger("product_option_types", "product_option_types_delete_trigger", "prevent_retained_catalog_delete()", "BEFORE", ["DELETE"]),
-  trigger("product_option_types", "product_option_types_integrity", "enforce_variant_integrity()", "AFTER", ["INSERT", "DELETE", "UPDATE"], { deferrable: true, deferred: true }),
-  trigger("product_option_types", "product_option_types_limit_trigger", "enforce_catalog_collection_limit()", "BEFORE", ["INSERT", "UPDATE"]),
-  trigger("product_option_types", "product_option_types_owner_trigger", "prevent_catalog_ownership_change()", "BEFORE", ["UPDATE"], { columns: ["product_id"], when: "(old.product_id IS DISTINCT FROM new.product_id)" }),
-  trigger("product_option_values", "product_option_values_delete_trigger", "prevent_retained_catalog_delete()", "BEFORE", ["DELETE"]),
-  trigger("product_option_values", "product_option_values_integrity", "enforce_variant_integrity()", "AFTER", ["INSERT", "DELETE", "UPDATE"], { deferrable: true, deferred: true }),
-  trigger("product_option_values", "product_option_values_limit_trigger", "enforce_catalog_collection_limit()", "BEFORE", ["INSERT", "UPDATE"]),
-  trigger("product_option_values", "product_option_values_owner_trigger", "prevent_catalog_ownership_change()", "BEFORE", ["UPDATE"], { columns: ["option_type_id"], when: "(old.option_type_id IS DISTINCT FROM new.option_type_id)" }),
-  trigger("product_quick_facts", "product_quick_facts_limit_trigger", "enforce_catalog_collection_limit()", "BEFORE", ["INSERT", "UPDATE"]),
-  trigger("product_slug_history", "product_slug_history_immutable_trigger", "protect_product_slug_history()", "BEFORE", ["DELETE", "UPDATE"]),
-  trigger("product_slug_history", "product_slug_history_reservation_trigger", "reserve_catalog_slug()", "BEFORE", ["INSERT"]),
-  trigger("product_variants", "product_variant_inventory_trigger", "ensure_variant_inventory()", "AFTER", ["INSERT"]),
-  trigger("product_variants", "product_variants_delete_trigger", "prevent_retained_catalog_delete()", "BEFORE", ["DELETE"]),
-  trigger("product_variants", "product_variants_gallery_trigger", "validate_variant_gallery_image()", "BEFORE", ["INSERT", "UPDATE"], { columns: ["gallery_image_id", "product_id"] }),
-  trigger("product_variants", "product_variants_integrity", "enforce_variant_integrity()", "AFTER", ["INSERT", "DELETE", "UPDATE"], { deferrable: true, deferred: true }),
-  trigger("product_variants", "product_variants_limit_trigger", "enforce_catalog_collection_limit()", "BEFORE", ["INSERT", "UPDATE"], { columns: ["product_id", "is_active"] }),
-  trigger("product_variants", "product_variants_open_order_trigger", "protect_open_order_catalog_owner()", "BEFORE", ["DELETE"]),
-  trigger("product_variants", "product_variants_owner_trigger", "prevent_catalog_ownership_change()", "BEFORE", ["UPDATE"], { columns: ["product_id"], when: "(old.product_id IS DISTINCT FROM new.product_id)" }),
-  trigger("product_variants", "product_variants_set_integrity_trigger", "enforce_set_integrity()", "AFTER", ["INSERT", "UPDATE"], { deferrable: true }),
-  trigger("product_variants", "product_variants_sku_registry_trigger", "sync_catalog_sku()", "AFTER", ["INSERT", "UPDATE"], { columns: ["sku"] }),
-  trigger("simple_inventory_levels", "simple_inventory_delete_trigger", "prevent_simple_inventory_delete()", "BEFORE", ["DELETE"]),
-  trigger("simple_inventory_levels", "simple_inventory_history_link_trigger", "enforce_simple_inventory_history_link()", "BEFORE", ["INSERT", "UPDATE"]),
-  trigger("transactions", "transactions_immutable_trigger", "prevent_transaction_changes()", "BEFORE", ["DELETE", "UPDATE"]),
-  trigger("variant_option_values", "variant_option_values_integrity", "enforce_variant_integrity()", "AFTER", ["INSERT", "DELETE", "UPDATE"], { deferrable: true, deferred: true }),
-  trigger("variant_option_values", "variant_option_values_owner_trigger", "prevent_catalog_ownership_change()", "BEFORE", ["UPDATE"], { columns: ["variant_id", "option_type_id"], when: "((old.variant_id IS DISTINCT FROM new.variant_id) OR (old.option_type_id IS DISTINCT FROM new.option_type_id))" }),
-  trigger("variant_option_values", "variant_option_values_product_trigger", "validate_variant_assignment()", "BEFORE", ["INSERT", "UPDATE"]),
+  trigger(
+    "admin_users",
+    "admin_users_retention_trigger",
+    "protect_admin_users()",
+    "BEFORE",
+    ["DELETE", "UPDATE"],
+    { columns: ["role", "is_active"] }
+  ),
+  trigger(
+    "audit_events",
+    "audit_events_immutable_trigger",
+    "prevent_audit_event_changes()",
+    "BEFORE",
+    ["DELETE", "UPDATE"]
+  ),
+  trigger(
+    "catalog_brands",
+    "catalog_brand_product_dependency_trigger",
+    "protect_active_product_taxonomy_dependencies()",
+    "BEFORE",
+    ["UPDATE"],
+    { columns: ["is_active"], when: "(old.is_active AND (NOT new.is_active))" }
+  ),
+  trigger(
+    "catalog_categories",
+    "catalog_category_integrity_trigger",
+    "validate_catalog_category()",
+    "BEFORE",
+    ["INSERT", "UPDATE"],
+    { columns: ["parent_id", "is_active"] }
+  ),
+  trigger(
+    "catalog_categories",
+    "catalog_category_product_dependency_trigger",
+    "protect_active_product_taxonomy_dependencies()",
+    "BEFORE",
+    ["UPDATE"],
+    { columns: ["is_active"], when: "(old.is_active AND (NOT new.is_active))" }
+  ),
+  trigger(
+    "catalog_products",
+    "catalog_products_activation_integrity",
+    "enforce_variant_integrity()",
+    "AFTER",
+    ["INSERT", "UPDATE"],
+    { deferrable: true, deferred: true }
+  ),
+  trigger(
+    "catalog_products",
+    "catalog_products_delete_trigger",
+    "prevent_retained_catalog_delete()",
+    "BEFORE",
+    ["DELETE"]
+  ),
+  trigger(
+    "catalog_products",
+    "catalog_products_open_order_trigger",
+    "protect_open_order_catalog_owner()",
+    "BEFORE",
+    ["DELETE"]
+  ),
+  trigger(
+    "catalog_products",
+    "catalog_products_set_integrity_trigger",
+    "enforce_set_integrity()",
+    "AFTER",
+    ["INSERT", "UPDATE"],
+    { deferrable: true }
+  ),
+  trigger(
+    "catalog_products",
+    "catalog_products_sku_registry_trigger",
+    "sync_catalog_sku()",
+    "AFTER",
+    ["INSERT", "UPDATE"],
+    { columns: ["simple_sku"] }
+  ),
+  trigger(
+    "catalog_products",
+    "catalog_products_slug_reservation_trigger",
+    "reserve_catalog_slug()",
+    "BEFORE",
+    ["INSERT", "UPDATE"],
+    { columns: ["slug", "first_published_at"] }
+  ),
+  trigger(
+    "content_policies",
+    "content_policies_immutable_trigger",
+    "protect_content_policy_versions()",
+    "BEFORE",
+    ["DELETE", "UPDATE"]
+  ),
+  trigger(
+    "custom_set_component_groups",
+    "custom_set_groups_integrity_trigger",
+    "enforce_set_integrity()",
+    "AFTER",
+    ["INSERT", "DELETE", "UPDATE"],
+    { deferrable: true, deferred: true }
+  ),
+  trigger(
+    "custom_set_group_choices",
+    "custom_set_choices_integrity_trigger",
+    "enforce_set_integrity()",
+    "AFTER",
+    ["INSERT", "DELETE", "UPDATE"],
+    { deferrable: true, deferred: true }
+  ),
+  trigger(
+    "email_deliveries",
+    "email_deliveries_password_token_trigger",
+    "validate_email_delivery_password_token()",
+    "BEFORE",
+    ["INSERT", "UPDATE"],
+    { columns: ["message_type", "admin_user_id", "password_token_id"] }
+  ),
+  trigger(
+    "inventory_history",
+    "inventory_history_immutable_trigger",
+    "prevent_inventory_history_changes()",
+    "BEFORE",
+    ["DELETE", "UPDATE"]
+  ),
+  trigger(
+    "inventory_history",
+    "inventory_history_snapshot_trigger",
+    "populate_inventory_history_snapshot()",
+    "BEFORE",
+    ["INSERT"]
+  ),
+  trigger(
+    "inventory_levels",
+    "inventory_levels_delete_trigger",
+    "prevent_inventory_level_delete()",
+    "BEFORE",
+    ["DELETE"]
+  ),
+  trigger(
+    "inventory_levels",
+    "inventory_levels_history_link_trigger",
+    "enforce_inventory_level_history_link()",
+    "BEFORE",
+    ["INSERT", "UPDATE"]
+  ),
+  trigger(
+    "order_item_components",
+    "order_item_components_immutable_trigger",
+    "prevent_order_child_changes()",
+    "BEFORE",
+    ["DELETE", "UPDATE"]
+  ),
+  trigger(
+    "order_items",
+    "order_items_immutable_trigger",
+    "prevent_order_child_changes()",
+    "BEFORE",
+    ["DELETE", "UPDATE"]
+  ),
+  trigger(
+    "order_status_history",
+    "order_status_history_immutable_trigger",
+    "prevent_order_child_changes()",
+    "BEFORE",
+    ["DELETE", "UPDATE"]
+  ),
+  trigger(
+    "orders",
+    "orders_retained_trigger",
+    "prevent_order_record_changes()",
+    "BEFORE",
+    ["DELETE", "UPDATE"]
+  ),
+  trigger(
+    "product_complete_look",
+    "product_complete_look_integrity_trigger",
+    "protect_complete_look()",
+    "BEFORE",
+    ["INSERT", "UPDATE"]
+  ),
+  trigger(
+    "product_images",
+    "product_images_delete_trigger",
+    "prevent_retained_catalog_delete()",
+    "BEFORE",
+    ["DELETE"]
+  ),
+  trigger(
+    "product_images",
+    "product_images_lifecycle_trigger",
+    "protect_product_image()",
+    "BEFORE",
+    ["DELETE", "UPDATE"],
+    {
+      columns: [
+        "product_id",
+        "archived_at",
+        "restored_at",
+        "purged_at",
+        "main_storage_key",
+        "thumbnail_storage_key",
+      ],
+    }
+  ),
+  trigger(
+    "product_images",
+    "product_images_limit_trigger",
+    "protect_product_image_limit()",
+    "BEFORE",
+    ["INSERT", "UPDATE"],
+    { columns: ["product_id", "archived_at"] }
+  ),
+  trigger(
+    "product_option_types",
+    "product_option_types_delete_trigger",
+    "prevent_retained_catalog_delete()",
+    "BEFORE",
+    ["DELETE"]
+  ),
+  trigger(
+    "product_option_types",
+    "product_option_types_integrity",
+    "enforce_variant_integrity()",
+    "AFTER",
+    ["INSERT", "DELETE", "UPDATE"],
+    { deferrable: true, deferred: true }
+  ),
+  trigger(
+    "product_option_types",
+    "product_option_types_limit_trigger",
+    "enforce_catalog_collection_limit()",
+    "BEFORE",
+    ["INSERT", "UPDATE"]
+  ),
+  trigger(
+    "product_option_types",
+    "product_option_types_owner_trigger",
+    "prevent_catalog_ownership_change()",
+    "BEFORE",
+    ["UPDATE"],
+    {
+      columns: ["product_id"],
+      when: "(old.product_id IS DISTINCT FROM new.product_id)",
+    }
+  ),
+  trigger(
+    "product_option_values",
+    "product_option_values_delete_trigger",
+    "prevent_retained_catalog_delete()",
+    "BEFORE",
+    ["DELETE"]
+  ),
+  trigger(
+    "product_option_values",
+    "product_option_values_integrity",
+    "enforce_variant_integrity()",
+    "AFTER",
+    ["INSERT", "DELETE", "UPDATE"],
+    { deferrable: true, deferred: true }
+  ),
+  trigger(
+    "product_option_values",
+    "product_option_values_limit_trigger",
+    "enforce_catalog_collection_limit()",
+    "BEFORE",
+    ["INSERT", "UPDATE"]
+  ),
+  trigger(
+    "product_option_values",
+    "product_option_values_owner_trigger",
+    "prevent_catalog_ownership_change()",
+    "BEFORE",
+    ["UPDATE"],
+    {
+      columns: ["option_type_id"],
+      when: "(old.option_type_id IS DISTINCT FROM new.option_type_id)",
+    }
+  ),
+  trigger(
+    "product_quick_facts",
+    "product_quick_facts_limit_trigger",
+    "enforce_catalog_collection_limit()",
+    "BEFORE",
+    ["INSERT", "UPDATE"]
+  ),
+  trigger(
+    "product_slug_history",
+    "product_slug_history_immutable_trigger",
+    "protect_product_slug_history()",
+    "BEFORE",
+    ["DELETE", "UPDATE"]
+  ),
+  trigger(
+    "product_slug_history",
+    "product_slug_history_reservation_trigger",
+    "reserve_catalog_slug()",
+    "BEFORE",
+    ["INSERT"]
+  ),
+  trigger(
+    "product_variants",
+    "product_variant_inventory_trigger",
+    "ensure_variant_inventory()",
+    "AFTER",
+    ["INSERT"]
+  ),
+  trigger(
+    "product_variants",
+    "product_variants_delete_trigger",
+    "prevent_retained_catalog_delete()",
+    "BEFORE",
+    ["DELETE"]
+  ),
+  trigger(
+    "product_variants",
+    "product_variants_gallery_trigger",
+    "validate_variant_gallery_image()",
+    "BEFORE",
+    ["INSERT", "UPDATE"],
+    { columns: ["gallery_image_id", "product_id"] }
+  ),
+  trigger(
+    "product_variants",
+    "product_variants_integrity",
+    "enforce_variant_integrity()",
+    "AFTER",
+    ["INSERT", "DELETE", "UPDATE"],
+    { deferrable: true, deferred: true }
+  ),
+  trigger(
+    "product_variants",
+    "product_variants_limit_trigger",
+    "enforce_catalog_collection_limit()",
+    "BEFORE",
+    ["INSERT", "UPDATE"],
+    { columns: ["product_id", "is_active"] }
+  ),
+  trigger(
+    "product_variants",
+    "product_variants_open_order_trigger",
+    "protect_open_order_catalog_owner()",
+    "BEFORE",
+    ["DELETE"]
+  ),
+  trigger(
+    "product_variants",
+    "product_variants_owner_trigger",
+    "prevent_catalog_ownership_change()",
+    "BEFORE",
+    ["UPDATE"],
+    {
+      columns: ["product_id"],
+      when: "(old.product_id IS DISTINCT FROM new.product_id)",
+    }
+  ),
+  trigger(
+    "product_variants",
+    "product_variants_set_integrity_trigger",
+    "enforce_set_integrity()",
+    "AFTER",
+    ["INSERT", "UPDATE"],
+    { deferrable: true }
+  ),
+  trigger(
+    "product_variants",
+    "product_variants_sku_registry_trigger",
+    "sync_catalog_sku()",
+    "AFTER",
+    ["INSERT", "UPDATE"],
+    { columns: ["sku"] }
+  ),
+  trigger(
+    "simple_inventory_levels",
+    "simple_inventory_delete_trigger",
+    "prevent_simple_inventory_delete()",
+    "BEFORE",
+    ["DELETE"]
+  ),
+  trigger(
+    "simple_inventory_levels",
+    "simple_inventory_history_link_trigger",
+    "enforce_simple_inventory_history_link()",
+    "BEFORE",
+    ["INSERT", "UPDATE"]
+  ),
+  trigger(
+    "transactions",
+    "transactions_immutable_trigger",
+    "prevent_transaction_changes()",
+    "BEFORE",
+    ["DELETE", "UPDATE"]
+  ),
+  trigger(
+    "variant_option_values",
+    "variant_option_values_integrity",
+    "enforce_variant_integrity()",
+    "AFTER",
+    ["INSERT", "DELETE", "UPDATE"],
+    { deferrable: true, deferred: true }
+  ),
+  trigger(
+    "variant_option_values",
+    "variant_option_values_owner_trigger",
+    "prevent_catalog_ownership_change()",
+    "BEFORE",
+    ["UPDATE"],
+    {
+      columns: ["variant_id", "option_type_id"],
+      when: "((old.variant_id IS DISTINCT FROM new.variant_id) OR (old.option_type_id IS DISTINCT FROM new.option_type_id))",
+    }
+  ),
+  trigger(
+    "variant_option_values",
+    "variant_option_values_product_trigger",
+    "validate_variant_assignment()",
+    "BEFORE",
+    ["INSERT", "UPDATE"]
+  ),
 ]);
 
 /* tgtype bit layout (1=ROW, 2=BEFORE, 4=INSERT, 8=DELETE, 16=UPDATE,
@@ -409,10 +779,7 @@ export const FRESH_AUTHORIZATION_ENVIRONMENT = "SEC2_FRESH_AUTHORIZED";
    dedicated environment gate are required, compared case-sensitively, and
    neither is consumed: this prevents accidental or ungated destructive entry,
    it is not a one-time-password scheme. */
-export function assertFreshAuthorization(
-  token,
-  environment = process.env
-) {
+export function assertFreshAuthorization(token, environment = process.env) {
   if (
     token !== FRESH_AUTHORIZATION ||
     environment[FRESH_AUTHORIZATION_ENVIRONMENT] !== "1"

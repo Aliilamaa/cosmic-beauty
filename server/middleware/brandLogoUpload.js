@@ -21,7 +21,8 @@ const upload = multer({
     filename: (_request, _file, callback) =>
       callback(null, `cosmic-brand-logo-${randomUUID()}.upload`),
   }),
-  limits: { fileSize: IMAGE_LIMITS.incomingBytes + 1, files: 1, fields: 2 },
+  // multer's fileSize is the largest accepted size; it adds the +1 busboy needs.
+  limits: { fileSize: IMAGE_LIMITS.incomingBytes, files: 1, fields: 2 },
 });
 
 export function normalizeBrandLogoUploadError(error) {

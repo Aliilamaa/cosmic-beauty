@@ -27,3 +27,15 @@ Thumbs.db
 
 # VS Code local settings
 .vscode/
+
+# Local agent/assistant tooling, not project configuration
+.agents/
+.claude/
+skills-lock.json
+
+# Security-sweep archives and their checksums
+*.tar.gz
+*.tar.gz.sha256
+
+# Local working assets staged outside the catalog import pipeline
+/brand-logos/

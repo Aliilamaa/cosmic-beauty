@@ -111,11 +111,13 @@ The default URLs are:
 - Client: `http://localhost:5173`
 - API: `http://localhost:5000`
 - API health: `http://localhost:5000/api/health`
-- Database health: `http://localhost:5000/api/db-health`
+- Database health: `http://localhost:5000/api/db-health` (requires an Admin session)
 
 The API validates its required configuration before listening. A failed
 database health check returns a generic HTTP 503 response without connection
-details.
+details. `/api/health` and `/api/ready` answer from process state and stay
+public; `/api/db-health` queries PostgreSQL, so it requires an Admin session and
+must not be used as an unauthenticated liveness probe — use `/api/ready`.
 
 ## Database migrations
 
@@ -357,3 +359,202 @@ Create a production client build:
 ```bash
 npm run build --prefix client
 ```
+
+Continuous integration (`.github/workflows/ci.yml`) runs formatting, lint and
+the offline test suites on every push and pull request. It never provisions a
+database and never receives a production secret, so a green run proves the code
+is well-formed and internally consistent — not that a deployment is healthy.
+
+## Production deployment
+
+### Database identities
+
+Production uses three distinct PostgreSQL identities. They are not
+interchangeable, and the application enforces the separation at startup.
+
+1. **Provisioning/admin** — creates the database, the other two roles, and
+   applies the GRANT/REVOKE statements. Used by a human operator, never by the
+   application or the deploy pipeline.
+2. **Migrator** — owns every table, view, sequence and function in `public`, and
+   is the only identity that runs migrations.
+3. **Runtime** (`cosmic_beauty_app`) — what the Node process connects as. It must
+   **own nothing** and hold only the privileges in
+   `server/config/readinessManifest.js`.
+
+The exact production GRANT/REVOKE statements must be derived from that manifest,
+which is the certified privilege contract: it lists the precise verb set for
+every relation, sequence and routine, and readiness fails on **excess** privilege
+as loudly as on missing privilege.
+
+`deploymentReadinessService` verifies all of this before the process reports
+ready. It refuses to start if the runtime role holds `rolsuper`/`rolcreatedb`/
+`rolcreaterole`/`rolreplication`/`rolbypassrls`, belongs to any other role, holds
+`CREATE` on schema `public`, **owns any relation**, or deviates in either
+direction from the manifest.
+
+### Migration credentials
+
+Migrations run with a dedicated identity, supplied to the migration command only:
+
+```bash
+DB_MIGRATION_USER=... DB_MIGRATION_PASSWORD=... npm run db:migrate
+```
+
+`DB_MIGRATION_USER` and `DB_MIGRATION_PASSWORD` reuse `DB_HOST`, `DB_PORT` and
+`DB_NAME`. **Do not place them in the application's `.env`** — the long-running
+process must never hold credentials that can alter the schema, which is why they
+are documented here rather than in `server/.env.example`.
+
+When `APP_ENV` is `staging` or `production` the migration command requires them
+and fails closed; it will not silently fall back to `DB_USER`. That fallback
+remains available in development only. Running migrations as the runtime role in
+production would make the runtime role the owner of every object it creates, and
+the application would then refuse to start.
+
+### Deployment sequence
+
+1. Provision infrastructure and the three database identities.
+2. Configure production secrets (runtime `.env` for the service; migrator
+   credentials held separately by the deploy step).
+3. Run migrations with the **migrator** identity.
+4. Start or restart the application with **only** the runtime identity.
+5. Wait for readiness to pass.
+6. Expose traffic only after readiness succeeds.
+
+Health endpoints:
+
+| Endpoint         | Purpose                                                    | Auth          |
+| ---------------- | ---------------------------------------------------------- | ------------- |
+| `/api/health`    | Process liveness. Answers from process state, no database. | Public        |
+| `/api/ready`     | **Orchestration/admission readiness.** No database query.  | Public        |
+| `/api/db-health` | Operator database diagnostic. Queries the pool.            | Admin session |
+
+Use `/api/ready` as the reverse-proxy and service-manager readiness probe. Never
+use `/api/db-health` as an infrastructure probe: it requires an Admin session and
+it queries the connection pool that checkout and login share.
+
+Deploying an older build against a newer database is refused: readiness compares
+the migration ledger against the release and fails if the database is missing a
+migration, has them out of order, **or is ahead of the release**. A partial or
+failed deploy cannot leave the store serving against the wrong schema.
+
+### Reverse proxy requirements
+
+The NGINX configuration is not part of this repository. Whatever terminates in
+front of the application must:
+
+- **Overwrite**, never forward, `X-Forwarded-For`, `X-Cosmic-Client-Evidence` and
+  `X-Cosmic-Forwarded-Client`, after validating that the TCP peer is Cloudflare
+  and that `CF-Connecting-IP` resolves.
+- Satisfy the single-hop evidence contract: the application requires the evidence
+  marker and requires the forwarded client value to agree with the address
+  Express resolved, so a leftover edge address is rejected rather than treated as
+  a customer. Set `TRUST_PROXY_MODE=loopback` and proxy to `127.0.0.1`.
+- Preserve HTTPS and the exact `CLIENT_URL` origin, which is the CORS allow-list
+  and the trusted-origin CSRF comparison.
+- Use `/api/ready` for readiness.
+
+The service manager's shutdown timeout must be **greater** than the application's
+shutdown budget in `server/runtime.js`; if systemd's `TimeoutStopSec` is shorter,
+in-flight requests are killed rather than drained.
+
+### Cloudflare / edge checklist — verify at deployment
+
+The application already emits Helmet's defaults on `/api` and `Cache-Control:
+no-store` on `/api/admin/*`. Do not duplicate those at the edge. Cloudflare owns:
+
+- [ ] HTTPS enforced (Always Use HTTPS); valid TLS/certificate chain
+- [ ] HSTS enabled, conservative `max-age` first, raised after soak (preload only
+      once confident)
+- [ ] Content-Security-Policy on the **SPA origin** — the app serves the API, not
+      the static client, so the client origin has no CSP without this
+- [ ] `frame-ancestors` on the SPA origin (cannot be set from a `<meta>` tag)
+- [ ] Hashed Vite assets cached long-term; `index.html` **not** long-term cached
+- [ ] API and Admin cache behaviour unchanged (no edge caching of `/api/admin/*`)
+
+## Backup and recovery
+
+> **LAUNCH BLOCKER — NOT YET VERIFIED.** No backup, restore or disaster-recovery
+> capability exists today. Nothing in this repository provides one, and none of
+> the items below has been performed. Cosmic Beauty must not be treated as
+> launch-ready until they are.
+
+The planned model is **managed PostgreSQL with point-in-time recovery**; the
+provider is not yet selected. Managed hosting is preferred because it removes the
+correlated failure where losing the application host also loses the database.
+
+Note that `db:rollback` reverses a _schema migration_ and `server/scripts/
+recoverAdmin.js` recovers an _admin account_. Neither is a data backup.
+
+### Minimum requirement before launch
+
+PostgreSQL:
+
+- [ ] Automated backups / PITR enabled, with a stated retention window
+- [ ] Recovery point and recovery time objectives written down and accepted
+- [ ] Restore procedure documented
+- [ ] **One successful restore into a scratch database, performed and recorded**
+
+Object storage (R2):
+
+- [ ] Object versioning, or an equivalent retention/recovery mechanism
+- [ ] Recovery accounts for `product_images.purge_after`, which **deletes** image
+      bytes 30 days after archival — a deletion schedule, not a retention policy
+
+### Recovering both halves together
+
+Image bytes live in R2 while their metadata lives in PostgreSQL, so a restore
+must reconcile the two or the catalog will reference objects that are absent, or
+retain objects nothing references.
+
+After restoring the database to a chosen point, and restoring or rolling back R2
+to the nearest point:
+
+1. List the storage keys the restored database expects — the `main_storage_key`
+   and `thumbnail_storage_key` columns of `product_images`, `brand_images`,
+   `category_images` and `content_images`.
+2. Compare that set against the objects present in the bucket.
+3. **Missing objects** (referenced by the database, absent from R2): restore the
+   object version, or archive the row so the storefront stops referencing it.
+4. **Orphaned objects** (present in R2, unreferenced by the database): leave them
+   to the existing cleanup queues rather than deleting by hand — the sweepers in
+   `catalogImageCleanupService` and its siblings each check only their own table.
+5. Re-run readiness. The storage probe writes, reads back, compares and deletes a
+   test object, so it will surface a bucket that is unwritable or misconfigured.
+
+Rehearse this on the scratch restore, not for the first time during an incident.
+
+## Deferred and accepted items
+
+**Whish payments — disabled; checklist before enabling.** No Whish SDK, webhook,
+callback or redirect handler exists, and checkout rejects the method at
+placement. `paid` is set in exactly one statement, reachable only through an
+Admin-only endpoint behind CSRF and trusted-origin checks. Before enabling Whish,
+all of the following are required:
+
+- Payment success confirmed **only** by an authenticated provider webhook or a
+  server-to-server verification call. A browser redirect or client success
+  response is never authoritative.
+- Signature/authentication verified against the raw body _before_ parsing —
+  model it on the existing Resend webhook handling, the only precedent here.
+- Replay protection and idempotency keyed on a unique provider event id.
+- Stored order reference verified.
+- Amount verified against the stored order total, and currency verified as USD.
+- Transition permitted only from a valid payment/order state, reusing the
+  existing allow-list rather than accepting a client-supplied `paymentStatus`.
+- Bounded retry, with an observable terminal failure state.
+- Provider secrets server-side only; never given a `VITE_` prefix.
+
+**Transactional email — operational check.** Delivery retry is bounded (four
+attempts: 1m, 5m, 30m, 2h) and terminal failures are recorded in
+`email_deliveries` with an `error_category`, but there is no admin screen over
+them. Until there is, the launch check is to inspect `email_deliveries` for rows
+in the terminal failed state, reviewing only delivery **metadata** — never the
+encrypted payload. Also required at launch: Resend sender/domain verification,
+and `RESEND_WEBHOOK_SIGNING_SECRET` set in production.
+
+**Accepted dependency risk — `exceljs` → `uuid` (moderate).** The advisory
+affects uuid v3/v5/v6 only when a `buf` argument is supplied; exceljs does not
+use that path, and the only automatic remediation is a breaking downgrade to
+`exceljs@3.4.0`. Accepted, not remediated. Do not run `npm audit fix --force`.
+Revisit when exceljs ships a uuid upgrade.

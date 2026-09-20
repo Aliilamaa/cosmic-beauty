@@ -56,18 +56,37 @@ function readPort(value, key, defaultValue) {
   return candidate;
 }
 
-function readClientUrl(value) {
-  const candidate = value?.trim() || DEFAULT_CLIENT_URL;
+/* This origin is the CORS allow-list, the trusted-origin CSRF comparison and the
+   base of every password-reset link, so a deployed profile may not inherit the
+   development default or a plaintext scheme. As with BIND_HOST, APP_ENV decides
+   only whether stating it is mandatory. */
+function readClientUrl(value, appEnvironment) {
+  const deployed =
+    appEnvironment === "staging" || appEnvironment === "production";
+  const stated = typeof value === "string" ? value.trim() : "";
+
+  if (stated.length === 0 && deployed) {
+    throw new Error(
+      "CLIENT_URL must be set when APP_ENV is staging or production"
+    );
+  }
+
   let url;
 
   try {
-    url = new URL(candidate);
+    url = new URL(stated || DEFAULT_CLIENT_URL);
   } catch {
     throw new Error("CLIENT_URL must be a valid HTTP or HTTPS URL");
   }
 
   if (!["http:", "https:"].includes(url.protocol)) {
     throw new Error("CLIENT_URL must be a valid HTTP or HTTPS URL");
+  }
+
+  if (deployed && url.protocol !== "https:") {
+    throw new Error(
+      "CLIENT_URL must use https when APP_ENV is staging or production"
+    );
   }
 
   return url.origin;
@@ -353,6 +372,43 @@ export function loadDatabaseConfig(environment = process.env) {
   });
 }
 
+/* Migrations run as a separate identity that owns the schema objects it creates,
+   which is what lets the runtime role own nothing -- deploymentReadinessService
+   refuses to become ready otherwise. A deployed profile must therefore state that
+   identity: silently falling back to DB_USER would hand ownership to the runtime
+   role and fail readiness only after the migration had already been applied.
+   Development keeps the single-identity workflow. These two keys belong to the
+   migration command, not to the long-running application, so they are documented
+   in the deployment runbook rather than in .env.example. */
+export function loadMigrationDatabaseConfig(environment = process.env) {
+  const { appEnvironment, database } = loadDatabaseConfig(environment);
+  const deployed =
+    appEnvironment === "staging" || appEnvironment === "production";
+  const stated =
+    typeof environment.DB_MIGRATION_USER === "string" &&
+    environment.DB_MIGRATION_USER.trim().length > 0;
+
+  if (deployed && !stated) {
+    throw new Error(
+      "DB_MIGRATION_USER must be set when APP_ENV is staging or production"
+    );
+  }
+  if (!stated) return Object.freeze({ appEnvironment, database });
+
+  return Object.freeze({
+    appEnvironment,
+    database: Object.freeze({
+      host: database.host,
+      port: database.port,
+      database: database.database,
+      user: readRequiredValue(environment, "DB_MIGRATION_USER"),
+      password: readRequiredValue(environment, "DB_MIGRATION_PASSWORD", {
+        preserveWhitespace: true,
+      }),
+    }),
+  });
+}
+
 export function loadCatalogImportConfig(environment = process.env) {
   const databaseConfig = loadDatabaseConfig(environment);
   /* The importer resolves image storage the same way the app does, so a
@@ -420,7 +476,10 @@ export function loadConfig(environment = process.env) {
     appEnvironment: databaseConfig.appEnvironment,
     port: readPort(environment.PORT, "PORT", DEFAULT_PORT),
     bindHost: readBindHost(environment, databaseConfig.appEnvironment),
-    clientUrl: readClientUrl(environment.CLIENT_URL),
+    clientUrl: readClientUrl(
+      environment.CLIENT_URL,
+      databaseConfig.appEnvironment
+    ),
     trustProxyMode: readTrustProxyMode(
       environment,
       databaseConfig.appEnvironment

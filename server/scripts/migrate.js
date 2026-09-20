@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { config as loadEnvironment } from "dotenv";
 import { runner } from "node-pg-migrate";
-import { loadDatabaseConfig } from "../config/env.js";
+import { loadMigrationDatabaseConfig } from "../config/env.js";
 
 const direction = process.argv[2];
 
@@ -11,7 +11,7 @@ if (!["up", "down"].includes(direction)) {
 }
 
 loadEnvironment();
-const config = loadDatabaseConfig();
+const config = loadMigrationDatabaseConfig();
 const migrationsDirectory = fileURLToPath(
   new URL("../db/migrations", import.meta.url)
 );

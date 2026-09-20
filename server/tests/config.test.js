@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { loadConfig, loadDatabaseConfig } from "../config/env.js";
+import {
+  loadConfig,
+  loadDatabaseConfig,
+  loadMigrationDatabaseConfig,
+} from "../config/env.js";
 
 const VALID_ENVIRONMENT = {
   NODE_ENV: "development",
@@ -403,6 +407,7 @@ test("APP_ENV is normalised but never inferred", () => {
       NODE_ENV: "production",
       APP_ENV: "  STAGING  ",
       TRUST_PROXY_MODE: "loopback",
+      CLIENT_URL: "https://staging.example.com",
     }).appEnvironment,
     "staging"
   );
@@ -505,6 +510,131 @@ test("loadConfig rejects a non-HTTP client URL", () => {
   assert.throws(
     () => loadConfig({ ...VALID_ENVIRONMENT, CLIENT_URL: "ftp://example.com" }),
     /CLIENT_URL must be a valid HTTP or HTTPS URL/
+  );
+});
+
+/* CLIENT_URL is the CORS allow-list, the trusted-origin CSRF comparison and the
+   base of every password-reset link, so a deployed profile may neither inherit
+   the development default nor accept a plaintext origin. */
+test("CLIENT_URL must be stated and https once deployed", () => {
+  for (const appEnvironment of ["staging", "production"]) {
+    const deployed = {
+      ...VALID_ENVIRONMENT,
+      ...R2_ENVIRONMENT,
+      NODE_ENV: "production",
+      APP_ENV: appEnvironment,
+      TRUST_PROXY_MODE: "loopback",
+      CLIENT_URL: "https://admin.example.com",
+    };
+
+    const missing = { ...deployed };
+    delete missing.CLIENT_URL;
+    assert.throws(
+      () => loadConfig(missing),
+      /CLIENT_URL must be set when APP_ENV is staging or production/
+    );
+    assert.throws(
+      () => loadConfig({ ...deployed, CLIENT_URL: "   " }),
+      /CLIENT_URL must be set when APP_ENV is staging or production/
+    );
+    assert.throws(
+      () => loadConfig({ ...deployed, CLIENT_URL: "http://admin.example.com" }),
+      /CLIENT_URL must use https when APP_ENV is staging or production/
+    );
+    assert.equal(loadConfig(deployed).clientUrl, "https://admin.example.com");
+  }
+});
+
+/* Migrations must run as an identity that owns the schema objects, so the runtime
+   role can own nothing. Falling back to DB_USER on a deployed profile would hand
+   ownership to the runtime role and only fail deploymentReadinessService after
+   the migration had already been applied. */
+test("migrations demand a dedicated migrator identity once deployed", () => {
+  const deployed = {
+    ...VALID_ENVIRONMENT,
+    ...R2_ENVIRONMENT,
+    NODE_ENV: "production",
+    APP_ENV: "production",
+    TRUST_PROXY_MODE: "loopback",
+    CLIENT_URL: "https://admin.example.com",
+  };
+
+  assert.throws(
+    () => loadMigrationDatabaseConfig(deployed),
+    /DB_MIGRATION_USER must be set when APP_ENV is staging or production/
+  );
+  assert.throws(
+    () =>
+      loadMigrationDatabaseConfig({ ...deployed, DB_MIGRATION_USER: "   " }),
+    /DB_MIGRATION_USER must be set when APP_ENV is staging or production/
+  );
+  assert.throws(
+    () =>
+      loadMigrationDatabaseConfig({
+        ...deployed,
+        DB_MIGRATION_USER: "cosmic_beauty_migrator",
+      }),
+    /DB_MIGRATION_PASSWORD/
+  );
+
+  const migrator = loadMigrationDatabaseConfig({
+    ...deployed,
+    DB_MIGRATION_USER: "cosmic_beauty_migrator",
+    DB_MIGRATION_PASSWORD: "synthetic-migrator-password",
+  });
+  assert.equal(migrator.database.user, "cosmic_beauty_migrator");
+  assert.notEqual(migrator.database.user, deployed.DB_USER);
+  // Host, port and database are shared with the runtime identity by design.
+  assert.equal(migrator.database.host, deployed.DB_HOST);
+  assert.equal(migrator.database.database, deployed.DB_NAME);
+});
+
+test("migrations keep the single-identity workflow in development", () => {
+  const local = loadMigrationDatabaseConfig(VALID_ENVIRONMENT);
+
+  assert.equal(local.database.user, VALID_ENVIRONMENT.DB_USER);
+  assert.equal(
+    loadMigrationDatabaseConfig({
+      ...VALID_ENVIRONMENT,
+      DB_MIGRATION_USER: "local_migrator",
+      DB_MIGRATION_PASSWORD: "synthetic-migrator-password",
+    }).database.user,
+    "local_migrator",
+    "an explicit local migrator is still honoured"
+  );
+});
+
+test("the runtime application never consumes migration credentials", () => {
+  const withMigrator = {
+    ...VALID_ENVIRONMENT,
+    DB_MIGRATION_USER: "cosmic_beauty_migrator",
+    DB_MIGRATION_PASSWORD: "synthetic-migrator-password",
+  };
+
+  assert.equal(
+    loadDatabaseConfig(withMigrator).database.user,
+    VALID_ENVIRONMENT.DB_USER
+  );
+  assert.equal(
+    JSON.stringify(loadConfig(withMigrator)).includes("migrator"),
+    false,
+    "migration credentials leaked into the runtime configuration"
+  );
+});
+
+test("CLIENT_URL keeps its development default and accepts http locally", () => {
+  const withoutClientUrl = { ...VALID_ENVIRONMENT };
+  delete withoutClientUrl.CLIENT_URL;
+
+  assert.equal(
+    loadConfig(withoutClientUrl).clientUrl,
+    "http://localhost:5173",
+    "development must keep the documented default"
+  );
+  assert.equal(
+    loadConfig({ ...VALID_ENVIRONMENT, CLIENT_URL: "http://localhost:4173" })
+      .clientUrl,
+    "http://localhost:4173"
   );
 });
 

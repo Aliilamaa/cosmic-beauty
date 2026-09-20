@@ -1,0 +1,54 @@
+name: CI
+
+# Offline verification only. Nothing here needs a database, a running server or
+# any production secret: the integration suites (*.integration.js) are not picked
+# up by `node --test`, and the security suites skip their live cases unless their
+# explicit authorisation variables are set, which CI never sets.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            client/package-lock.json
+            server/package-lock.json
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm ci --prefix server
+          npm ci --prefix client
+
+      - name: Check formatting
+        run: npm run format:check
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Server offline tests
+        run: npm test
+        working-directory: server
+
+      - name: Client tests
+        run: npm test
+        working-directory: client
+
+      - name: Audit production dependencies
+        # Advisory only: a new advisory should be visible without blocking a
+        # deploy on a transitive moderate that has no non-breaking fix.
+        continue-on-error: true
+        run: |
+          npm audit --omit=dev --audit-level=high --prefix server
+          npm audit --omit=dev --audit-level=high --prefix client

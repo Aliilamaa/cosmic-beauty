@@ -4,7 +4,7 @@ import { RealtimeContext } from "../hooks/useRealtime.js";
 import { createAdminRealtimeSocket } from "../services/adminRealtimeSocket.js";
 
 export function RealtimeProvider({ children }) {
-  const { user } = useAuth();
+  const { user, requireReauthentication } = useAuth();
   const listenersRef = useRef(new Map());
 
   const dispatch = useCallback((event) => {
@@ -21,9 +21,12 @@ export function RealtimeProvider({ children }) {
   // becomes null) and on unmount -- nothing outlives the provider.
   useEffect(() => {
     if (!user) return undefined;
-    const socket = createAdminRealtimeSocket({ onEvent: dispatch });
+    const socket = createAdminRealtimeSocket({
+      onEvent: dispatch,
+      onAuthExpired: requireReauthentication,
+    });
     return () => socket.close();
-  }, [user, dispatch]);
+  }, [user, dispatch, requireReauthentication]);
 
   const subscribe = useCallback((type, handler) => {
     let handlers = listenersRef.current.get(type);

@@ -47,13 +47,13 @@ const safeMigration = (name) => ({
 test("SchemaOffline accepts the reviewed real migration and evidence inventory", async () => {
   const result = await runSchemaOffline({ environment: {} });
   assert.deepEqual(result, {
-    migrations: 26,
+    migrations: 27,
     applicationRelations: Object.keys(TABLE_GRANTS).length,
     retainedRelations: 3,
   });
 });
 
-test("migration validation accepts only 001-026 in exact order", () => {
+test("migration validation accepts only 001-027 in exact order", () => {
   const valid = EXPECTED_MIGRATIONS.map(safeMigration);
   assert.doesNotThrow(() => validateMigrationEntries(valid));
   assert.throws(
@@ -155,7 +155,7 @@ test("runner is forward-only, ordered, single-transaction and quiet", () => {
   const options = migrationRunnerOptions(client);
   assert.equal(options.dbClient, client);
   assert.equal(options.direction, "up");
-  assert.equal(options.count, 26);
+  assert.equal(options.count, 27);
   assert.equal(options.checkOrder, true);
   assert.equal(options.singleTransaction, true);
   assert.equal(options.verbose, false);
@@ -657,7 +657,7 @@ test("committed ResetBaseline repeats verification on one fresh connection", asy
       verifySchema: async () => bootstrapChecks++,
     }
   );
-  assert.deepEqual(result, { migrations: 26, verified: true });
+  assert.deepEqual(result, { migrations: 27, verified: true });
   assert.equal(connections, 2);
   assert.equal(safetyChecks, 3);
   assert.equal(canonicalChecks, 2);
@@ -865,7 +865,7 @@ test("ResetBaseline bounds statements and locks on every connection it opens", a
       verifySchema: async () => {},
     }
   );
-  assert.deepEqual(result, { migrations: 26, verified: true });
+  assert.deepEqual(result, { migrations: 27, verified: true });
   assert.equal(configs.length, 2);
   for (const config of configs) {
     assert.ok(Object.hasOwn(config, "statement_timeout"));
@@ -885,7 +885,9 @@ const triggerIndex = (name) => {
   return index;
 };
 const PLAIN_TRIGGER = triggerIndex("admin_users_retention_trigger");
-const GUARDED_TRIGGER = triggerIndex("catalog_brand_product_dependency_trigger");
+const GUARDED_TRIGGER = triggerIndex(
+  "catalog_brand_product_dependency_trigger"
+);
 const DEFERRED_TRIGGER = triggerIndex("catalog_products_activation_integrity");
 
 const triggerClient = (rows) => ({
@@ -897,7 +899,9 @@ const triggerClient = (rows) => ({
 });
 
 test("trigger certification accepts an exactly matching projection", async () => {
-  await assert.doesNotReject(assertTriggerInventory(triggerClient(inventoryRows())));
+  await assert.doesNotReject(
+    assertTriggerInventory(triggerClient(inventoryRows()))
+  );
 });
 
 test("trigger certification rejects every semantic drift class", async () => {
@@ -919,8 +923,7 @@ test("trigger certification rejects every semantic drift class", async () => {
     ["changed event set", (rows) => (rows[PLAIN_TRIGGER].events = ["DELETE"])],
     [
       "reordered update columns",
-      (rows) =>
-        (rows[PLAIN_TRIGGER].update_of_columns = ["is_active", "role"]),
+      (rows) => (rows[PLAIN_TRIGGER].update_of_columns = ["is_active", "role"]),
     ],
     [
       "removed update column",
@@ -933,7 +936,10 @@ test("trigger certification rejects every semantic drift class", async () => {
         (rows[GUARDED_TRIGGER].when_condition =
           "(old.is_active OR (NOT new.is_active))"),
     ],
-    ["deferrable flipped", (rows) => (rows[DEFERRED_TRIGGER].deferrable = false)],
+    [
+      "deferrable flipped",
+      (rows) => (rows[DEFERRED_TRIGGER].deferrable = false),
+    ],
     [
       "initially deferred flipped",
       (rows) => (rows[DEFERRED_TRIGGER].initially_deferred = false),
@@ -1054,7 +1060,9 @@ test("verifyBootstrap certifies triggers, not only relations, routines and grant
    control. They are restated here as literals -- not derived from TRIGGERS --
    so changing the constant and changing this test are two deliberate acts. */
 test("the frozen trigger inventory pins every WHEN guard literally", () => {
-  const guarded = TRIGGERS.filter(({ when_condition }) => when_condition !== null);
+  const guarded = TRIGGERS.filter(
+    ({ when_condition }) => when_condition !== null
+  );
   assert.equal(guarded.length, 6);
   assert.deepEqual(
     guarded.map(({ name, when_condition }) => [name, when_condition]),
@@ -1138,7 +1146,9 @@ test("the trigger projection SQL keeps its filter, extraction and byte ordering"
   /* System-generated foreign-key enforcement triggers are not application
      controls; without this the projection silently gains dozens of rows. */
   assert.ok(
-    normalizedTriggerSql.includes("WHERE n.nspname='public' AND NOT t.tgisinternal")
+    normalizedTriggerSql.includes(
+      "WHERE n.nspname='public' AND NOT t.tgisinternal"
+    )
   );
   /* One contiguous block, not three substrings: dropping either COLLATE "C"
      makes the comparison locale-dependent and dropping the whole clause makes
@@ -1289,9 +1299,15 @@ test("run.ps1 bounds only the Fresh child and drains both pipes concurrently", (
   /* Measured on the comment-stripped body: a comment naming these symbols would
      otherwise satisfy every check below. */
   assert.ok(invokeNodeProcessCode.includes("[int]$TimeoutMilliseconds = 0"));
-  assert.ok(invokeNodeProcessCode.includes("$Process.WaitForExit($TimeoutMilliseconds)"));
-  assert.ok(invokeNodeProcessCode.includes("$Process.StandardOutput.ReadToEndAsync()"));
-  assert.ok(invokeNodeProcessCode.includes("$Process.StandardError.ReadToEndAsync()"));
+  assert.ok(
+    invokeNodeProcessCode.includes("$Process.WaitForExit($TimeoutMilliseconds)")
+  );
+  assert.ok(
+    invokeNodeProcessCode.includes("$Process.StandardOutput.ReadToEndAsync()")
+  );
+  assert.ok(
+    invokeNodeProcessCode.includes("$Process.StandardError.ReadToEndAsync()")
+  );
   assert.ok(invokeNodeProcessCode.includes("$Process.Kill("));
   /* Both reads must be started BEFORE WaitForExit or the child deadlocks filling
      one pipe buffer. Measured on the comment-stripped body: the warning comment

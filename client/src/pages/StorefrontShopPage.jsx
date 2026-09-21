@@ -1,10 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import {
-  CategoryTree,
-  ChevronIcon,
-  useCategoryExpansion,
-} from "../components/CategoryTree.jsx";
+import { CategoryTree, ChevronIcon } from "../components/CategoryTree.jsx";
+import { useCategoryExpansion } from "../components/useCategoryExpansion.js";
 import PageTitle from "../components/PageTitle.jsx";
 import StorefrontProductCard from "../components/StorefrontProductCard.jsx";
 import { useScrollLock } from "../hooks/useScrollLock.js";

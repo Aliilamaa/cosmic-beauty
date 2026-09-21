@@ -56,7 +56,11 @@ test("realtime session authentication enforces active, unrevoked, unexpired sess
   assert.match(calls[1].sql, /session\.revoked_at IS NULL/);
   assert.match(calls[1].sql, /session\.expires_at > now\(\)/);
   assert.match(calls[1].sql, /admin_user\.is_active/);
-  assert.doesNotMatch(calls[1].sql, /last_seen_at/);
+  assert.match(
+    calls[1].sql,
+    /session\.last_seen_at > now\(\) - interval '30 minutes'/
+  );
+  assert.doesNotMatch(calls[1].sql, /UPDATE|SET last_seen_at/);
 
   pool.query = async () => ({ rows: [], rowCount: 0 });
   assert.equal(await service.authenticateSession("expired-or-revoked"), null);

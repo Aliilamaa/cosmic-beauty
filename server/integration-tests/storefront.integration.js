@@ -529,7 +529,7 @@ test("current schema supports sanitized storefront, Cart, Checkout, and image re
       [productIds]
     );
     const references = [
-      { slug: simple.slug, quantity: 99, selections: [] },
+      { slug: simple.slug, quantity: 1, selections: [] },
       {
         slug: configurable.slug,
         quantity: 1,
@@ -549,8 +549,8 @@ test("current schema supports sanitized storefront, Cart, Checkout, and image re
     const cart = await cartService.validateCart({ items: references });
     assert.equal(cart.items.length, 4);
     assert(cart.items.every(({ status }) => status === "valid"));
-    assert.equal(cart.items[0].effectiveQuantity, 6);
-    assert.equal(cart.items[0].quantityAdjusted, true);
+    assert.equal(cart.items[0].effectiveQuantity, 1);
+    assert.equal(cart.items[0].quantityAdjusted, false);
     assert.equal(
       cart.subtotalCents,
       cart.items.reduce((sum, item) => sum + item.lineTotalCents, 0)
@@ -564,6 +564,18 @@ test("current schema supports sanitized storefront, Cart, Checkout, and image re
     });
     assert.equal(unavailable.allPurchasable, false);
     assert(unavailable.items.every(({ status }) => status === "unavailable"));
+    // simple has 6 on hand: a forged quantity above that is refused outright,
+    // never silently clamped down to the real count.
+    const oversold = await cartService.validateCart({
+      items: [{ slug: simple.slug, quantity: 99, selections: [] }],
+    });
+    assert.equal(oversold.allPurchasable, false);
+    assert.equal(oversold.items[0].status, "unavailable");
+    assert.equal(oversold.items[0].code, "CART_QUANTITY_EXCEEDS_AVAILABLE");
+    assert.equal(oversold.items[0].effectiveQuantity, null);
+    assert.equal(oversold.items[0].lineTotalCents, null);
+    assert.equal(oversold.items[0].quantityAdjusted, false);
+    assertPublic(oversold);
 
     const customer = {
       fullName: "  Cosmic Guest  ",

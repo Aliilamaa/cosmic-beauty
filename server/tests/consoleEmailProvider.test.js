@@ -17,6 +17,9 @@ const BASE = {
   DB_PASSWORD: "synthetic-test-value",
   CATALOG_IMAGE_STORAGE_DIR: "C:\\test-data\\catalog-images",
   CONTENT_IMAGE_STORAGE_DIR: "C:\\test-data\\content-images",
+  // Required whenever APP_ENV is staging/production (env.js's readClientUrl);
+  // harmless everywhere else, so every fixture below can share it.
+  CLIENT_URL: "https://shop.example.test",
 };
 
 /* A deployed profile must state r2 explicitly, so any production fixture here

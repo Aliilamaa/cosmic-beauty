@@ -1,19 +1,17 @@
+import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import CartRemoveButton from "../components/CartRemoveButton.jsx";
 import PageTitle from "../components/PageTitle.jsx";
 import { useCart } from "../context/CartContext.jsx";
 import * as storefrontApi from "../services/storefrontApi.js";
-import {
-  quantityState,
-  remainingLabel,
-  shouldShowRemaining,
-} from "../utils/cartQuantity.js";
+import { quantityState } from "../utils/cartQuantity.js";
 import { centsToDollars } from "../utils/money.js";
 
 const money = (value) => `USD ${centsToDollars(value)}`;
 
 export default function StorefrontCartPage() {
   const navigate = useNavigate();
+  const [quantityDraft, setQuantityDraft] = useState(null);
   const {
     items,
     updateQuantity,
@@ -21,8 +19,7 @@ export default function StorefrontCartPage() {
     identity,
     validation,
     retryValidation,
-    maxQuantityFor,
-    remainingFor,
+    canIncrementFor,
   } = useCart();
   const data = validation.data;
   const rows = data?.items ?? [];
@@ -78,8 +75,7 @@ export default function StorefrontCartPage() {
                     key,
                     quantity: item.quantity,
                     row,
-                    maxQuantityFor,
-                    remainingFor,
+                    canIncrementFor,
                   });
                   return (
                     <article
@@ -167,11 +163,35 @@ export default function StorefrontCartPage() {
                           <input
                             aria-label={`Quantity for ${row?.product?.name || "item"}`}
                             inputMode="numeric"
-                            value={item.quantity}
-                            onChange={(event) => {
-                              const next = Number(event.target.value);
-                              if (Number.isInteger(next))
+                            value={
+                              quantityDraft?.key === key
+                                ? quantityDraft.value
+                                : item.quantity
+                            }
+                            onChange={(event) =>
+                              setQuantityDraft({
+                                key,
+                                value: event.target.value,
+                              })
+                            }
+                            onBlur={() => {
+                              if (quantityDraft?.key !== key) return;
+                              const next = Number(quantityDraft.value);
+                              if (
+                                Number.isInteger(next) &&
+                                next >= 1 &&
+                                next <= 99
+                              )
                                 updateQuantity(key, next);
+                              setQuantityDraft(null);
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") {
+                                event.preventDefault();
+                                event.currentTarget.blur();
+                              } else if (event.key === "Escape") {
+                                setQuantityDraft(null);
+                              }
                             }}
                           />
                           <button
@@ -185,16 +205,6 @@ export default function StorefrontCartPage() {
                             +
                           </button>
                         </div>
-                        {shouldShowRemaining(quantity.remaining) ? (
-                          <p
-                            className="storefront-quantity-remaining"
-                            aria-live="polite"
-                          >
-                            <strong>
-                              {remainingLabel(quantity.remaining)}
-                            </strong>
-                          </p>
-                        ) : null}
                       </div>
                       <div className="storefront-cart-line-end">
                         <CartRemoveButton

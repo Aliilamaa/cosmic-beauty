@@ -100,4 +100,17 @@ describe("Order session state", () => {
     expect(stored).not.toContain("PRIVATE-SKU");
     expect(loadConfirmation().trackingId).toBe("CB-0123456789ABCDEFGHJK");
   });
+
+  it("excludes retired consent fields from the payload and idempotency digest", async () => {
+    const first = await resolvePlacement(intent);
+    const legacy = await resolvePlacement({
+      ...intent,
+      acceptedPolicies: true,
+      acceptedPolicyVersions: { terms: 2 },
+    });
+    expect(legacy.intent).not.toHaveProperty("acceptedPolicies");
+    expect(legacy.intent).not.toHaveProperty("acceptedPolicyVersions");
+    expect(legacy.idempotencyKey).toBe(first.idempotencyKey);
+    expect(legacy.intentDigest).toBe(first.intentDigest);
+  });
 });

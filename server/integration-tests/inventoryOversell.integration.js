@@ -689,17 +689,29 @@ test(
               },
             ],
           });
-          assert.deepEqual(
-            cart.items.map((row) => row.effectiveQuantity),
-            // 2 units at 2 per Set leaves the Custom Set at a single Set.
-            [2, 2, 2, 1],
-            "every line is pulled down to what its own inventory owner supports"
+          // A forged quantity above what any line's own inventory owner
+          // supports is refused outright, not silently pulled down to the
+          // real count -- a corrected number here would itself disclose
+          // the exact stock to whoever forged the request.
+          assert.ok(
+            cart.items.every((row) => row.status === "unavailable"),
+            "every over-quantity line is refused, not clamped"
           );
-          assert.ok(cart.items.every((row) => row.quantityAdjusted));
+          assert.ok(
+            cart.items.every(
+              (row) => row.code === "CART_QUANTITY_EXCEEDS_AVAILABLE"
+            )
+          );
+          assert.ok(cart.items.every((row) => row.effectiveQuantity === null));
+          assert.ok(cart.items.every((row) => row.lineTotalCents === null));
+          assert.ok(cart.items.every((row) => row.quantityAdjusted === false));
           assert.ok(cart.items.every((row) => row.canIncrement === false));
-          assert.deepEqual(
-            cart.items.map((row) => row.remainingQuantity),
-            [0, 0, 0, 0]
+          assert.ok(
+            cart.items.every(
+              (row) =>
+                !Object.hasOwn(row, "remainingQuantity") &&
+                !Object.hasOwn(row, "maxQuantity")
+            )
           );
         }
       );

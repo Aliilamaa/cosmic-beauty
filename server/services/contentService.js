@@ -283,8 +283,17 @@ export function createContentService({ pool }) {
     return getAbout();
   }
 
-  async function getPublicPolicy(slug) {
+  async function getPublicPolicy(slug, version) {
     validatePolicySlug(slug);
+    if (version !== undefined) {
+      if (typeof version !== "string" || !/^[1-9]\d*$/.test(version))
+        throw new AppError(
+          404,
+          "Policy version not found",
+          "CONTENT_POLICY_VERSION_NOT_FOUND"
+        );
+      return getPolicyVersion(slug, Number(version));
+    }
     const result = await pool.query(
       `SELECT slug,version,title,body,created_at FROM content_policies
        WHERE slug=$1 ORDER BY version DESC LIMIT 1`,

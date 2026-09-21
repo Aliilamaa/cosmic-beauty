@@ -42,25 +42,6 @@ function imageView(row, prefix = "primary_image") {
     : null;
 }
 
-/**
- * The absolute quantity a customer may put on one Cart line, for one selected
- * sellable. It is the same figure the Cart already returns as
- * effectiveQuantity + remainingQuantity, published here so the Product page
- * can refuse an impossible quantity before the basket is ever involved.
- *
- * Bounded by the basket's own per-line cap, so a well-stocked product never
- * publishes a warehouse total; below that cap it equals remaining stock,
- * which is exactly what the approved "N items remaining" UX already shows.
- * Deliberately absent from the listing projections, which stay stock-free.
- */
-const MAX_LINE_QUANTITY = 99;
-function quantityCeiling(availableQuantity) {
-  const units = Number(availableQuantity);
-  return Number.isFinite(units)
-    ? Math.max(0, Math.min(MAX_LINE_QUANTITY, Math.floor(units)))
-    : 0;
-}
-
 function shuffle(values, random) {
   const result = [...values];
   for (let index = result.length - 1; index > 0; index -= 1) {
@@ -218,17 +199,6 @@ export function productView(row, resolvedBrandSlugs) {
     available: Number.isInteger(row.available_quantity)
       ? row.available_quantity > 0
       : null,
-    // The basket ceiling for this row, on the same terms as product detail's
-    // own maxQuantity (see quantityCeiling): capped at the basket's 99-unit
-    // rule, never a warehouse total, no reserved/history data. Configurable
-    // and Custom Set publish none -- their row figure is a rollup across
-    // variants or components, not one purchasable quantity; each gets its
-    // real ceiling only once a variant is matched or components are chosen,
-    // which detail already handles and a browse card cannot.
-    maxQuantity:
-      configurable || customSet
-        ? null
-        : quantityCeiling(row.available_quantity),
     primaryImage: imageView(row),
   };
 }
@@ -666,7 +636,6 @@ export function createStorefrontService({ pool, random = Math.random }) {
         client.query(
           `SELECT variant.id,variant.regular_price_cents,variant.sale_price_cents,
                  variant.gallery_image_id image_id,
-                 COALESCE(level.available_quantity,0) sellable_units,
                  COALESCE(level.available_quantity,0)>0 available,
                  assignment.option_type_id,assignment.option_value_id
             FROM product_variants variant
@@ -786,7 +755,6 @@ export function createStorefrontService({ pool, random = Math.random }) {
             regularPriceCents: variant.regular_price_cents,
             salePriceCents: variant.sale_price_cents,
             available: variant.available,
-            maxQuantity: quantityCeiling(variant.sellable_units),
             imageId: variant.image_id,
           };
           variantsByKey.set(key, item);
@@ -852,12 +820,6 @@ export function createStorefrontService({ pool, random = Math.random }) {
           effectivePriceCents: item.effective_price_cents,
           available:
             Number(item.available_quantity) >= Number(item.required_quantity),
-          /* Sets this component can supply on its own: its physical stock
-             divided by the units each Set consumes. The Set's ceiling is the
-             smallest of these across the chosen components. */
-          maxQuantity: quantityCeiling(
-            Number(item.available_quantity) / Number(item.required_quantity)
-          ),
           primaryImage: imageView(item),
         });
       }
@@ -880,16 +842,6 @@ export function createStorefrontService({ pool, random = Math.random }) {
               ? [...variantsByKey.values()]
               : [],
           setComponents: [],
-          /* The ceiling for the product itself. A Configurable parent has no
-             inventory of its own -- its row figure is only the sum across
-             Variations -- so it publishes none, and the selected Variation's
-             own ceiling is the only one its page may use. A Custom Set's
-             ceiling follows the components the customer actually chooses, so
-             it is derived on the page from the choices below. */
-          maxQuantity:
-            row.sellable_mode === "configurable" || row.set_type === "custom"
-              ? null
-              : quantityCeiling(row.available_quantity),
           customSetGroups: row.set_type === "custom" ? customSetGroups : [],
           customSetPricing:
             row.set_type === "custom"

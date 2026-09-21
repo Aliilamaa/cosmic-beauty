@@ -5,8 +5,10 @@ export const getLanding = () => apiRequest("/api/storefront/landing");
 export const getAboutContent = () =>
   apiRequest("/api/storefront/content/about");
 
-export const getPolicyContent = (slug) =>
-  apiRequest(`/api/storefront/content/policies/${encodeURIComponent(slug)}`);
+export const getPolicyContent = (slug, version) =>
+  apiRequest(
+    `/api/storefront/content/policies/${encodeURIComponent(slug)}${version === undefined ? "" : `?version=${encodeURIComponent(version)}`}`
+  );
 
 export const getProducts = (filters = {}) => {
   const query = new URLSearchParams(

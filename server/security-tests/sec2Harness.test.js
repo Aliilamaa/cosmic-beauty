@@ -74,7 +74,7 @@ const baseline = () => ({
 /* Synthetic catalog results. No database is contacted anywhere in this suite.
  *
  * These rows mirror what the real public schema reports after migrations
- * 001-026, not a convenient subset. Both sequences are present because
+ * 001-027, not a convenient subset. Both sequences are present because
  * OWNED_SEQUENCE_INVENTORY_SQL is deliberately unfiltered and pgmigrations.id
  * is SERIAL, so pgmigrations_id_seq always appears with pgmigrations as its
  * owner -- a fixture that omitted it would describe a catalog state that cannot

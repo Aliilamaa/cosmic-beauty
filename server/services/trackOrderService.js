@@ -62,7 +62,22 @@ function buildTimeline(status, history) {
     occurredAt: state === "upcoming" ? null : (reachedAt.get(value) ?? null),
   });
 
-  if (status === "denied" || status === "cancelled" || status === "refunded") {
+  // Terminal states that end the fulfilment story somewhere other than
+  // Delivered. delivery_failed belongs here: it is not a step on the way to
+  // Delivered, so showing Delivered as still upcoming would promise progress
+  // that is not coming. Whether the goods were later returned to stock is
+  // internal and never reaches this timeline.
+  //
+  // `refunded` is here for legacy Orders only. A refund no longer changes an
+  // Order's status, so a delivered Order that was refunded falls through to
+  // the normal progression below and still reads Delivered -- which is what
+  // happened. The refund shows on paymentStatus, where it belongs.
+  if (
+    status === "denied" ||
+    status === "cancelled" ||
+    status === "refunded" ||
+    status === "delivery_failed"
+  ) {
     // A terminal Order must never imply further progress, so unreached steps
     // are omitted entirely rather than shown as upcoming.
     const reached = ORDER_PROGRESSION.filter((value) => reachedAt.has(value));

@@ -1,4 +1,4 @@
-import API_URL from "./api.js";
+import API_URL, { apiRequest, PASSIVE_REQUEST } from "./api.js";
 
 const ADMIN_REALTIME_PATH = "/api/admin/realtime";
 // Capped exponential backoff. Resets to the first step whenever the server
@@ -19,7 +19,10 @@ function realtimeUrl() {
 // only: the socket is never sent a message (the server closes the
 // connection if it receives one), so there is no client-side heartbeat to
 // implement -- the browser answers protocol-level pings on its own.
-export function createAdminRealtimeSocket({ onEvent }) {
+export function createAdminRealtimeSocket({
+  onEvent,
+  onAuthExpired = () => {},
+}) {
   let socket = null;
   let reconnectTimer = null;
   let backoffIndex = 0;
@@ -37,9 +40,19 @@ export function createAdminRealtimeSocket({ onEvent }) {
 
   function scheduleReconnect() {
     if (closedByCaller) return;
-    const delay = BACKOFF_STEPS_MS[Math.min(backoffIndex, BACKOFF_STEPS_MS.length - 1)];
+    const delay =
+      BACKOFF_STEPS_MS[Math.min(backoffIndex, BACKOFF_STEPS_MS.length - 1)];
     backoffIndex += 1;
     reconnectTimer = setTimeout(open, delay);
+  }
+
+  function expireSession() {
+    if (closedByCaller) return;
+    closedByCaller = true;
+    clearTimeout(reconnectTimer);
+    socket?.close();
+    socket = null;
+    onAuthExpired();
   }
 
   function open() {
@@ -60,9 +73,26 @@ export function createAdminRealtimeSocket({ onEvent }) {
       if (!event.eventId || !remember(event.eventId)) return;
       onEvent(event);
     };
-    socket.onclose = () => {
+    socket.onclose = async (event) => {
       socket = null;
+      if (closedByCaller) return;
+      if (event?.code === 4001) {
+        expireSession();
+        return;
+      }
       scheduleReconnect();
+      // Browsers hide an upgrade's HTTP 401 behind an abnormal close. Confirm
+      // it with a passive HTTP check; network errors still use normal backoff.
+      try {
+        await apiRequest("/api/admin/auth/session", {
+          ...PASSIVE_REQUEST,
+          signal: AbortSignal.timeout(5000),
+        });
+      } catch (error) {
+        if (error.status === 401) {
+          expireSession();
+        }
+      }
     };
     socket.onerror = () => {
       socket?.close();

@@ -10,11 +10,7 @@ import BrandLogoGrid from "../components/BrandLogoGrid.jsx";
 import StorefrontLayout from "../layouts/StorefrontLayout.jsx";
 import StorefrontCheckoutPage from "../pages/StorefrontCheckoutPage.jsx";
 import { brandsWithLogos, brandLogoUrl } from "../utils/brandLogos.js";
-import {
-  quantityState,
-  remainingLabel,
-  shouldShowRemaining,
-} from "../utils/cartQuantity.js";
+import { quantityState } from "../utils/cartQuantity.js";
 import * as storefrontApi from "../services/storefrontApi.js";
 
 /**
@@ -27,6 +23,7 @@ import * as storefrontApi from "../services/storefrontApi.js";
 
 vi.mock("../services/storefrontApi.js", () => ({
   getLanding: vi.fn(),
+  getPolicyContent: vi.fn(async (slug) => ({ policy: { slug, version: 1 } })),
   getProducts: vi.fn(),
   validateCart: vi.fn(),
   validateCheckout: vi.fn(),
@@ -73,7 +70,7 @@ const SHELL = {
 };
 
 const CART_ITEM = { slug: "moon-serum", quantity: 1, selections: [] };
-const cartRow = (quantity, remainingQuantity) => ({
+const cartRow = (quantity, canIncrement) => ({
   index: 0,
   reference: CART_ITEM,
   status: "valid",
@@ -85,8 +82,7 @@ const cartRow = (quantity, remainingQuantity) => ({
   lineTotalCents: 3000 * quantity,
   effectiveQuantity: quantity,
   quantityAdjusted: false,
-  canIncrement: remainingQuantity > 0,
-  remainingQuantity,
+  canIncrement,
 });
 
 function LocationProbe() {
@@ -319,83 +315,19 @@ describe("live header search", () => {
 
 /* ----------------------------------------------------------------- cart */
 
-describe("cart quantity ceiling", () => {
+describe("cart stock privacy", () => {
   beforeEach(() => {
     localStorage.setItem(
       "cosmicBeauty.guestCart.v1",
       JSON.stringify([CART_ITEM])
     );
   });
-
   const increase = () =>
     screen.getByRole("button", { name: "Increase Moon Serum quantity" });
-  const quantity = () => screen.getByLabelText(/^Quantity \d+$/);
 
-  it("never renders a quantity above the known maximum, however fast + is clicked", async () => {
-    // Maximum purchasable is 3: one in the basket, two more available.
-    storefrontApi.validateCart.mockResolvedValue({
-      items: [cartRow(1, 2)],
-      subtotalCents: 3000,
-      allPurchasable: true,
-    });
-    const user = userEvent.setup();
-    renderShell();
-    await openCart(user);
-    await screen.findByRole("dialog", { name: "Your cart" });
-    await waitFor(() => expect(increase()).toBeEnabled());
-
-    const seen = new Set();
-    for (let click = 0; click < 6; click += 1) {
-      seen.add(Number(quantity().textContent));
-      if (!increase().disabled) await user.click(increase());
-      seen.add(Number(quantity().textContent));
-    }
-    // 4 was never painted, not even for a frame between clicks.
-    expect([...seen].every((value) => value <= 3)).toBe(true);
-    expect(Math.max(...seen)).toBe(3);
-  });
-
-  it("disables + the moment the ceiling is reached, without a round trip", async () => {
-    storefrontApi.validateCart.mockResolvedValue({
-      items: [cartRow(1, 2)],
-      subtotalCents: 3000,
-      allPurchasable: true,
-    });
-    const user = userEvent.setup();
-    renderShell();
-    await openCart(user);
-    await screen.findByRole("dialog", { name: "Your cart" });
-    await waitFor(() => expect(increase()).toBeEnabled());
-
-    await user.click(increase());
-    await user.click(increase());
-    expect(quantity()).toHaveTextContent("3");
-    // Disabled straight away: the validate call for quantity 3 has not
-    // resolved, and the decision did not wait for it.
-    expect(increase()).toBeDisabled();
-  });
-
-  it("counts down remaining units as the quantity changes, with correct grammar", async () => {
-    storefrontApi.validateCart.mockResolvedValue({
-      items: [cartRow(1, 2)],
-      subtotalCents: 3000,
-      allPurchasable: true,
-    });
-    const user = userEvent.setup();
-    renderShell();
-    await openCart(user);
-    await screen.findByRole("dialog", { name: "Your cart" });
-
-    expect(await screen.findByText("2 items remaining")).toBeVisible();
-    await user.click(increase());
-    expect(await screen.findByText("1 item remaining")).toBeVisible();
-    await user.click(increase());
-    expect(await screen.findByText("0 items remaining")).toBeVisible();
-  });
-
-  it("hides healthy stock in the Cart Drawer without relaxing its ceiling", async () => {
-    storefrontApi.validateCart.mockResolvedValue({
-      items: [cartRow(1, 4)],
+  it("keeps drawer counts private and blocks increments during validation", async () => {
+    storefrontApi.validateCart.mockResolvedValueOnce({
+      items: [cartRow(1, true)],
       subtotalCents: 3000,
       allPurchasable: true,
     });
@@ -403,80 +335,26 @@ describe("cart quantity ceiling", () => {
     renderShell();
     await openCart(user);
     const dialog = await screen.findByRole("dialog", { name: "Your cart" });
-    await within(dialog).findByText("Moon Serum");
-
-    expect(within(dialog).queryByText(/items? remaining/)).toBeNull();
-    expect(increase()).toBeEnabled();
-    await user.click(increase());
-    expect(await within(dialog).findByText("3 items remaining")).toBeVisible();
-  });
-
-  it("accepts a lower ceiling when the server corrects it", async () => {
-    storefrontApi.validateCart.mockResolvedValue({
-      items: [cartRow(1, 2)],
-      subtotalCents: 3000,
-      allPurchasable: true,
-    });
-    const user = userEvent.setup();
-    renderShell();
-    await openCart(user);
-    await screen.findByRole("dialog", { name: "Your cart" });
-    expect(await screen.findByText("2 items remaining")).toBeVisible();
-
-    // Stock fell away underneath the customer while they were shopping: the
-    // next authoritative response caps the line at what they now hold, and
-    // the client accepts the correction rather than arguing with it.
-    storefrontApi.validateCart.mockResolvedValue({
-      items: [cartRow(2, 0)],
-      subtotalCents: 6000,
-      allPurchasable: true,
-    });
-    await user.click(increase());
-    await waitFor(() =>
-      expect(screen.getByText("0 items remaining")).toBeVisible()
-    );
+    await waitFor(() => expect(increase()).toBeEnabled());
+    expect(within(dialog).queryByText(/items? remaining|only \d+/i)).toBeNull();
+    storefrontApi.validateCart.mockReturnValue(new Promise(() => {}));
+    fireEvent.click(increase());
+    fireEvent.click(increase());
+    expect(screen.getByLabelText("Quantity 2")).toBeVisible();
     expect(increase()).toBeDisabled();
+    expect(within(dialog).queryByText(/items? remaining|only \d+/i)).toBeNull();
   });
 
-  it("derives the ceiling and the wording from the shared rules", () => {
-    const maxQuantityFor = () => 3;
-    const remainingFor = (key, quantity) => Math.max(0, 3 - quantity);
+  it("uses only the shared action boolean and fixed basket cap", () => {
     expect(
-      quantityState({
-        key: "k",
-        quantity: 3,
-        row: {},
-        maxQuantityFor,
-        remainingFor,
-      })
-    ).toEqual({ atMax: true, remaining: 0 });
+      quantityState({ key: "k", quantity: 2, canIncrementFor: () => true })
+    ).toEqual({ atMax: false });
     expect(
-      quantityState({
-        key: "k",
-        quantity: 2,
-        row: {},
-        maxQuantityFor,
-        remainingFor,
-      })
-    ).toEqual({ atMax: false, remaining: 1 });
-    // Before any ceiling is known the boolean is all there is.
+      quantityState({ key: "k", quantity: 2, canIncrementFor: () => false })
+    ).toEqual({ atMax: true });
     expect(
-      quantityState({
-        key: "k",
-        quantity: 2,
-        row: { canIncrement: false },
-        maxQuantityFor: () => null,
-        remainingFor: () => null,
-      }).atMax
-    ).toBe(true);
-    expect(remainingLabel(1)).toBe("1 item remaining");
-    expect(remainingLabel(2)).toBe("2 items remaining");
-    expect(remainingLabel(0)).toBe("0 items remaining");
-    expect(shouldShowRemaining(4)).toBe(false);
-    expect(shouldShowRemaining(3)).toBe(true);
-    expect(shouldShowRemaining(2)).toBe(true);
-    expect(shouldShowRemaining(1)).toBe(true);
-    expect(shouldShowRemaining(0)).toBe(true);
+      quantityState({ key: "k", quantity: 99, canIncrementFor: () => true })
+    ).toEqual({ atMax: true });
   });
 
   it("centres the value between two 44px controls", () => {
@@ -498,7 +376,7 @@ describe("cart quantity ceiling", () => {
 
 describe("checkout delivery options", () => {
   const CHECKOUT = {
-    items: [cartRow(1, 2)],
+    items: [cartRow(1, true)],
     subtotalCents: 3000,
     navigation: { categories: [], brands: [] },
     storeDetails: null,
@@ -522,7 +400,7 @@ describe("checkout delivery options", () => {
     );
     storefrontApi.validateCheckout.mockResolvedValue(CHECKOUT);
     storefrontApi.validateCart.mockResolvedValue({
-      items: [cartRow(1, 2)],
+      items: [cartRow(1, true)],
       subtotalCents: 3000,
       allPurchasable: true,
     });
@@ -615,7 +493,7 @@ function mediaRule(css, query, selector) {
 
 describe("checkout layout and quantity alignment", () => {
   const CHECKOUT = {
-    items: [cartRow(1, 2)],
+    items: [cartRow(1, true)],
     subtotalCents: 3000,
     navigation: { categories: [], brands: [] },
     storeDetails: null,
@@ -639,7 +517,7 @@ describe("checkout layout and quantity alignment", () => {
     );
     storefrontApi.validateCheckout.mockResolvedValue(CHECKOUT);
     storefrontApi.validateCart.mockResolvedValue({
-      items: [cartRow(1, 2)],
+      items: [cartRow(1, true)],
       subtotalCents: 3000,
       allPurchasable: true,
     });
@@ -697,27 +575,24 @@ describe("checkout layout and quantity alignment", () => {
     }
   });
 
-  it("keeps Delivery Address and Delivery Notes on a full-width row", async () => {
+  it("keeps Delivery Address on a full-width row", async () => {
     renderCheckout();
     await screen.findByLabelText(/Delivery Address/);
-    for (const label of [/Delivery Address/, /Delivery Notes/])
-      expect(
-        screen.getByLabelText(label).closest(".storefront-field")
-      ).toHaveClass("storefront-field-wide");
+    expect(
+      screen.getByLabelText(/Delivery Address/).closest(".storefront-field")
+    ).toHaveClass("storefront-field-wide");
     expect(rule(STOREFRONT, ".storefront-field-wide")).toMatch(
       /grid-column:\s*1 \/ -1/
     );
-    // Both stay textareas that never truncate what is typed, just compact
-    // ones -- no manual resize handle, per the remediation.
+    // Stays a textarea that never truncates what is typed, just a compact
+    // one -- no manual resize handle, per the remediation.
     expect(screen.getByLabelText(/Delivery Address/).tagName).toBe("TEXTAREA");
     expect(STOREFRONT).toMatch(
       /\.storefront-checkout-card textarea \{[^}]*min-height:\s*60px;[^}]*resize:\s*none;/
     );
-    // Notes starts smaller still, since it is optional and should not
-    // dominate the page.
-    expect(rule(STOREFRONT, ".storefront-field-notes textarea")).toMatch(
-      /min-height:\s*44px/
-    );
+    // Delivery Notes is withdrawn from Checkout: no field, no leftover rule.
+    expect(screen.queryByLabelText(/Delivery Notes/)).toBeNull();
+    expect(STOREFRONT).not.toMatch(/\.storefront-field-notes/);
   });
 
   /* ------------------------------------------------------ delivery area */
@@ -798,21 +673,11 @@ describe("checkout layout and quantity alignment", () => {
       expect(button.matches(".storefront-quantity-control > *")).toBe(true);
   });
 
-  it("keeps the remaining-stock line under the stepper without shifting it", async () => {
+  it("keeps checkout quantities without a stock countdown", async () => {
     renderCheckout();
-    expect(await screen.findByText("2 items remaining")).toBeVisible();
-    const control = stepper();
-    // The line sits after the control in the same column, so it reserves its
-    // own row rather than widening or offsetting the cells above it.
-    expect(control.nextElementSibling).toHaveClass(
-      "storefront-quantity-remaining"
-    );
-    expect(
-      rule(
-        STOREFRONT,
-        ".storefront-checkout-items .storefront-quantity-control"
-      )
-    ).toMatch(/justify-self:\s*start/);
+    await screen.findByText("Moon Serum");
+    expect(screen.queryByText(/items? remaining|only \d+/i)).toBeNull();
+    expect(stepper()).toBeVisible();
   });
 });
 

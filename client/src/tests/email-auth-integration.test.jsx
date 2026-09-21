@@ -21,7 +21,6 @@ vi.mock("../services/adminUsersApi.js", () => ({
   changeUserRole: vi.fn(),
   deactivateUser: vi.fn(),
   reactivateUser: vi.fn(),
-  setStaffPassword: vi.fn(),
   sendResetEmail: vi.fn(),
 }));
 
@@ -68,10 +67,10 @@ function renderAdminUsers() {
 }
 
 async function openCreateStaff(user) {
-  const trigger = screen.getByRole("button", { name: "Create Staff" });
+  const trigger = screen.getByRole("button", { name: "Create user" });
   await waitFor(() => expect(trigger).toBeEnabled());
   await user.click(trigger);
-  return screen.getByRole("dialog", { name: "Create Staff" });
+  return screen.getByRole("dialog", { name: "Create user" });
 }
 
 async function openUserActions(user, name) {
@@ -162,96 +161,88 @@ it("prevents duplicate forgot-password requests and restores email focus after f
   await waitFor(() => expect(email).toHaveFocus());
 });
 
-it("creates active Staff with direct credentials", async () => {
+it("creates a Staff account through the setup-email flow, with no password field", async () => {
   const user = userEvent.setup();
   usersApi.createUser.mockResolvedValue({
     user: { id: "created-user" },
-    message: "Staff account created.",
+    message: "Account created and setup email queued.",
   });
   renderAdminUsers();
   const dialog = await openCreateStaff(user);
+
+  // The Admin is never asked to invent a credential for someone else.
+  expect(within(dialog).queryByLabelText("Password")).toBeNull();
+  expect(within(dialog).queryByLabelText("Confirm Password")).toBeNull();
+  expect(
+    within(dialog).getByText(/setup email is sent so they can choose/i)
+  ).toBeInTheDocument();
+
   await user.type(within(dialog).getByLabelText("Name"), "Synthetic Staff");
   await user.type(within(dialog).getByLabelText("Email"), "staff@example.test");
   await user.type(within(dialog).getByLabelText("Username"), "synthetic.staff");
-  await user.type(
-    within(dialog).getByLabelText("Password"),
-    "ValidPassword123"
-  );
-  await user.type(
-    within(dialog).getByLabelText("Confirm Password"),
-    "ValidPassword123"
-  );
-  await user.click(
-    within(dialog).getByRole("button", { name: "Create Staff" })
-  );
+  await user.click(within(dialog).getByRole("button", { name: "Create user" }));
+
   await waitFor(() =>
     expect(usersApi.createUser).toHaveBeenCalledWith({
       name: "Synthetic Staff",
       username: "synthetic.staff",
       email: "staff@example.test",
-      password: "ValidPassword123",
-      confirmPassword: "ValidPassword123",
+      role: "staff",
     })
   );
-  expect(screen.getByText("Staff account created.")).toBeInTheDocument();
+  expect(
+    screen.getByText("Account created and setup email queued.")
+  ).toBeInTheDocument();
   expect(screen.queryByText(/one-time link/i)).not.toBeInTheDocument();
 });
 
-it("preserves direct-creation input when password confirmation fails", async () => {
+it("creates an Admin account when the Admin role is selected", async () => {
   const user = userEvent.setup();
+  usersApi.createUser.mockResolvedValue({
+    user: { id: "created-admin" },
+    message: "Account created and setup email queued.",
+  });
   renderAdminUsers();
   const dialog = await openCreateStaff(user);
-  await user.type(within(dialog).getByLabelText("Name"), "Synthetic Staff");
-  await user.type(within(dialog).getByLabelText("Email"), "staff@example.test");
-  await user.type(within(dialog).getByLabelText("Username"), "synthetic.staff");
+  await user.type(within(dialog).getByLabelText("Name"), "Second Admin");
   await user.type(
-    within(dialog).getByLabelText("Password"),
-    "ValidPassword123"
+    within(dialog).getByLabelText("Email"),
+    "admin2@example.test"
   );
-  await user.type(
-    within(dialog).getByLabelText("Confirm Password"),
-    "DifferentPass123"
+  await user.type(within(dialog).getByLabelText("Username"), "second.admin");
+  await user.selectOptions(within(dialog).getByLabelText("Role"), "admin");
+  await user.click(within(dialog).getByRole("button", { name: "Create user" }));
+
+  await waitFor(() =>
+    expect(usersApi.createUser).toHaveBeenCalledWith({
+      name: "Second Admin",
+      username: "second.admin",
+      email: "admin2@example.test",
+      role: "admin",
+    })
   );
-  await user.click(
-    within(dialog).getByRole("button", { name: "Create Staff" })
-  );
-  expect(
-    await screen.findByText("Password and confirmation must match")
-  ).toBeInTheDocument();
-  expect(within(dialog).getByLabelText("Name")).toHaveValue("Synthetic Staff");
-  expect(usersApi.createUser).not.toHaveBeenCalled();
 });
 
-it("sets a pending Staff password and exposes no Admin lifecycle action", async () => {
+it("offers no Admin-chosen password for a pending account, only a setup resend", async () => {
   const user = userEvent.setup();
   const pendingStaff = activeStaff({
     id: "pending-staff",
     name: "Pending Staff",
     passwordSetAt: null,
-    isActive: false,
   });
   const admin = activeStaff({
     id: "owner-admin",
     name: "Owner Admin",
     role: "admin",
   });
-  usersApi.getUsers
-    .mockResolvedValueOnce({ users: [pendingStaff, admin] })
-    .mockResolvedValue({
-      users: [
-        {
-          ...pendingStaff,
-          passwordSetAt: "2026-08-29T00:00:00.000Z",
-          isActive: true,
-        },
-        admin,
-      ],
-    });
-  usersApi.setStaffPassword.mockResolvedValue({
-    message: "Staff password set and account activated.",
+  usersApi.getUsers.mockResolvedValue({ users: [pendingStaff, admin] });
+  usersApi.sendResetEmail.mockResolvedValue({
+    message: "Setup email queued.",
   });
   renderAdminUsers();
   expect(await screen.findByText("Password required")).toBeInTheDocument();
+
+  // The sole Admin exposes no lifecycle action that could strand the account.
   const { menu: adminMenu } = await openUserActions(user, "Owner Admin");
   expect(
     within(adminMenu).queryByRole("menuitem", { name: "Deactivate" })
@@ -263,30 +254,24 @@ it("sets a pending Staff password and exposes no Admin lifecycle action", async 
     within(adminMenu).queryByRole("menuitem", { name: "Delete" })
   ).toBeNull();
   await user.keyboard("{Escape}");
-  await chooseUserAction(user, "Pending Staff", "Set password");
-  const passwordDialog = screen.getByRole("dialog", {
-    name: "Set password for Pending Staff",
-  });
-  await user.type(
-    within(passwordDialog).getByLabelText("Password for Pending Staff"),
-    "ValidPassword123"
-  );
-  await user.type(
-    within(passwordDialog).getByLabelText("Confirm password for Pending Staff"),
-    "ValidPassword123"
-  );
-  await user.click(
-    within(passwordDialog).getByRole("button", { name: "Save password" })
-  );
-  await waitFor(() =>
-    expect(usersApi.setStaffPassword).toHaveBeenCalledWith("pending-staff", {
-      password: "ValidPassword123",
-      confirmPassword: "ValidPassword123",
-    })
-  );
+
+  /* An Admin can no longer type someone else's first password: doing so
+     meant the Admin knew the credential and it silently cancelled the
+     owner's setup link. The only route in is the setup email. */
+  const { menu: pendingMenu } = await openUserActions(user, "Pending Staff");
   expect(
-    await screen.findByText("Staff password set and account activated.")
-  ).toBeInTheDocument();
+    within(pendingMenu).queryByRole("menuitem", { name: "Set password" })
+  ).toBeNull();
+  expect(
+    within(pendingMenu).getByRole("menuitem", { name: "Resend setup email" })
+  ).toBeVisible();
+  await user.keyboard("{Escape}");
+
+  await chooseUserAction(user, "Pending Staff", "Resend setup email");
+  await waitFor(() =>
+    expect(usersApi.sendResetEmail).toHaveBeenCalledWith("pending-staff")
+  );
+  expect(await screen.findByText("Setup email queued.")).toBeInTheDocument();
 });
 
 it("sends an Admin-triggered reset email and renders its queue result", async () => {

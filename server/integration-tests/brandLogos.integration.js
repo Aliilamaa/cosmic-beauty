@@ -372,7 +372,9 @@ test("a stale expectedVersion is refused on remove and changes nothing", async (
     () => brandImages.remove(brand.id, String(brand.version), actorUserId),
     (error) => error.code === "BRAND_VERSION_CONFLICT" && error.status === 409
   );
-  const reread = (await brands.listBrands({ search: "ZZ Logo Stale Remove" }))[0];
+  const reread = (
+    await brands.listBrands({ search: "ZZ Logo Stale Remove" })
+  )[0];
   assert.deepEqual(reread.logo, withLogo.logo, "logo untouched");
   assert.equal(await storedFileCount(), 2);
 });
@@ -638,9 +640,8 @@ test("the multipart temp file is gone after processing", async () => {
      success and the error path -- so this asserts the contract the
      controller relies on: the file is still readable here, and the
      controller's cleanup removes it. */
-  const { removeBrandLogoUploadTemporaryFile } = await import(
-    "../utils/imageProcessing.js"
-  );
+  const { removeBrandLogoUploadTemporaryFile } =
+    await import("../utils/imageProcessing.js");
   await removeBrandLogoUploadTemporaryFile(file);
   await assert.rejects(() => fs.access(file.path));
 });
@@ -665,7 +666,10 @@ test("processBrandLogo refuses a temp path it did not generate", async () => {
    controller a temp path whose basename does not match the generated
    brand-upload pattern, which is exactly what the real helper refuses. */
 
-const UNCLEANABLE = { path: "/tmp/not-a-generated-brand-upload", mimetype: "image/png" };
+const UNCLEANABLE = {
+  path: "/tmp/not-a-generated-brand-upload",
+  mimetype: "image/png",
+};
 
 function controllerHarness({ replace }) {
   const logged = [];
@@ -713,7 +717,12 @@ test("a temp-upload cleanup failure cannot turn a committed logo mutation into a
   const h = controllerHarness({
     replace: async () => {
       replaceCalled += 1;
-      return { id: "brand-1", name: "Committed", version: 2, logo: { id: "img-1", altText: "" } };
+      return {
+        id: "brand-1",
+        name: "Committed",
+        version: 2,
+        logo: { id: "img-1", altText: "" },
+      };
     },
   });
   try {
@@ -735,12 +744,15 @@ test("a temp-upload cleanup failure cannot turn a committed logo mutation into a
 });
 
 test("a temp-upload cleanup failure never masks the original mutation error", async () => {
-  const mutationError = Object.assign(new Error("This brand changed after it was loaded"), {
-    name: "AppError",
-    status: 409,
-    code: "BRAND_VERSION_CONFLICT",
-    expose: true,
-  });
+  const mutationError = Object.assign(
+    new Error("This brand changed after it was loaded"),
+    {
+      name: "AppError",
+      status: 409,
+      code: "BRAND_VERSION_CONFLICT",
+      expose: true,
+    }
+  );
   const h = controllerHarness({
     replace: async () => {
       throw mutationError;
@@ -767,7 +779,12 @@ test("a successful cleanup logs nothing on either path", async () => {
   // A real, correctly named temp file: cleanup succeeds and stays silent.
   const good = await spool(await opaqueLogo());
   const ok = controllerHarness({
-    replace: async () => ({ id: "brand-1", name: "Quiet", version: 2, logo: null }),
+    replace: async () => ({
+      id: "brand-1",
+      name: "Quiet",
+      version: 2,
+      logo: null,
+    }),
   });
   ok.request.file = good;
   try {
@@ -777,7 +794,10 @@ test("a successful cleanup logs nothing on either path", async () => {
   }
   assert.equal(ok.sent.status, 201);
   assert.deepEqual(ok.logged, [], "no log on a clean success");
-  await assert.rejects(() => fs.access(good.path), "temp file actually removed");
+  await assert.rejects(
+    () => fs.access(good.path),
+    "temp file actually removed"
+  );
 
   const alsoGood = await spool(await opaqueLogo());
   const failed = controllerHarness({
@@ -787,13 +807,20 @@ test("a successful cleanup logs nothing on either path", async () => {
   });
   failed.request.file = alsoGood;
   try {
-    await failed.controller.uploadLogo(failed.request, failed.response, failed.next);
+    await failed.controller.uploadLogo(
+      failed.request,
+      failed.response,
+      failed.next
+    );
   } finally {
     failed.restore();
   }
   assert.equal(failed.nexted.length, 1);
   assert.deepEqual(failed.logged, [], "no log on a clean failure");
-  await assert.rejects(() => fs.access(alsoGood.path), "temp file removed on the error path too");
+  await assert.rejects(
+    () => fs.access(alsoGood.path),
+    "temp file removed on the error path too"
+  );
 });
 
 /* -------------------------------------------------------------- read scopes
@@ -812,8 +839,12 @@ test("the admin route serves an archived Brand's logo that the public route refu
   await fs.rm(file.path, { force: true });
 
   // Active: both routes serve it.
-  assert.ok((await brandImages.readPublicImage(withLogo.logo.id, "main")).byteLength > 0);
-  assert.ok((await brandImages.readAdminImage(withLogo.logo.id, "main")).byteLength > 0);
+  assert.ok(
+    (await brandImages.readPublicImage(withLogo.logo.id, "main")).byteLength > 0
+  );
+  assert.ok(
+    (await brandImages.readAdminImage(withLogo.logo.id, "main")).byteLength > 0
+  );
 
   await brands.setBrandActive(
     brand.id,
@@ -842,7 +873,9 @@ test("the admin route serves an archived Brand's logo that the public route refu
     { version: archived.version },
     actorUserId
   );
-  assert.ok((await brandImages.readPublicImage(withLogo.logo.id, "main")).byteLength > 0);
+  assert.ok(
+    (await brandImages.readPublicImage(withLogo.logo.id, "main")).byteLength > 0
+  );
 });
 
 test("the admin route refuses an unreferenced image and a malformed request", async () => {
@@ -885,9 +918,8 @@ test("the admin route refuses an unreferenced image and a malformed request", as
    the SQL fragment here is what actually needs a database. */
 
 test("the storefront brand projection exposes only id and alt text, never a storage key", async () => {
-  const { BRAND_LOGO_COLUMNS, BRAND_LOGO_JOIN } = await import(
-    "../services/catalogBrandProjection.js"
-  );
+  const { BRAND_LOGO_COLUMNS, BRAND_LOGO_JOIN } =
+    await import("../services/catalogBrandProjection.js");
   const uploaded = await createBrand("ZZ Logo Storefront Upload");
   const file = await spool(await opaqueLogo());
   const withLogo = await brandImages.replace(

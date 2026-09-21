@@ -15,7 +15,6 @@ const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
 function fail(message = "Invalid cart.") {
   throw new AppError(400, message, "INVALID_CART");
 }
@@ -120,6 +119,10 @@ function parseItems(input) {
 }
 
 export function parseCheckout(input) {
+  /* `notes` is gone from the Checkout contract. The orders.delivery_notes
+     column and every historical value in it are untouched -- what changed is
+     that a NEW Checkout no longer offers, carries or accepts the field, and
+     exactKeys makes sending it a 400 rather than a silently ignored extra. */
   if (!exactKeys(input, ["items", "customer", "deliveryArea", "paymentMethod"]))
     throw new AppError(400, "Invalid checkout.", "INVALID_CHECKOUT");
   const items = parseItems({ items: input.items });
@@ -130,7 +133,6 @@ export function parseCheckout(input) {
       "email",
       "address",
       "area",
-      "notes",
     ])
   )
     throw new AppError(400, "Invalid checkout.", "INVALID_CHECKOUT");
@@ -182,7 +184,6 @@ function unavailable(
     effectiveQuantity: null,
     quantityAdjusted: false,
     canIncrement: false,
-    remainingQuantity: 0,
   };
 }
 
@@ -449,7 +450,26 @@ export async function validateCartOnClient(client, items) {
       );
       continue;
     }
-    const effectiveQuantity = Math.min(item.quantity, availableQuantity);
+    /* A requested quantity above what's on hand is refused outright rather
+       than silently reduced to the real count: any server-computed number
+       handed back for this line (a corrected quantity, or a line total
+       computed from one) would itself disclose the exact stock figure to an
+       unauthenticated caller who simply asks for more than anyone could
+       have. The customer picks a smaller quantity themselves; nothing here
+       tells them, or anyone else, what the ceiling actually is beyond the
+       plain yes/no canIncrement already exposes one unit at a time. */
+    if (item.quantity > availableQuantity) {
+      rows.push(
+        unavailable(
+          index,
+          item,
+          "The requested quantity isn't available. Update it in your Cart.",
+          "CART_QUANTITY_EXCEEDS_AVAILABLE",
+          presentation
+        )
+      );
+      continue;
+    }
     const unitPrice = salePrice ?? regularPrice;
     if (
       !Number.isSafeInteger(regularPrice) ||
@@ -470,22 +490,11 @@ export async function validateCartOnClient(client, items) {
       regularPriceCents: regularPrice,
       salePriceCents: salePrice,
       unitPriceCents: unitPrice,
-      lineTotalCents: checkedTotal(unitPrice, effectiveQuantity),
-      effectiveQuantity,
-      quantityAdjusted: effectiveQuantity !== item.quantity,
+      lineTotalCents: checkedTotal(unitPrice, item.quantity),
+      effectiveQuantity: item.quantity,
+      quantityAdjusted: false,
       canIncrement:
-        effectiveQuantity < availableQuantity &&
-        effectiveQuantity < MAX_QUANTITY,
-      // How many further units of THIS line the customer may still add,
-      // relative to the quantity already in their basket. It is deliberately
-      // not the stock level: browse and product surfaces still expose only a
-      // boolean, and this figure only reaches someone who already holds the
-      // item. Capped by the per-line maximum so it never reports headroom the
-      // basket rules would refuse anyway.
-      remainingQuantity: Math.max(
-        0,
-        Math.min(availableQuantity, MAX_QUANTITY) - effectiveQuantity
-      ),
+        item.quantity < availableQuantity && item.quantity < MAX_QUANTITY,
     });
   }
   const subtotalCents = rows.reduce(
@@ -522,7 +531,6 @@ export function checkoutFields(customer, deliveryArea, paymentMethod) {
     email: customer.email.trim().toLowerCase(),
     address: customer.address.trim(),
     area: customer.area.trim(),
-    notes: customer.notes.trim(),
   };
   const fieldErrors = {};
   if (values.fullName.length < 2 || values.fullName.length > 120)
@@ -537,8 +545,6 @@ export function checkoutFields(customer, deliveryArea, paymentMethod) {
       "Delivery Address must contain between 5 and 500 characters.";
   if (values.area.length < 2 || values.area.length > 120)
     fieldErrors.area = "Area/Region must contain between 2 and 120 characters.";
-  if (values.notes.length > 500)
-    fieldErrors.notes = "Delivery Notes must be 500 characters or fewer.";
   if (!deliveryArea) fieldErrors.deliveryArea = "Select a delivery area.";
   if (!paymentMethod) fieldErrors.paymentMethod = "Select a payment method.";
   return { values, fieldErrors };

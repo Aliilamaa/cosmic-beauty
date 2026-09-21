@@ -10,6 +10,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import StorefrontLayout from "../layouts/StorefrontLayout.jsx";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import StorefrontProductPage from "../pages/StorefrontProductPage.jsx";
+import StorefrontProductCard from "../components/StorefrontProductCard.jsx";
 import { CartProvider, useCart } from "../context/CartContext.jsx";
 import * as storefrontApi from "../services/storefrontApi.js";
 
@@ -397,8 +398,9 @@ describe("public product page", () => {
   });
 });
 
-describe("Product page quantity ceiling", () => {
-  const simple = (maxQuantity) => ({
+describe("Product stock privacy", () => {
+  beforeEach(() => localStorage.clear());
+  const simple = {
     ...response,
     product: {
       ...response.product,
@@ -406,206 +408,195 @@ describe("Product page quantity ceiling", () => {
       setType: "none",
       optionTypes: [],
       variations: [],
-      maxQuantity,
     },
-  });
-  const quantityField = () => screen.getByLabelText("Quantity");
-  const increase = () =>
-    screen.getByRole("button", { name: "Increase quantity" });
-
-  it("counts down to the ceiling and refuses the unit past it", async () => {
-    const user = userEvent.setup();
-    storefrontApi.getProduct.mockResolvedValue(simple(3));
-    renderPage();
-    await screen.findByRole("heading", { name: "Moon Serum" });
-    expect(quantityField()).toHaveValue("1");
-    expect(screen.getByText("2 items remaining")).toBeVisible();
-
-    await user.click(increase());
-    expect(quantityField()).toHaveValue("2");
-    expect(screen.getByText("1 item remaining")).toBeVisible();
-    expect(increase()).toBeEnabled();
-
-    await user.click(increase());
-    expect(quantityField()).toHaveValue("3");
-    expect(screen.getByText("0 items remaining")).toBeVisible();
-    expect(increase()).toBeDisabled();
-  });
-
-  it("never renders a quantity above the ceiling, however fast the clicks", async () => {
-    const user = userEvent.setup();
-    storefrontApi.getProduct.mockResolvedValue(simple(3));
-    renderPage();
-    await screen.findByRole("heading", { name: "Moon Serum" });
-    // Five clicks at a ceiling of three may only ever reach three.
-    for (let click = 0; click < 5; click += 1)
-      if (!increase().disabled) await user.click(increase());
-    expect(quantityField()).toHaveValue("3");
-    expect(screen.queryByDisplayValue("4")).toBeNull();
-  });
-
-  it("refuses the handler itself, not only the disabled attribute", async () => {
-    const user = userEvent.setup();
-    storefrontApi.getProduct.mockResolvedValue(simple(3));
-    renderPage();
-    await screen.findByRole("heading", { name: "Moon Serum" });
-    // Typing past the ceiling is corrected on the spot.
-    await user.clear(quantityField());
-    await user.type(quantityField(), "9");
-    expect(quantityField()).toHaveValue("3");
-    expect(screen.getByText("0 items remaining")).toBeVisible();
-  });
-
-  it("disables the increment immediately when one unit is left", async () => {
-    storefrontApi.getProduct.mockResolvedValue(simple(1));
-    renderPage();
-    await screen.findByRole("heading", { name: "Moon Serum" });
-    expect(quantityField()).toHaveValue("1");
-    expect(screen.getByText("0 items remaining")).toBeVisible();
-    expect(increase()).toBeDisabled();
-  });
-
-  it("bounds a Ready Set by its own stock", async () => {
+  };
+  it.each(["none", "ready"])(
+    "keeps requested quantities without inventory countdowns for %s",
+    async (setType) => {
+      storefrontApi.getProduct.mockResolvedValue({
+        ...simple,
+        product: { ...simple.product, setType },
+      });
+      renderPage();
+      await screen.findByRole("heading", { name: "Moon Serum" });
+      fireEvent.change(screen.getByLabelText("Quantity"), {
+        target: { value: "9" },
+      });
+      expect(screen.getByLabelText("Quantity")).toHaveValue("9");
+      expect(
+        screen.queryByText(/only \d+|\d+ items? (?:remaining|left|available)/i)
+      ).toBeNull();
+      fireEvent.change(screen.getByLabelText("Quantity"), {
+        target: { value: "100" },
+      });
+      expect(screen.getByLabelText("Quantity")).toHaveValue("99");
+      expect(
+        screen.getByRole("button", { name: "Increase quantity" })
+      ).toBeDisabled();
+    }
+  );
+  it("preserves SOLD OUT without publishing a numeric ceiling", async () => {
     storefrontApi.getProduct.mockResolvedValue({
-      ...simple(2),
-      product: { ...simple(2).product, setType: "ready" },
+      ...simple,
+      product: { ...simple.product, available: false },
     });
     renderPage();
-    await screen.findByRole("heading", { name: "Moon Serum" });
-    expect(screen.getByText("1 item remaining")).toBeVisible();
+    expect(
+      await screen.findByRole("button", { name: /Moon Serum is sold out/ })
+    ).toBeDisabled();
+    expect(screen.queryByText(/items? remaining|only \d+/i)).toBeNull();
   });
-
-  /* Every Size/Shade pair exists, so a Variation can actually be switched. */
-  const configurable = (smallMax, largeMax) => ({
-    ...response,
-    product: {
-      ...response.product,
-      // The parent publishes no ceiling of its own: its stock is only the sum
-      // across Variations, and that sum may never bound a line.
-      maxQuantity: null,
-      variations: [
-        ["small", "rose", smallMax],
-        ["small", "blue", smallMax],
-        ["large", "rose", largeMax],
-        ["large", "blue", largeMax],
-      ].map(([size, shade, maxQuantity]) => ({
-        selections: { size, shade },
-        regularPriceCents: 1200,
-        salePriceCents: null,
-        available: maxQuantity > 0,
-        maxQuantity,
-        imageId: null,
-      })),
-    },
-  });
-
-  it("follows the selected Variation and never the Configurable parent", async () => {
-    const user = userEvent.setup();
-    storefrontApi.getProduct.mockResolvedValue(configurable(1, 10));
+  it("uses variant availability booleans without a stock countdown", async () => {
     renderPage();
-    await screen.findByRole("heading", { name: "Moon Serum" });
-    // Nothing is selected yet, so no ceiling is claimed.
-    expect(screen.queryByText(/items? remaining/)).toBeNull();
-
-    await user.click(screen.getByRole("button", { name: "Small" }));
-    await user.click(screen.getByRole("button", { name: "Rose" }));
-    expect(screen.getByText("0 items remaining")).toBeVisible();
-    expect(increase()).toBeDisabled();
-
-    // Switching Variation re-derives the ceiling from the new owner.
-    await user.click(screen.getByRole("button", { name: "Large" }));
-    expect(screen.queryByText(/items? remaining/)).toBeNull();
-    expect(increase()).toBeEnabled();
-
-    // Healthy-stock privacy does not weaken the hard ceiling.
-    for (let click = 0; click < 12; click += 1)
-      if (!increase().disabled) await user.click(increase());
-    expect(quantityField()).toHaveValue("10");
-    expect(screen.getByText("0 items remaining")).toBeVisible();
-    expect(increase()).toBeDisabled();
+    expect(await screen.findByRole("button", { name: "Blue" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Small" }));
+    fireEvent.click(screen.getByRole("button", { name: "Rose" }));
+    expect(
+      screen.getByRole("button", { name: /Add Moon Serum to cart/ })
+    ).toBeEnabled();
+    expect(screen.queryByText(/items? remaining|only \d+/i)).toBeNull();
   });
-
-  it("clamps a quantity the newly selected Variation cannot supply", async () => {
-    const user = userEvent.setup();
-    storefrontApi.getProduct.mockResolvedValue(configurable(5, 1));
-    renderPage();
-    await screen.findByRole("heading", { name: "Moon Serum" });
-    await user.click(screen.getByRole("button", { name: "Small" }));
-    await user.click(screen.getByRole("button", { name: "Rose" }));
-    await user.click(increase());
-    await user.click(increase());
-    expect(quantityField()).toHaveValue("3");
-
-    await user.click(screen.getByRole("button", { name: "Large" }));
-    // The scarcer Variation cannot carry three, so three never stays on screen.
-    expect(quantityField()).toHaveValue("1");
-    expect(screen.getByText("0 items remaining")).toBeVisible();
-  });
-
-  it("bounds a Custom Set by its limiting chosen component", async () => {
-    // GOLI-60 supplies 5 Sets, the palette only 1, so the Set ceiling is 1.
+  it("retains set composition quantities without deriving stock limits", async () => {
     storefrontApi.getProduct.mockResolvedValue(
       customSet([
-        {
-          ...acvGroup,
-          choices: [
-            componentChoice({ ...acvGroup.choices[0], maxQuantity: 5 }),
-          ],
-        },
-        {
-          id: "b0000000-0000-4000-8000-000000000003",
-          name: "Palette",
-          requiredQuantity: 1,
-          choices: [
-            componentChoice({
-              sku: "PALETTE-105",
-              productName: "Palette",
-              effectivePriceCents: 2000,
-              maxQuantity: 1,
-            }),
-          ],
-        },
+        { ...acvGroup, requiredQuantity: 2, choices: [acvGroup.choices[0]] },
       ])
     );
     renderPage();
     await screen.findByRole("heading", { name: "Moon Serum" });
-    expect(screen.getByText("0 items remaining")).toBeVisible();
-    expect(increase()).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Quantity"), {
+      target: { value: "4" },
+    });
+    expect(screen.getByLabelText("Quantity")).toHaveValue("4");
+    expect(screen.queryByText(/items? remaining|only \d+/i)).toBeNull();
   });
-
-  it("respects a component consumed more than once per Set", async () => {
-    // The server already divided 5 units by 2 per Set, leaving 2 Sets.
-    storefrontApi.getProduct.mockResolvedValue(
-      customSet([
-        {
-          ...acvGroup,
-          requiredQuantity: 2,
-          choices: [
-            componentChoice({ ...acvGroup.choices[0], maxQuantity: 2 }),
-          ],
-        },
-        {
-          id: "b0000000-0000-4000-8000-000000000004",
-          name: "Plentiful",
-          requiredQuantity: 1,
-          choices: [
-            componentChoice({
-              sku: "PLENTY",
-              productName: "Plentiful",
-              effectivePriceCents: 1000,
-              maxQuantity: 40,
-            }),
-          ],
-        },
-      ])
+  it("blocks repeated product-page additions while validation is pending", async () => {
+    storefrontApi.getProduct.mockResolvedValue(simple);
+    storefrontApi.validateCart.mockReturnValue(new Promise(() => {}));
+    render(
+      <MemoryRouter initialEntries={["/products/moon-serum"]}>
+        <CartProvider>
+          <Routes>
+            <Route path="/products/:slug" element={<StorefrontProductPage />} />
+          </Routes>
+        </CartProvider>
+      </MemoryRouter>
     );
-    const user = userEvent.setup();
-    renderPage();
-    await screen.findByRole("heading", { name: "Moon Serum" });
-    expect(screen.getByText("1 item remaining")).toBeVisible();
-    await user.click(increase());
-    expect(quantityField()).toHaveValue("2");
-    expect(increase()).toBeDisabled();
+    const add = await screen.findByRole("button", {
+      name: /Add Moon Serum to cart/,
+    });
+    fireEvent.click(add);
+    fireEvent.click(add);
+    expect(add).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Increase quantity" })
+    ).toBeDisabled();
+    await waitFor(() =>
+      expect(storefrontApi.validateCart).toHaveBeenCalledOnce()
+    );
+    expect(storefrontApi.validateCart.mock.calls[0][0][0].quantity).toBe(1);
+  });
+  it("keeps card stock private and blocks repeated additions until validated", async () => {
+    let resolve;
+    storefrontApi.validateCart.mockImplementationOnce(
+      (items) =>
+        new Promise((done) => {
+          resolve = () =>
+            done({
+              items: items.map((reference, index) => ({
+                reference,
+                index,
+                status: "valid",
+                effectiveQuantity: reference.quantity,
+                canIncrement: false,
+              })),
+            });
+        })
+    );
+    render(
+      <MemoryRouter>
+        <CartProvider>
+          <StorefrontProductCard
+            product={{ ...card("moon-serum"), available: true }}
+          />
+        </CartProvider>
+      </MemoryRouter>
+    );
+    const add = screen.getByRole("button", { name: "Add moon-serum to cart" });
+    for (let click = 0; click < 6; click += 1) fireEvent.click(add);
+    expect(add).toBeDisabled();
+    await waitFor(() => expect(resolve).toBeTypeOf("function"));
+    expect(storefrontApi.validateCart).toHaveBeenCalledOnce();
+    expect(storefrontApi.validateCart.mock.calls[0][0][0].quantity).toBe(1);
+    resolve();
+    await waitFor(() =>
+      expect(localStorage.getItem("cosmicBeauty.guestCart.v1")).toContain(
+        '"quantity":1'
+      )
+    );
+    expect(add).toBeDisabled();
+    expect(
+      screen.queryByText(/only \d+|items? remaining|max in cart/i)
+    ).toBeNull();
+  });
+  it("blocks Custom Set card additions during detail resolution and cart validation", async () => {
+    let resolveDetail;
+    storefrontApi.getProduct.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveDetail = () =>
+          resolve(customSet([{ ...acvGroup, choices: [acvGroup.choices[0]] }]));
+      })
+    );
+    storefrontApi.validateCart.mockReturnValue(new Promise(() => {}));
+    render(
+      <MemoryRouter>
+        <CartProvider>
+          <StorefrontProductCard
+            product={{
+              ...card("moon-serum"),
+              setType: "custom",
+              available: true,
+            }}
+          />
+        </CartProvider>
+      </MemoryRouter>
+    );
+    const add = screen.getByRole("button", { name: "Add moon-serum to cart" });
+    fireEvent.click(add);
+    fireEvent.click(add);
+    expect(add).toBeDisabled();
+    expect(storefrontApi.getProduct).toHaveBeenCalledOnce();
+    resolveDetail();
+    await waitFor(() =>
+      expect(storefrontApi.validateCart).toHaveBeenCalledOnce()
+    );
+    expect(add).toBeDisabled();
+    fireEvent.click(add);
+    expect(storefrontApi.getProduct).toHaveBeenCalledOnce();
+    expect(storefrontApi.validateCart.mock.calls[0][0][0]).toEqual({
+      slug: "moon-serum",
+      quantity: 1,
+      selections: [],
+      componentSelections: [
+        { groupId: acvGroup.id, sku: acvGroup.choices[0].sku },
+      ],
+    });
+  });
+  it("retains a SOLD OUT card without inventory counts", () => {
+    render(
+      <MemoryRouter>
+        <StorefrontProductCard
+          product={{ ...card("moon-serum"), available: false }}
+        />
+      </MemoryRouter>
+    );
+    expect(
+      screen.getByRole("button", { name: "moon-serum is sold out" })
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "moon-serum is sold out" })
+    ).toHaveTextContent("SOLD OUT");
+    expect(screen.queryByText(/only \d+|items? remaining/i)).toBeNull();
   });
 });
 

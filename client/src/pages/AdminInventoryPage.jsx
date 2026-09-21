@@ -8,6 +8,7 @@ import InventoryAdjustmentDialog from "../components/InventoryAdjustmentDialog.j
 import InventoryHistoryDialog from "../components/InventoryHistoryDialog.jsx";
 import ProductThumbnail from "../components/ProductThumbnail.jsx";
 import { useRealtime } from "../hooks/useRealtime.js";
+import { PASSIVE_REQUEST } from "../services/api.js";
 import { ToastContext } from "../hooks/useToast.js";
 import {
   mutationErrorToast,
@@ -134,6 +135,7 @@ export default function AdminInventoryPage() {
       preserve,
       announce = true,
       silent = false,
+      passive = false,
     } = {}) => {
       const preserveRows = preserve ?? loadedRef.current;
       if (!silent) setLoading(true);
@@ -143,12 +145,15 @@ export default function AdminInventoryPage() {
         );
       if (!preserveRows) setListError("");
       try {
-        const response = await listInventory({
-          search,
-          stockState,
-          page,
-          pageSize: PAGE_SIZE,
-        });
+        const response = await listInventory(
+          {
+            search,
+            stockState,
+            page,
+            pageSize: PAGE_SIZE,
+          },
+          passive ? PASSIVE_REQUEST : undefined
+        );
         if (sequence !== requestSequence.current) return "stale";
         setItems(
           response.inventory.map((item) => ({
@@ -205,7 +210,12 @@ export default function AdminInventoryPage() {
   useEffect(
     () =>
       subscribe("inventory.updated", () => {
-        void load({ preserve: true, announce: false, silent: true });
+        void load({
+          preserve: true,
+          announce: false,
+          silent: true,
+          passive: true,
+        });
       }),
     [subscribe, load]
   );
@@ -360,9 +370,13 @@ export default function AdminInventoryPage() {
         throw ambiguousError;
       }
       showToast(
-        mutationErrorToast(`adjust stock for ${currentItem.sku}`, requestError, {
-          key,
-        })
+        mutationErrorToast(
+          `adjust stock for ${currentItem.sku}`,
+          requestError,
+          {
+            key,
+          }
+        )
       );
       throw requestError;
     }
@@ -605,14 +619,17 @@ export default function AdminInventoryPage() {
   const hasFilters = Boolean(search.trim() || stockState);
 
   return (
-    <section className="panel inventory-page admin-wide" aria-labelledby="inventory-title">
+    <section
+      className="panel inventory-page admin-wide"
+      aria-labelledby="inventory-title"
+    >
       <BackToOverviewLink />
       <h2 ref={headingRef} id="inventory-title" tabIndex="-1">
         Inventory
       </h2>
       <p>
-        Available quantity is on hand minus reserved. A product only counts
-        as Low Stock once it has an explicitly saved threshold.
+        Available quantity is on hand minus reserved. A product only counts as
+        Low Stock once it has an explicitly saved threshold.
       </p>
       <CatalogFilters
         search={search}
@@ -884,8 +901,8 @@ export default function AdminInventoryPage() {
                   onSubmit={(event) => saveThreshold(event, thresholdItem)}
                 >
                   <p id="inventory-threshold-help">
-                    Not set means this item is never flagged Low Stock.
-                    Custom must be a non-negative whole number.
+                    Not set means this item is never flagged Low Stock. Custom
+                    must be a non-negative whole number.
                   </p>
                   <label>
                     Threshold mode for {thresholdItem.sku}

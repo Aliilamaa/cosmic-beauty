@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useRealtime } from "../hooks/useRealtime.js";
+import { PASSIVE_REQUEST } from "../services/api.js";
 import * as transactionsApi from "../services/adminTransactionsApi.js";
 import { formatLocalDateTime } from "../utils/dateTime.js";
 import { formatDisplayOrderNumber } from "../utils/orderDisplay.js";
@@ -46,6 +47,8 @@ export default function AdminTransactionsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
+  const [backgroundRevision, setBackgroundRevision] = useState(0);
+  const lastInteractiveRequest = useRef(null);
   const sequence = useRef(0);
   const errorRef = useRef(null);
   const resultsRef = useRef(null);
@@ -59,25 +62,41 @@ export default function AdminTransactionsPage() {
   // Admin-only event -- Staff never receive it, the server filters it, this
   // page just reacts when it happens to arrive.
   useEffect(
-    () => subscribe("transaction.created", () => setRetry((count) => count + 1)),
+    () =>
+      subscribe("transaction.created", () =>
+        setBackgroundRevision((count) => count + 1)
+      ),
     [subscribe]
   );
 
   useEffect(() => {
     const request = ++sequence.current;
+    const previous = lastInteractiveRequest.current;
+    if (
+      !previous ||
+      previous.filters !== filters ||
+      previous.page !== page ||
+      previous.retry !== retry
+    )
+      lastInteractiveRequest.current = { filters, page, retry, active: true };
     if (invalidDateRange) return undefined;
     const timer = setTimeout(() => {
+      const passive = !lastInteractiveRequest.current.active;
+      lastInteractiveRequest.current.active = false;
       setLoading(true);
       transactionsApi
-        .listTransactions({
-          q: filters.q,
-          type: filters.type,
-          paymentMethod: filters.paymentMethod,
-          from: dateBoundary(filters.from, false),
-          to: dateBoundary(filters.to, true),
-          page,
-          limit: LIMIT,
-        })
+        .listTransactions(
+          {
+            q: filters.q,
+            type: filters.type,
+            paymentMethod: filters.paymentMethod,
+            from: dateBoundary(filters.from, false),
+            to: dateBoundary(filters.to, true),
+            page,
+            limit: LIMIT,
+          },
+          passive ? PASSIVE_REQUEST : undefined
+        )
         .then(
           (response) => {
             if (request !== sequence.current) return;
@@ -102,7 +121,7 @@ export default function AdminTransactionsPage() {
         });
     }, 250);
     return () => clearTimeout(timer);
-  }, [filters, invalidDateRange, page, retry]);
+  }, [filters, invalidDateRange, page, retry, backgroundRevision]);
 
   const total = pagination.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / LIMIT));

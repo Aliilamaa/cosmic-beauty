@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAdminRealtimeSocket } from "../services/adminRealtimeSocket.js";
+import { apiRequest, PASSIVE_REQUEST } from "../services/api.js";
+
+vi.mock("../services/api.js", () => ({
+  default: "http://localhost:3000",
+  apiRequest: vi.fn(),
+  PASSIVE_REQUEST: { headers: { "X-Session-Activity": "passive" } },
+}));
 
 class MockWebSocket {
   static instances = [];
@@ -22,9 +29,9 @@ class MockWebSocket {
   simulateMessage(data) {
     this.onmessage?.({ data: JSON.stringify(data) });
   }
-  simulateServerClose() {
+  simulateServerClose(code = 1006) {
     this.readyState = MockWebSocket.CLOSED;
-    this.onclose?.();
+    this.onclose?.({ code });
   }
 }
 MockWebSocket.CONNECTING = 0;
@@ -37,6 +44,8 @@ function readyEvent() {
 
 describe("createAdminRealtimeSocket", () => {
   beforeEach(() => {
+    vi.clearAllMocks();
+    apiRequest.mockResolvedValue({});
     vi.useFakeTimers();
     MockWebSocket.instances = [];
     vi.stubGlobal("WebSocket", MockWebSocket);
@@ -70,34 +79,86 @@ describe("createAdminRealtimeSocket", () => {
     expect(onEvent).toHaveBeenCalledTimes(1);
   });
 
-  it("reconnects on an unexpected close with capped exponential backoff", () => {
+  it("reconnects on an unexpected close with capped exponential backoff", async () => {
     createAdminRealtimeSocket({ onEvent: vi.fn() });
     expect(MockWebSocket.instances).toHaveLength(1);
 
     MockWebSocket.instances[0].simulateServerClose();
     expect(MockWebSocket.instances).toHaveLength(1); // not yet -- backoff pending
-    vi.advanceTimersByTime(999);
+    await vi.advanceTimersByTimeAsync(999);
     expect(MockWebSocket.instances).toHaveLength(1);
-    vi.advanceTimersByTime(1);
+    await vi.advanceTimersByTimeAsync(1);
     expect(MockWebSocket.instances).toHaveLength(2); // 1s step
 
     MockWebSocket.instances[1].simulateServerClose();
-    vi.advanceTimersByTime(1999);
+    await vi.advanceTimersByTimeAsync(1999);
     expect(MockWebSocket.instances).toHaveLength(2);
-    vi.advanceTimersByTime(1);
+    await vi.advanceTimersByTimeAsync(1);
     expect(MockWebSocket.instances).toHaveLength(3); // 2s step
   });
 
-  it("resets backoff to the first step after connection.ready", () => {
+  it("resets backoff to the first step after connection.ready", async () => {
     createAdminRealtimeSocket({ onEvent: vi.fn() });
     MockWebSocket.instances[0].simulateServerClose();
-    vi.advanceTimersByTime(1000); // reconnect #2, still at the 1s step
+    await vi.advanceTimersByTimeAsync(1000); // reconnect #2, still at the 1s step
     MockWebSocket.instances[1].simulateMessage(readyEvent());
     MockWebSocket.instances[1].simulateServerClose();
-    vi.advanceTimersByTime(999);
+    await vi.advanceTimersByTimeAsync(999);
     expect(MockWebSocket.instances).toHaveLength(2);
-    vi.advanceTimersByTime(1);
+    await vi.advanceTimersByTimeAsync(1);
     expect(MockWebSocket.instances).toHaveLength(3); // back to the 1s step, not 2s
+  });
+
+  it.each([4001, 1006])(
+    "idle expiry stops reconnect and invokes reauthentication (%s)",
+    async (code) => {
+      const onAuthExpired = vi.fn();
+      apiRequest.mockRejectedValue({ status: 401 });
+      createAdminRealtimeSocket({ onEvent: vi.fn(), onAuthExpired });
+      MockWebSocket.instances[0].simulateServerClose(code);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(onAuthExpired).toHaveBeenCalledOnce();
+      expect(MockWebSocket.instances).toHaveLength(1);
+      if (code === 1006)
+        expect(apiRequest).toHaveBeenCalledWith(
+          "/api/admin/auth/session",
+          expect.objectContaining(PASSIVE_REQUEST)
+        );
+      else expect(apiRequest).not.toHaveBeenCalled();
+    }
+  );
+
+  it("network failure of a passive session check keeps reconnect enabled", async () => {
+    apiRequest.mockRejectedValue(new TypeError("Network unavailable"));
+    const onAuthExpired = vi.fn();
+    const handle = createAdminRealtimeSocket({
+      onEvent: vi.fn(),
+      onAuthExpired,
+    });
+    MockWebSocket.instances[0].simulateServerClose();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(MockWebSocket.instances).toHaveLength(2);
+    expect(onAuthExpired).not.toHaveBeenCalled();
+    handle.close();
+  });
+
+  it("a slow session check does not delay reconnect and a later 401 stops it", async () => {
+    let reject;
+    apiRequest.mockReturnValue(
+      new Promise((_resolve, fail) => {
+        reject = fail;
+      })
+    );
+    const onAuthExpired = vi.fn();
+    createAdminRealtimeSocket({ onEvent: vi.fn(), onAuthExpired });
+    MockWebSocket.instances[0].simulateServerClose();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(MockWebSocket.instances).toHaveLength(2);
+    reject({ status: 401 });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(onAuthExpired).toHaveBeenCalledOnce();
+    expect(MockWebSocket.instances).toHaveLength(2);
+    expect(MockWebSocket.instances[1].readyState).toBe(MockWebSocket.CLOSED);
   });
 
   it("close() prevents any further reconnect even after the pending close fires", () => {

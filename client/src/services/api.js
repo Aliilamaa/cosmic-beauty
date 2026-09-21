@@ -1,4 +1,5 @@
 const API_URL = import.meta.env.VITE_API_URL;
+export const PASSIVE_REQUEST = { headers: { "X-Session-Activity": "passive" } };
 
 let csrfToken = null;
 

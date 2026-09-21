@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import AdminIcon from "../components/AdminIcon.jsx";
 import BackToOverviewLink from "../components/BackToOverviewLink.jsx";
 import { useRealtime } from "../hooks/useRealtime.js";
+import { PASSIVE_REQUEST } from "../services/api.js";
 import * as revenueApi from "../services/adminRevenueApi.js";
 import { formatLocalDateTime } from "../utils/dateTime.js";
 import { formatDisplayOrderNumber } from "../utils/orderDisplay.js";
@@ -229,6 +230,8 @@ export default function AdminRevenuePage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
+  const [backgroundRevision, setBackgroundRevision] = useState(0);
+  const lastInteractiveRequest = useRef(null);
   const sequence = useRef(0);
   const errorRef = useRef(null);
   const resultsRef = useRef(null);
@@ -237,7 +240,10 @@ export default function AdminRevenuePage() {
 
   // Admin-only event -- Staff never receive it.
   useEffect(
-    () => subscribe("revenue.updated", () => setRetry((count) => count + 1)),
+    () =>
+      subscribe("revenue.updated", () =>
+        setBackgroundRevision((count) => count + 1)
+      ),
     [subscribe]
   );
 
@@ -255,12 +261,18 @@ export default function AdminRevenuePage() {
         if (isCurrent()) target.current?.focus();
       });
 
+    const interactiveKey = JSON.stringify([requestedMonth, page, retry]);
+    const passive = lastInteractiveRequest.current === interactiveKey;
+    lastInteractiveRequest.current = interactiveKey;
     revenueApi
-      .getMonthlyRevenue({
-        month: requestedMonth || undefined,
-        page,
-        limit: LIMIT,
-      })
+      .getMonthlyRevenue(
+        {
+          month: requestedMonth || undefined,
+          page,
+          limit: LIMIT,
+        },
+        passive ? PASSIVE_REQUEST : undefined
+      )
       .then(
         (response) => {
           if (!isCurrent()) return;
@@ -282,7 +294,7 @@ export default function AdminRevenuePage() {
       .finally(() => {
         if (isCurrent()) setLoading(false);
       });
-  }, [requestedMonth, page, retry]);
+  }, [requestedMonth, page, retry, backgroundRevision]);
 
   const period = data?.period ?? null;
   const summary = data?.summary ?? null;

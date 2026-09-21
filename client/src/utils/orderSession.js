@@ -39,7 +39,6 @@ function canonicalIntent(intent) {
       email: intent.customer.email,
       address: intent.customer.address,
       area: intent.customer.area,
-      notes: intent.customer.notes,
     },
     deliveryArea: intent.deliveryArea,
     paymentMethod: intent.paymentMethod,

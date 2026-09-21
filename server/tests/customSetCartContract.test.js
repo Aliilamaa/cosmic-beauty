@@ -8,7 +8,6 @@ const customer = {
   email: "a@example.test",
   address: "Street",
   area: "Beirut",
-  notes: "",
 };
 const groupA = "11111111-1111-4111-8111-111111111111";
 const groupB = "22222222-2222-4222-8222-222222222222";

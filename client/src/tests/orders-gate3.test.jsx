@@ -7,6 +7,9 @@ import AdminOrdersPage from "../pages/AdminOrdersPage.jsx";
 import StorefrontOrderConfirmationPage from "../pages/StorefrontOrderConfirmationPage.jsx";
 import { CartProvider } from "../context/CartContext.jsx";
 import { AuthContext } from "../hooks/useAuth.js";
+import { RealtimeContext } from "../hooks/useRealtime.js";
+import { ToastContext } from "../hooks/useToast.js";
+import { PASSIVE_REQUEST } from "../services/api.js";
 import * as ordersApi from "../services/adminOrdersApi.js";
 import * as storefrontApi from "../services/storefrontApi.js";
 import {
@@ -234,7 +237,13 @@ describe("Orders Gate 3 — Order detail", () => {
     expect(
       await screen.findByText(/No further action is available/i)
     ).toBeInTheDocument();
-    for (const name of ["Deny", "Cancel Order", "Mark Delivered", "Mark Paid", "Confirm"])
+    for (const name of [
+      "Deny",
+      "Cancel Order",
+      "Mark Delivered",
+      "Mark Paid",
+      "Confirm",
+    ])
       expect(screen.queryByRole("button", { name })).toBeNull();
   });
 
@@ -247,6 +256,267 @@ describe("Orders Gate 3 — Order detail", () => {
       await screen.findByRole("button", { name: "Mark Paid" })
     ).toHaveClass("secondary");
     expect(screen.queryByRole("button", { name: /Mark Delivered/ })).toBeNull();
+  });
+});
+
+/* The server broadcasts order.updated to every admin connection, including
+   the actor who just made the change -- so a mutation's own reload can race
+   a realtime-triggered reload for the same Order. mutationPending is already
+   true for the whole mutation-plus-its-own-reload window (see mutate()), so
+   the realtime subscription suppresses a push for this Order during exactly
+   that window: the mutation's own load() is authoritative there, and a
+   passive reload it would have triggered is redundant with it. Outside that
+   window -- before a mutation starts, or after it settles -- a push reloads
+   normally, same as any other page. */
+describe("Orders Gate 3 — post-action refresh race", () => {
+  const placedOrder = { ...order, status: "placed", version: 1 };
+  const placedDetail = { ...detail, order: placedOrder };
+  const confirmedOrder = { ...placedOrder, status: "confirmed", version: 2 };
+  const confirmedDetail = { ...detail, order: confirmedOrder };
+
+  function fakeRealtime() {
+    const handlers = new Map();
+    return {
+      subscribe(type, handler) {
+        handlers.set(type, handler);
+        return () => handlers.delete(type);
+      },
+      fire(type, event) {
+        handlers.get(type)?.(event);
+      },
+    };
+  }
+
+  function renderDetailWith(realtime, showToast) {
+    return render(
+      <AuthContext.Provider value={{ user: { role: "admin" }, loading: false }}>
+        <ToastContext.Provider value={{ showToast }}>
+          <RealtimeContext.Provider value={realtime}>
+            <MemoryRouter initialEntries={[`/admin/orders/${order.id}`]}>
+              <Routes>
+                <Route
+                  path="/admin/orders/:id"
+                  element={<AdminOrderDetailPage />}
+                />
+              </Routes>
+            </MemoryRouter>
+          </RealtimeContext.Provider>
+        </ToastContext.Provider>
+      </AuthContext.Provider>
+    );
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    ordersApi.updateOrderStatus.mockResolvedValue({ order: confirmedOrder });
+  });
+
+  it("suppresses a self-generated realtime push during the mutation's own reload -- success toast, no false warning", async () => {
+    const user = userEvent.setup();
+    const showToast = vi.fn();
+    const realtime = fakeRealtime();
+    let resolveMutationReload;
+    ordersApi.getOrder
+      .mockResolvedValueOnce(placedDetail) // initial page load
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveMutationReload = () => resolve(confirmedDetail);
+          })
+      ); // mutate()'s own reload, held open while the push fires
+
+    renderDetailWith(realtime, showToast);
+    await user.click(await screen.findByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(ordersApi.getOrder).toHaveBeenCalledTimes(2));
+
+    // The mutation's own action broadcasts order.updated for this same
+    // Order back to the acting client while mutate()'s own load() is still
+    // in flight -- mutationPending is still true, so this must be a no-op,
+    // not a third fetch racing the authoritative one.
+    realtime.fire("order.updated", { entityId: order.id });
+    await Promise.resolve();
+    expect(ordersApi.getOrder).toHaveBeenCalledTimes(2);
+
+    resolveMutationReload();
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith(
+        expect.objectContaining({ tone: "success" })
+      )
+    );
+    expect(showToast).not.toHaveBeenCalledWith(
+      expect.objectContaining({ tone: "warning" })
+    );
+    expect(ordersApi.getOrder).toHaveBeenCalledTimes(2);
+  });
+
+  it("still warns when the mutation's own follow-up GET genuinely fails", async () => {
+    const user = userEvent.setup();
+    const showToast = vi.fn();
+    const realtime = fakeRealtime();
+    ordersApi.getOrder
+      .mockResolvedValueOnce(placedDetail) // initial page load
+      .mockRejectedValueOnce(new Error("Network error")); // mutate()'s own reload fails
+
+    renderDetailWith(realtime, showToast);
+    await user.click(await screen.findByRole("button", { name: "Confirm" }));
+
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tone: "warning",
+          message: expect.stringContaining("latest data couldn't be loaded"),
+        })
+      )
+    );
+    expect(showToast).not.toHaveBeenCalledWith(
+      expect.objectContaining({ tone: "success" })
+    );
+  });
+
+  it("still reloads on a realtime push while no local mutation is running", async () => {
+    const showToast = vi.fn();
+    const realtime = fakeRealtime();
+    ordersApi.getOrder
+      .mockResolvedValueOnce(placedDetail) // initial page load
+      .mockResolvedValueOnce(confirmedDetail); // passive realtime reload
+
+    renderDetailWith(realtime, showToast);
+    await screen.findByRole("button", { name: "Confirm" });
+    await waitFor(() => expect(ordersApi.getOrder).toHaveBeenCalledTimes(1));
+
+    // No mutation in flight -- mutationPending is false -- so the push
+    // reloads exactly as it always has.
+    realtime.fire("order.updated", { entityId: order.id });
+    await waitFor(() => expect(ordersApi.getOrder).toHaveBeenCalledTimes(2));
+    expect(ordersApi.getOrder).toHaveBeenLastCalledWith(
+      order.id,
+      PASSIVE_REQUEST
+    );
+    expect(
+      await screen.findByRole("button", { name: "Mark Out for delivery" })
+    ).toBeInTheDocument();
+  });
+
+  it("resumes normal realtime reloads once the mutation has settled", async () => {
+    const user = userEvent.setup();
+    const showToast = vi.fn();
+    const realtime = fakeRealtime();
+    const laterDetail = {
+      ...detail,
+      order: { ...confirmedOrder, version: 3 },
+    };
+    ordersApi.getOrder
+      .mockResolvedValueOnce(placedDetail) // initial page load
+      .mockResolvedValueOnce(confirmedDetail) // mutate()'s own reload
+      .mockResolvedValueOnce(laterDetail); // a later, unrelated passive reload
+
+    renderDetailWith(realtime, showToast);
+    await user.click(await screen.findByRole("button", { name: "Confirm" }));
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith(
+        expect.objectContaining({ tone: "success" })
+      )
+    );
+    expect(ordersApi.getOrder).toHaveBeenCalledTimes(2);
+
+    // mutationPending has settled back to false -- a push now must reload
+    // normally, exactly like the no-mutation-running case.
+    realtime.fire("order.updated", { entityId: order.id });
+    await waitFor(() => expect(ordersApi.getOrder).toHaveBeenCalledTimes(3));
+    expect(ordersApi.getOrder).toHaveBeenLastCalledWith(
+      order.id,
+      PASSIVE_REQUEST
+    );
+  });
+});
+
+/* Batch 1: Delivery Failed and the internal Returned Stock action. Delivery
+   Failed is a fulfilment transition like any other; Returned Stock is
+   deliberately not -- it must never touch order.status. */
+describe("Orders Gate 4 — Delivery Failed and Returned Stock", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    ordersApi.updateOrderStatus.mockResolvedValue({ order });
+    ordersApi.confirmReturnedStock.mockResolvedValue({ order });
+  });
+
+  it("offers Delivery Failed alongside Mark Delivered while out for delivery", async () => {
+    const user = userEvent.setup();
+    renderDetail("admin");
+    await user.click(
+      await screen.findByRole("button", { name: "Delivery Failed" })
+    );
+    const dialog = screen.getByRole("dialog");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Delivery Failed" })
+    );
+    await waitFor(() =>
+      expect(ordersApi.updateOrderStatus).toHaveBeenCalledWith(order.id, {
+        expectedVersion: 3,
+        status: "delivery_failed",
+      })
+    );
+  });
+
+  it("offers Confirm Returned Stock only while inventory still needs it, and it disappears once resolved", async () => {
+    const user = userEvent.setup();
+    const failedDelivery = {
+      ...detail,
+      order: {
+        ...order,
+        status: "delivery_failed",
+        inventoryStatus: "deducted",
+      },
+    };
+    ordersApi.getOrder.mockResolvedValueOnce(failedDelivery).mockResolvedValue({
+      ...detail,
+      order: {
+        ...order,
+        status: "delivery_failed",
+        inventoryStatus: "restocked",
+        version: 4,
+      },
+    });
+    render(
+      <AuthContext.Provider value={{ user: { role: "admin" }, loading: false }}>
+        <MemoryRouter initialEntries={[`/admin/orders/${order.id}`]}>
+          <Routes>
+            <Route
+              path="/admin/orders/:id"
+              element={<AdminOrderDetailPage />}
+            />
+          </Routes>
+        </MemoryRouter>
+      </AuthContext.Provider>
+    );
+    // Delivery Failed is customer-facing and terminal: no Mark Delivered,
+    // no Cancel Order, and the customer's status never implies stock moved.
+    expect(
+      await screen.findByRole("button", { name: "Confirm Returned Stock" })
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Mark Delivered" })).toBeNull();
+    expect(screen.getByText(/Internal/i)).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: "Confirm Returned Stock" })
+    );
+    await user.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Confirm Returned Stock",
+      })
+    );
+    await waitFor(() =>
+      expect(ordersApi.confirmReturnedStock).toHaveBeenCalledWith(order.id, {
+        expectedVersion: 3,
+      })
+    );
+    // The status shown to the customer never changes...
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Confirm Returned Stock" })
+      ).toBeNull()
+    );
+    expect(screen.getAllByText("Delivery failed").length).toBeGreaterThan(0);
   });
 });
 
@@ -275,9 +545,9 @@ describe("Orders Gate 3 — COD Refund action", () => {
     // Every state the server would accept.
     for (const status of ["delivered", "denied"]) {
       const view = renderDetail("admin", paidOrder({ status }));
-      expect(
-        await screen.findByRole("button", { name: "Refund" })
-      ).toHaveClass("secondary");
+      expect(await screen.findByRole("button", { name: "Refund" })).toHaveClass(
+        "secondary"
+      );
       view.unmount();
     }
 
@@ -319,12 +589,16 @@ describe("Orders Gate 3 — COD Refund action", () => {
     expect(dialog).toHaveTextContent(/refunds the full USD 30\.00 payment/i);
     expect(dialog).toHaveTextContent(order.trackingId);
     expect(dialog).toHaveTextContent(/cannot be undone/i);
+    // Refund is financial, not fulfilment: it must never claim a fake
+    // Delivered -> Refunded status move.
+    expect(dialog).toHaveTextContent(/fulfilment status stays Delivered/i);
+    expect(dialog).not.toHaveTextContent(/order and its payment will both/i);
     // Nothing about the money is the Admin's to choose.
     expect(within(dialog).queryByRole("textbox")).toBeNull();
     expect(within(dialog).queryByRole("spinbutton")).toBeNull();
-    expect(within(dialog).getByRole("button", { name: "Refund Order" })).toHaveClass(
-      "danger"
-    );
+    expect(
+      within(dialog).getByRole("button", { name: "Refund Order" })
+    ).toHaveClass("danger");
 
     // Cancelling must leave the payment exactly as it was.
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
@@ -409,7 +683,10 @@ describe("Orders Gate 3 — COD Refund action", () => {
 });
 
 describe("Orders Gate 3 — Cancel Order dialog pending behavior", () => {
-  const confirmedOrder = { ...detail, order: { ...order, status: "confirmed" } };
+  const confirmedOrder = {
+    ...detail,
+    order: { ...order, status: "confirmed" },
+  };
 
   beforeEach(() => {
     vi.clearAllMocks();

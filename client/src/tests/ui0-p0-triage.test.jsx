@@ -126,6 +126,9 @@ beforeEach(() => {
   localStorage.clear();
   document.title = "";
   storefrontApi.getLanding.mockResolvedValue(LANDING);
+  storefrontApi.getPolicyContent.mockImplementation(async (slug) => ({
+    policy: { slug, version: 1 },
+  }));
   storefrontApi.validateCart.mockResolvedValue(cartResponse);
   storefrontApi.validateCheckout.mockResolvedValue(checkoutResponse);
 });
@@ -512,10 +515,7 @@ describe("P0-4 revalidation keeps the last valid summary", () => {
     // The first response is what authorises a further unit at all, so it
     // settles before the basket is touched; the request the click starts is
     // the one left in flight to land stale.
-    storefrontApi.validateCart.mockResolvedValueOnce({
-      ...cartResponse,
-      items: [{ ...row, remainingQuantity: 4 }],
-    });
+    storefrontApi.validateCart.mockResolvedValueOnce(cartResponse);
     renderRoute(<StorefrontCartPage />, { path: "/cart", entries: ["/cart"] });
     expect(await screen.findByText("Moon Serum")).toBeVisible();
 
@@ -527,32 +527,24 @@ describe("P0-4 revalidation keeps the last valid summary", () => {
     await waitFor(() =>
       expect(storefrontApi.validateCart).toHaveBeenCalledTimes(2)
     );
-    const fresh = {
-      items: [
-        {
-          ...row,
-          effectiveQuantity: 3,
-          remainingQuantity: 2,
-          lineTotalCents: 6000,
-        },
-      ],
-      subtotalCents: 6000,
-      allPurchasable: true,
-    };
-    storefrontApi.validateCart.mockResolvedValue(fresh);
+    storefrontApi.validateCart.mockResolvedValue(cartResponse);
     await user.click(
-      screen.getByRole("button", { name: /Increase .*quantity/i })
+      screen.getByRole("button", { name: /Decrease .*quantity/i })
     );
     await waitFor(() =>
       expect(storefrontApi.validateCart).toHaveBeenCalledTimes(3)
     );
     const subtotal = () =>
       document.querySelector(".storefront-cart-summary strong").textContent;
-    await waitFor(() => expect(subtotal()).toBe("USD 60.00"));
+    await waitFor(() => expect(subtotal()).toBe("USD 30.00"));
 
     // The first request finally answers for the superseded basket.
-    stale.resolve(cartResponse);
+    stale.resolve({
+      ...cartResponse,
+      items: [{ ...row, effectiveQuantity: 2, lineTotalCents: 6000 }],
+      subtotalCents: 6000,
+    });
     await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(subtotal()).toBe("USD 60.00");
+    expect(subtotal()).toBe("USD 30.00");
   });
 });

@@ -128,15 +128,27 @@ export function createAuthService({ pool, authConfig, rateLimitService }) {
     };
   }
 
-  async function authenticateSession(sessionToken) {
+  async function authenticateSession(sessionToken, { passive = false } = {}) {
     if (!sessionToken) return null;
     const result = await pool.query(
-      `UPDATE admin_sessions AS session SET last_seen_at = now()
+      passive
+        ? `SELECT session.id AS session_id, session.expires_at,
+                  admin_user.id, admin_user.name, admin_user.username,
+                  admin_user.email, admin_user.role
+           FROM admin_sessions AS session
+           JOIN admin_users AS admin_user ON session.user_id = admin_user.id
+           WHERE session.token_hash = $1
+             AND session.revoked_at IS NULL
+             AND session.expires_at > now()
+             AND session.last_seen_at > now() - interval '30 minutes'
+             AND admin_user.is_active`
+        : `UPDATE admin_sessions AS session SET last_seen_at = now()
        FROM admin_users AS admin_user
        WHERE session.token_hash = $1
          AND session.user_id = admin_user.id
          AND session.revoked_at IS NULL
          AND session.expires_at > now()
+         AND session.last_seen_at > now() - interval '30 minutes'
          AND admin_user.is_active
        RETURNING session.id AS session_id, session.expires_at,
          admin_user.id, admin_user.name, admin_user.username,
@@ -170,6 +182,7 @@ export function createAuthService({ pool, authConfig, rateLimitService }) {
        WHERE session.id = $1
          AND session.revoked_at IS NULL
          AND session.expires_at > now()
+         AND session.last_seen_at > now() - interval '30 minutes'
          AND admin_user.is_active`,
       [sessionId]
     );

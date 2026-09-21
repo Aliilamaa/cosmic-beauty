@@ -21,31 +21,54 @@ const ORDER_TIME_ZONE = "Asia/Beirut";
 // payment Transaction. Stated once so the dashboard cannot drift from it.
 const COD_AWAITING_PAYMENT_SQL =
   "payment_method='cash_on_delivery' AND payment_status='pending' AND status='delivered'";
-// refunded is reachable only from the two settled states, and only through
-// refundOrder: updateStatus still refuses it, because a refund that did not
-// also write its ledger row would be a claim that money moved when none did.
-// Deny is retired for new Orders: a Placed or dispatched Order can no longer
-// be refused this way. Cancellation replaces it, reachable only from
-// `confirmed` -- before dispatch, and (per updatePayment's own guard) always
-// unpaid, so there is never money to reverse. `denied` stays a legal source
-// state so a historical denied Order can still be refunded; nothing can
-// transition INTO it any more. `cancelled` is terminal: no refund action
-// exists for it because a pre-payment cancellation is not a financial event.
+// Every value here is a FULFILMENT state -- where the goods are. Refund is not
+// one of them: it is a financial event, recorded on payment_status and in the
+// ledger, and it leaves the fulfilment story alone. An Order that was
+// delivered and later refunded was still delivered, and both the Admin list
+// and Track Order keep saying so.
+//
+// `refunded` therefore has no entry as a TARGET anywhere below. It survives as
+// a KEY only because historical rows still carry it as their order status:
+// migration 014 allowed it, refundOrder used to write it, and those Orders
+// must keep loading and rendering. Nothing can enter that state any more.
+//
+// Cancellation is available before dispatch only -- from `placed` and
+// `confirmed`, where (per updatePayment's own guard) the Order is always
+// unpaid, so there is never money to reverse. Once the goods are with the
+// courier the answer is Delivery Failed, not Cancel: the stock is out of the
+// building and cannot be credited back until someone confirms it physically
+// returned. Delivered is likewise not cancellable -- that is a Refund.
+//
+// Deny is retired. Nothing transitions INTO `denied` any more and no code
+// here knows how to; it stays a legal SOURCE state only so a historical
+// denied Order can still be refunded.
+//
+// `delivery_failed` is terminal as a customer-facing status. The stock it
+// still holds is released by confirmReturnedStock, an internal inventory
+// action that leaves the status alone.
 const TRANSITIONS = Object.freeze({
-  placed: new Set(["confirmed"]),
+  placed: new Set(["confirmed", "cancelled"]),
   confirmed: new Set(["out_for_delivery", "cancelled"]),
-  out_for_delivery: new Set(["delivered"]),
-  delivered: new Set(["refunded"]),
-  denied: new Set(["refunded"]),
+  out_for_delivery: new Set(["delivered", "delivery_failed"]),
+  delivered: new Set(),
+  delivery_failed: new Set(),
   cancelled: new Set(),
+  // Legacy-only source states. Both are terminal and unreachable; they are
+  // listed so an Order already sitting in one is recognised rather than
+  // treated as an unknown status.
+  denied: new Set(),
   refunded: new Set(),
 });
+// Which Orders a Refund may be issued against. This is deliberately NOT read
+// out of TRANSITIONS: refunding does not move an Order between fulfilment
+// states, so its eligibility is its own rule. `denied` is here for the legacy
+// Orders that were settled that way before Deny was retired.
+const REFUNDABLE_STATUSES = new Set(["delivered", "denied"]);
 // Refunding a Whish payment means asking Whish to return the money. Until that
 // provider integration exists, only cash the business physically holds can be
 // given back, so a Whish refund is refused rather than recorded as if it had
 // happened.
 const REFUNDABLE_METHODS = new Set(["cash_on_delivery"]);
-
 function publicError(status, message, code, details) {
   const error = new AppError(status, message, code);
   if (details) error.details = details;
@@ -457,12 +480,15 @@ async function insertOrderRow(client, values) {
     await client.query("SAVEPOINT order_tracking_retry");
     try {
       const result = await client.query(
+        /* delivery_notes is deliberately not in this INSERT. The column stays
+           for the Orders that already carry a note; a new Order simply leaves
+           it NULL, which is what dropping the field from Checkout means. */
         `INSERT INTO orders
           (id,tracking_id,idempotency_key,request_fingerprint,payment_method,
            customer_name,customer_phone,customer_email,delivery_address,
-           delivery_area_text,delivery_notes,delivery_area,delivery_fee_cents,
+           delivery_area_text,delivery_area,delivery_fee_cents,
            subtotal_cents,total_cents)
-         VALUES($1,$2,$3,$4,'cash_on_delivery',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+         VALUES($1,$2,$3,$4,'cash_on_delivery',$5,$6,$7,$8,$9,$10,$11,$12,$13)
          RETURNING tracking_id,order_number,placed_at`,
         [
           values.id,
@@ -474,7 +500,6 @@ async function insertOrderRow(client, values) {
           values.customer.email,
           values.customer.address,
           values.customer.area,
-          values.customer.notes || null,
           values.deliveryArea,
           values.deliveryFee,
           values.subtotal,
@@ -557,6 +582,103 @@ async function deductInventory(client, orderId, demands) {
   return updates;
 }
 
+/**
+ * The one path that credits an Order's deducted stock back. Cancellation,
+ * Returned Stock after a failed delivery, and Refund all reverse the same
+ * allocations, so the "exactly once" rule lives here rather than being
+ * restated (and eventually mis-stated) three times: an allocation already
+ * marked `restocked` is skipped, which makes a second call a no-op instead
+ * of a double credit. Callers supply only the inventory source name and
+ * whatever precondition their own action requires.
+ *
+ * `requiredState` is the caller's assertion about where the stock should be
+ * before it moves -- 'deducted' for Cancel and Returned Stock, which both
+ * act on an Order whose goods were never consumed. Refund passes none: it
+ * may reverse a consumed (delivered) Order or one already restocked through
+ * the legacy deny path, and must simply not double-credit either.
+ */
+async function restockOrderAllocations(
+  client,
+  orderId,
+  { source, actorUserId, requiredState = null }
+) {
+  const allocations = await client.query(
+    `SELECT allocation.*,
+            COALESCE(allocation.product_id,variant.product_id) catalog_product_id
+       FROM order_inventory_allocations allocation
+       LEFT JOIN product_variants variant ON variant.id=allocation.variant_id
+      WHERE allocation.order_id=$1
+      ORDER BY allocation.sellable_kind_snapshot,
+               COALESCE(allocation.product_id,allocation.variant_id),allocation.id
+      FOR UPDATE OF allocation`,
+    [orderId]
+  );
+  if (
+    requiredState &&
+    allocations.rows.some((row) => row.state !== requiredState)
+  )
+    throw publicError(
+      409,
+      "Order inventory was already resolved.",
+      "ORDER_INVENTORY_RESOLVED"
+    );
+  const updates = [];
+  for (const allocation of allocations.rows) {
+    if (allocation.state === "restocked") continue;
+    const ownerId = allocation.product_id ?? allocation.variant_id;
+    const simple = allocation.sellable_kind_snapshot === "simple";
+    const level = await client.query(
+      simple
+        ? "SELECT on_hand_quantity,reserved_quantity,available_quantity FROM simple_inventory_levels WHERE product_id=$1 FOR UPDATE"
+        : "SELECT on_hand_quantity,reserved_quantity,available_quantity FROM inventory_levels WHERE variant_id=$1 FOR UPDATE",
+      [ownerId]
+    );
+    if (!level.rowCount) throw new Error("Order inventory owner is missing");
+    const before = level.rows[0];
+    const after = before.on_hand_quantity + allocation.quantity;
+    const historyId = createId();
+    await client.query(
+      `INSERT INTO inventory_history
+        (id,request_id,product_id,variant_id,on_hand_before,on_hand_change,on_hand_after,
+         reserved_before,reserved_change,reserved_after,available_before,available_after,
+         source,reason,source_reference_type,source_reference_id,actor_user_id)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,0,$8,$9,$10,$11,$11,'order',$12,$13)`,
+      [
+        historyId,
+        createId(),
+        allocation.product_id,
+        allocation.variant_id,
+        before.on_hand_quantity,
+        allocation.quantity,
+        after,
+        before.reserved_quantity,
+        before.available_quantity,
+        after - before.reserved_quantity,
+        source,
+        orderId,
+        actorUserId,
+      ]
+    );
+    const inventoryUpdate = await client.query(
+      simple
+        ? "UPDATE simple_inventory_levels SET on_hand_quantity=$2,last_history_id=$3,version=version+1,updated_at=now(),updated_by_user_id=$4 WHERE product_id=$1 RETURNING version"
+        : "UPDATE inventory_levels SET on_hand_quantity=$2,last_history_id=$3,version=version+1,updated_at=now(),updated_by_user_id=$4 WHERE variant_id=$1 RETURNING version",
+      [ownerId, after, historyId, actorUserId]
+    );
+    updates.push({
+      sellableId: ownerId,
+      productId: allocation.catalog_product_id,
+      sku: allocation.sku_snapshot,
+      version: inventoryUpdate.rows[0].version,
+    });
+    await client.query(
+      "UPDATE order_inventory_allocations SET state='restocked',reversal_history_id=$2,updated_at=now() WHERE id=$1",
+      [allocation.id, historyId]
+    );
+  }
+  return updates;
+}
+
 function mapAdminOrder(row) {
   return {
     id: row.id,
@@ -572,6 +694,8 @@ function mapAdminOrder(row) {
       email: row.customer_email,
       address: row.delivery_address,
       area: row.delivery_area_text,
+      // Read-only, for the Orders that predate the field being withdrawn from
+      // Checkout. Nothing writes it any more.
       notes: row.delivery_notes ?? "",
     },
     deliveryArea: row.delivery_area,
@@ -671,7 +795,7 @@ export function createOrderService({
     await orderRateLimitService.recordAttempt(rateIdentity);
     const client = await pool.connect();
     try {
-      await client.query("BEGIN");
+      await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
       const resolved = await resolveProducts(client, intent.items);
       const lockedReplay = await existingIdempotency(
         client,
@@ -1025,8 +1149,9 @@ export function createOrderService({
         "Invalid Order status request.",
         "INVALID_ORDER_STATUS"
       );
-    // A refund is a financial event, not a status edit: it must create the
-    // Transaction that reverses the payment, which only refundOrder does.
+    // A refund is a financial event, not a fulfilment status at all. It is
+    // refused here with a message that says where the action actually lives,
+    // rather than falling through to a generic illegal-transition error.
     if (input.status === "refunded")
       throw publicError(
         409,
@@ -1055,104 +1180,24 @@ export function createOrderService({
           "That Order status transition is not allowed.",
           "INVALID_ORDER_TRANSITION"
         );
-      // Denying an Order the customer has already paid for would settle it
-      // while the business still holds their money, with nothing recording
-      // that it is owed back. The denial is refused until the payment can
-      // actually be reversed. No COD Order can reach this state (COD is only
-      // marked Paid once delivered, which is not deniable); it is the guard
-      // that stands between a paid Whish Order and stranded customer money.
-      if (input.status === "denied" && order.payment_status === "paid")
-        throw publicError(
-          409,
-          REFUNDABLE_METHODS.has(order.payment_method)
-            ? "Refund this paid Order before denying it."
-            : "This paid Order cannot be denied until its payment can be refunded.",
-          "REFUND_REQUIRED_BEFORE_DENIAL"
-        );
       let inventoryStatus = order.inventory_status;
-      const inventoryUpdates = [];
-      // Cancellation reuses the Deny reversal mechanics exactly -- same
-      // guard, same locking, same restock math -- under a new inventory
-      // source name, so a report can distinguish "returned because denied"
-      // from "returned because cancelled" without inspecting the order.
-      if (input.status === "denied" || input.status === "cancelled") {
-        const inventorySource =
-          input.status === "denied"
-            ? "order_denial_return"
-            : "order_cancellation_return";
-        const allocations = await client.query(
-          `SELECT allocation.*,
-                  COALESCE(allocation.product_id,variant.product_id) catalog_product_id
-             FROM order_inventory_allocations allocation
-             LEFT JOIN product_variants variant ON variant.id=allocation.variant_id
-            WHERE allocation.order_id=$1
-            ORDER BY allocation.sellable_kind_snapshot,
-                     COALESCE(allocation.product_id,allocation.variant_id),allocation.id
-            FOR UPDATE OF allocation`,
-          [id]
-        );
-        if (
-          inventoryStatus !== "deducted" ||
-          allocations.rows.some((row) => row.state !== "deducted")
-        )
+      let inventoryUpdates = [];
+      // Cancelling is the one status change that credits stock back, and it
+      // does so here because a cancelled Order's goods never left: there is
+      // nothing to wait for. A failed delivery is the opposite case and is
+      // handled by confirmReturnedStock, not here.
+      if (input.status === "cancelled") {
+        if (inventoryStatus !== "deducted")
           throw publicError(
             409,
             "Order inventory was already resolved.",
             "ORDER_INVENTORY_RESOLVED"
           );
-        for (const allocation of allocations.rows) {
-          const ownerId = allocation.product_id ?? allocation.variant_id;
-          const simple = allocation.sellable_kind_snapshot === "simple";
-          const level = await client.query(
-            simple
-              ? "SELECT on_hand_quantity,reserved_quantity,available_quantity FROM simple_inventory_levels WHERE product_id=$1 FOR UPDATE"
-              : "SELECT on_hand_quantity,reserved_quantity,available_quantity FROM inventory_levels WHERE variant_id=$1 FOR UPDATE",
-            [ownerId]
-          );
-          if (!level.rowCount)
-            throw new Error("Order inventory owner is missing");
-          const before = level.rows[0];
-          const after = before.on_hand_quantity + allocation.quantity;
-          const historyId = createId();
-          await client.query(
-            `INSERT INTO inventory_history
-              (id,request_id,product_id,variant_id,on_hand_before,on_hand_change,on_hand_after,
-               reserved_before,reserved_change,reserved_after,available_before,available_after,
-               source,reason,source_reference_type,source_reference_id,actor_user_id)
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,0,$8,$9,$10,$11,$11,'order',$12,$13)`,
-            [
-              historyId,
-              createId(),
-              allocation.product_id,
-              allocation.variant_id,
-              before.on_hand_quantity,
-              allocation.quantity,
-              after,
-              before.reserved_quantity,
-              before.available_quantity,
-              after - before.reserved_quantity,
-              inventorySource,
-              id,
-              actorUserId,
-            ]
-          );
-          const inventoryUpdate = await client.query(
-            simple
-              ? "UPDATE simple_inventory_levels SET on_hand_quantity=$2,last_history_id=$3,version=version+1,updated_at=now(),updated_by_user_id=$4 WHERE product_id=$1 RETURNING version"
-              : "UPDATE inventory_levels SET on_hand_quantity=$2,last_history_id=$3,version=version+1,updated_at=now(),updated_by_user_id=$4 WHERE variant_id=$1 RETURNING version",
-            [ownerId, after, historyId, actorUserId]
-          );
-          inventoryUpdates.push({
-            sellableId: ownerId,
-            productId: allocation.catalog_product_id,
-            sku: allocation.sku_snapshot,
-            version: inventoryUpdate.rows[0].version,
-          });
-          await client.query(
-            "UPDATE order_inventory_allocations SET state='restocked',reversal_history_id=$2,updated_at=now() WHERE id=$1",
-            [allocation.id, historyId]
-          );
-        }
+        inventoryUpdates = await restockOrderAllocations(client, id, {
+          source: "order_cancellation_return",
+          actorUserId,
+          requiredState: "deducted",
+        });
         inventoryStatus = "restocked";
       } else if (input.status === "delivered") {
         await client.query(
@@ -1162,8 +1207,9 @@ export function createOrderService({
         inventoryStatus = "consumed";
       }
       const updated = await client.query(
+        // denied_at is deliberately absent: nothing writes it any more. The
+        // column and its historical values stay untouched.
         `UPDATE orders SET status=$2::varchar,inventory_status=$3::varchar,version=version+1,updated_at=now(),
-           denied_at=CASE WHEN $2::varchar='denied' THEN now() ELSE denied_at END,
            cancelled_at=CASE WHEN $2::varchar='cancelled' THEN now() ELSE cancelled_at END,
            delivered_at=CASE WHEN $2::varchar='delivered' THEN now() ELSE delivered_at END,
            inventory_restocked_at=CASE WHEN $3::varchar='restocked' THEN now() ELSE inventory_restocked_at END
@@ -1189,6 +1235,23 @@ export function createOrderService({
         targetId: id,
         metadata: { trackingId: order.tracking_id },
       });
+      // Queued inside the Order's own transaction, so the customer is told an
+      // Order was cancelled only if it actually was -- a rollback takes the
+      // queue row with it, and the worker never sees an uncommitted message.
+      // The deduplication key makes a retried cancellation reuse the existing
+      // row rather than send a second notice.
+      if (input.status === "cancelled")
+        await emailDeliveryService.enqueue(client, {
+          messageType: "customer_order_cancelled",
+          recipientEmail: order.customer_email,
+          templateData: {
+            recipientName: order.customer_name,
+            orderReference: order.tracking_id,
+          },
+          deduplicationKey: `order-cancelled/${id}`,
+          sourceReferenceType: "order",
+          sourceReferenceId: id,
+        });
       const changedProductIds = await affectedProductIds(
         client,
         inventoryUpdates
@@ -1370,7 +1433,7 @@ export function createOrderService({
           "Refunding this payment method is not available yet.",
           "REFUND_PROVIDER_UNAVAILABLE"
         );
-      if (!TRANSITIONS[order.status]?.has("refunded"))
+      if (!REFUNDABLE_STATUSES.has(order.status))
         throw publicError(
           409,
           "This Order can be refunded only once it is delivered or denied.",
@@ -1399,8 +1462,23 @@ export function createOrderService({
           "This Order was already refunded.",
           "ORDER_ALREADY_REFUNDED"
         );
+      // A refunded Order's goods come back to the shelf. This runs before the
+      // Order row moves so both land in the one transaction that also writes
+      // the ledger: if any part fails, the rollback leaves stock, ledger and
+      // Order exactly as they were. A legacy denied Order was already
+      // restocked at denial time and is skipped rather than credited twice.
+      const inventoryUpdates = await restockOrderAllocations(client, id, {
+        source: "refund_return",
+        actorUserId,
+      });
+      // `status` is deliberately untouched. A refunded Order keeps the
+      // fulfilment state it actually reached -- a delivered Order that was
+      // refunded was still delivered, and the Admin list and Track Order both
+      // keep saying so. The refund lives on payment_status and in the ledger.
       const updated = await client.query(
-        `UPDATE orders SET payment_status='refunded',status='refunded',
+        `UPDATE orders SET payment_status='refunded',
+           inventory_status='restocked',
+           inventory_restocked_at=COALESCE(inventory_restocked_at,now()),
            version=version+1,updated_at=now() WHERE id=$1 RETURNING *`,
         [id]
       );
@@ -1424,22 +1502,13 @@ export function createOrderService({
           actorUserId,
         ]
       );
-      // Both transitions are recorded: the money moved and the Order settled.
+      // One event, because one thing changed: the money came back. There is no
+      // order_status row here -- writing a fulfilment transition that did not
+      // happen is what put `refunded` on the Order in the first place.
       await client.query(
         `INSERT INTO order_status_history(id,order_id,event_type,from_value,to_value,reason,actor_user_id)
          VALUES($1,$2,'payment_status','paid','refunded',$3,$4)`,
         [createId(), id, input.reason?.trim() || null, actorUserId]
-      );
-      await client.query(
-        `INSERT INTO order_status_history(id,order_id,event_type,from_value,to_value,reason,actor_user_id)
-         VALUES($1,$2,'order_status',$3,'refunded',$4,$5)`,
-        [
-          createId(),
-          id,
-          order.status,
-          input.reason?.trim() || null,
-          actorUserId,
-        ]
       );
       await recordAudit(client, {
         actorUserId,
@@ -1448,6 +1517,26 @@ export function createOrderService({
         targetId: id,
         metadata: { trackingId: order.tracking_id },
       });
+      // The amount comes from the payment row that was actually reversed, so
+      // the customer is never quoted a figure the ledger does not hold. Same
+      // transactional queueing as cancellation: committed with the refund or
+      // not at all, and deduplicated so a retry cannot send twice.
+      await emailDeliveryService.enqueue(client, {
+        messageType: "customer_refund_completed",
+        recipientEmail: order.customer_email,
+        templateData: {
+          recipientName: order.customer_name,
+          orderReference: order.tracking_id,
+          refundSummary: `Amount refunded: ${usd(original.amount_cents)}.`,
+        },
+        deduplicationKey: `refund-completed/${id}`,
+        sourceReferenceType: "order",
+        sourceReferenceId: id,
+      });
+      const changedProductIds = await affectedProductIds(
+        client,
+        inventoryUpdates
+      );
       await client.query("COMMIT");
       publishCommittedEvents(() => {
         realtimePublisher.publishAdmin("order.updated", {
@@ -1458,6 +1547,104 @@ export function createOrderService({
           entityId: transactionId,
         });
         realtimePublisher.publishAdmin("revenue.updated", { entityId: id });
+        publishInventoryChanges(inventoryUpdates, changedProductIds);
+      });
+      return { order: mapAdminOrder(updated.rows[0]) };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  // The internal counterpart to Delivery Failed. A failed delivery leaves the
+  // goods with the courier, not on the shelf, so the status change alone must
+  // not credit stock back -- an Admin confirms here that the items physically
+  // returned, and only then does the inventory move. The Order's status is
+  // untouched: Returned Stock is an inventory fact, not a customer state,
+  // which is why it writes an `inventory_status` history event rather than an
+  // `order_status` one and never appears on the customer's tracking timeline.
+  async function confirmReturnedStock(id, input, actorUserId) {
+    if (!UUID_PATTERN.test(id))
+      throw publicError(404, "Order not found", "NOT_FOUND");
+    if (
+      !input ||
+      Object.keys(input).some(
+        (key) => !["expectedVersion", "reason"].includes(key)
+      ) ||
+      !Number.isInteger(input.expectedVersion) ||
+      (input.reason !== undefined &&
+        (typeof input.reason !== "string" || input.reason.trim().length > 500))
+    )
+      throw publicError(
+        400,
+        "Invalid Returned Stock request.",
+        "INVALID_RETURNED_STOCK"
+      );
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const current = await client.query(
+        "SELECT * FROM orders WHERE id=$1 FOR UPDATE",
+        [id]
+      );
+      if (!current.rowCount)
+        throw publicError(404, "Order not found", "NOT_FOUND");
+      const order = current.rows[0];
+      if (order.version !== input.expectedVersion)
+        throw publicError(
+          409,
+          "The Order changed. Reload and try again.",
+          "ORDER_CONFLICT"
+        );
+      if (order.status !== "delivery_failed")
+        throw publicError(
+          409,
+          "Returned Stock applies only to an Order whose delivery failed.",
+          "INVALID_RETURNED_STOCK"
+        );
+      // The once-only guard. A second confirmation finds the Order already
+      // restocked and is refused here, before any inventory row is touched.
+      if (order.inventory_status !== "deducted")
+        throw publicError(
+          409,
+          "Order inventory was already resolved.",
+          "ORDER_INVENTORY_RESOLVED"
+        );
+      const inventoryUpdates = await restockOrderAllocations(client, id, {
+        source: "failed_delivery_return",
+        actorUserId,
+        requiredState: "deducted",
+      });
+      const updated = await client.query(
+        `UPDATE orders SET inventory_status='restocked',inventory_restocked_at=now(),
+           version=version+1,updated_at=now() WHERE id=$1 RETURNING *`,
+        [id]
+      );
+      await client.query(
+        `INSERT INTO order_status_history(id,order_id,event_type,from_value,to_value,reason,actor_user_id)
+         VALUES($1,$2,'inventory_status','deducted','restocked',$3,$4)`,
+        [createId(), id, input.reason?.trim() || null, actorUserId]
+      );
+      await recordAudit(client, {
+        actorUserId,
+        action: "order.returned_stock",
+        targetType: "order",
+        targetId: id,
+        metadata: { trackingId: order.tracking_id },
+      });
+      const changedProductIds = await affectedProductIds(
+        client,
+        inventoryUpdates
+      );
+      await client.query("COMMIT");
+      publishCommittedEvents(() => {
+        realtimePublisher.publishAdmin("order.updated", {
+          entityId: id,
+          version: updated.rows[0].version,
+        });
+        publishInventoryChanges(inventoryUpdates, changedProductIds);
       });
       return { order: mapAdminOrder(updated.rows[0]) };
     } catch (error) {
@@ -1531,6 +1718,7 @@ export function createOrderService({
     updateStatus,
     updatePayment,
     refundOrder,
+    confirmReturnedStock,
     getOverviewCounts,
   };
 }

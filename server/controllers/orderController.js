@@ -67,6 +67,19 @@ export function createAdminOrderController({ orderService }) {
         next(error);
       }
     },
+    async returnedStock(request, response, next) {
+      try {
+        response.json(
+          await orderService.confirmReturnedStock(
+            request.params.id,
+            request.body,
+            request.adminUser.id
+          )
+        );
+      } catch (error) {
+        next(error);
+      }
+    },
     async refund(request, response, next) {
       try {
         response.json(

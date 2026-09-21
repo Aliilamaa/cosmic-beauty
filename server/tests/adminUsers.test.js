@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import bcrypt from "bcryptjs";
 import { authorizeRoles } from "../middleware/authorizeRoles.js";
 import { createAdminUserController } from "../controllers/adminUserController.js";
 import { createAdminUserService } from "../services/adminUserService.js";
+import express from "express";
+import { createAdminUserRoutes } from "../routes/adminUserRoutes.js";
+import { errorHandler } from "../middleware/errorHandler.js";
 
 test("Admin-only middleware accepts Admin and rejects Staff", () => {
   const middleware = authorizeRoles("admin");
@@ -46,42 +48,69 @@ test("user creation validates username before opening a transaction", async () =
   assert.equal(connected, false);
 });
 
-test("normal Staff creation does not require transactional email", async () => {
-  const queries = [];
+/* Inverted from the old direct-password model. Creation now depends on the
+   setup email, and that is the point: an account must never exist that
+   nobody can claim. The refusal lands before any transaction opens. */
+test("user creation refuses before the database when transactional email is off", async () => {
+  let connected = false;
   const service = createAdminUserService({
     pool: {
       async connect() {
-        return {
-          async query(sql, parameters) {
-            queries.push({ sql, parameters });
-            return { rows: [], rowCount: 1 };
-          },
-          release() {},
-        };
+        connected = true;
+        throw new Error("The database must not be reached");
       },
     },
     clientUrl: "http://localhost:5173",
     authConfig: { passwordTokenTtlMilliseconds: 60_000, bcryptCost: 4 },
   });
-  const result = await service.createUser({
-    name: "Synthetic Staff",
-    username: "synthetic.staff",
-    email: "staff@example.test",
-    role: "staff",
-    actorUserId: "actor-user",
-    password: "ValidPassword123",
-    confirmPassword: "ValidPassword123",
-  });
-  assert.equal(result.message, "Staff account created.");
-  assert.equal(
-    queries.some(({ sql }) => sql.includes("admin_password_tokens")),
-    false
+  await assert.rejects(
+    service.createUser({
+      name: "Synthetic Staff",
+      username: "synthetic.staff",
+      email: "staff@example.test",
+      role: "staff",
+      actorUserId: "actor-user",
+    }),
+    (error) => error.status === 503 && error.code === "EMAIL_UNAVAILABLE"
   );
+  assert.equal(connected, false);
 });
 
-test("normal user creation is Staff-only and rejects Admin role requests", async () => {
+test("an Admin account can now be created, and the role is validated", async () => {
+  const created = [];
+  const service = () =>
+    createAdminUserService({
+      pool: {
+        async connect() {
+          return {
+            async query(sql, parameters) {
+              if (sql.includes("INSERT INTO admin_users"))
+                created.push(parameters[4]);
+              return { rows: [], rowCount: 1 };
+            },
+            release() {},
+          };
+        },
+      },
+      clientUrl: "http://localhost:5173",
+      authConfig: { passwordTokenTtlMilliseconds: 60_000, bcryptCost: 4 },
+      emailDeliveryService: { enqueue: async () => ({}) },
+    });
+
+  for (const role of ["admin", "staff"]) {
+    await service().createUser({
+      name: "Synthetic Person",
+      username: `synthetic.${role}`,
+      email: `${role}@example.test`,
+      role,
+      actorUserId: "actor-user",
+    });
+  }
+  assert.deepEqual(created, ["admin", "staff"]);
+
+  // Anything outside the two roles is refused before a connection is opened.
   let connected = false;
-  const service = createAdminUserService({
+  const strict = createAdminUserService({
     pool: {
       async connect() {
         connected = true;
@@ -92,23 +121,23 @@ test("normal user creation is Staff-only and rejects Admin role requests", async
     authConfig: { passwordTokenTtlMilliseconds: 60_000 },
   });
   await assert.rejects(
-    service.createUser({ role: "admin" }),
-    (error) => error.status === 403 && error.code === "ADMIN_ROLE_RESERVED"
-  );
-  await assert.rejects(
-    service.changeRole({ role: "staff" }),
-    (error) => error.status === 409 && error.code === "USER_ROLE_IMMUTABLE"
+    strict.createUser({
+      name: "Synthetic Person",
+      username: "synthetic.person",
+      email: "person@example.test",
+      role: "superuser",
+      actorUserId: "actor",
+    }),
+    (error) => error.status === 422 && error.code === "VALIDATION_ERROR"
   );
   assert.equal(connected, false);
 });
 
-test("user creation stores canonical username and retains email", async () => {
+test("user creation stores canonical username, retains email, and sets no password", async () => {
   const queries = [];
   const client = {
     async query(sql, parameters) {
       queries.push({ sql, parameters });
-      if (sql.includes("SELECT EXISTS(SELECT 1 FROM admin_users)"))
-        return { rows: [{ value: false }], rowCount: 1 };
       return { rows: [], rowCount: 1 };
     },
     release() {},
@@ -117,6 +146,7 @@ test("user creation stores canonical username and retains email", async () => {
     pool: { connect: async () => client },
     clientUrl: "http://localhost:5173",
     authConfig: { passwordTokenTtlMilliseconds: 60_000, bcryptCost: 4 },
+    emailDeliveryService: { enqueue: async () => ({}) },
   });
   const result = await service.createUser({
     name: "Synthetic Staff",
@@ -124,8 +154,6 @@ test("user creation stores canonical username and retains email", async () => {
     email: " STAFF@Example.Test ",
     role: "staff",
     actorUserId: "actor-user",
-    password: "ValidPassword123",
-    confirmPassword: "ValidPassword123",
   });
   const insert = queries.find(({ sql }) =>
     sql.includes("INSERT INTO admin_users")
@@ -134,15 +162,21 @@ test("user creation stores canonical username and retains email", async () => {
   assert.equal(insert.parameters[3], "staff@example.test");
   assert.equal(result.user.username, "team.member");
   assert.equal(result.user.email, "staff@example.test");
-  assert.equal(result.setupUrl, undefined);
-  assert.equal(result.message, "Staff account created.");
+
+  // No password column is written at all, and the account starts pending.
+  assert.equal(insert.sql.includes("password_hash"), false);
+  assert.equal(result.user.passwordSetAt, null);
   assert.equal(result.user.isActive, true);
-  assert.ok(result.user.passwordSetAt);
+
+  // A setup token is issued instead, and its URL is never returned to the
+  // caller -- it only ever reaches the owner's inbox.
   assert.equal(
-    await bcrypt.compare("ValidPassword123", insert.parameters[4]),
+    queries.some(({ sql }) => sql.includes("admin_password_tokens")),
     true
   );
-  assert.equal(JSON.stringify(result).includes("ValidPassword123"), false);
+  assert.equal(result.setupUrl, undefined);
+  assert.equal(JSON.stringify(result).includes("http"), false);
+  assert.equal(result.message, "Account created and setup email queued.");
 });
 
 test("bootstrap refuses before database access when transactional email is disabled", async () => {
@@ -597,8 +631,8 @@ test("emergency reactivation types a null actor as UUID", async () => {
     async query(sql, parameters) {
       queries.push({ sql, parameters });
       if (sql === "BEGIN" || sql === "COMMIT") return { rowCount: 0 };
-      if (sql.includes("SELECT role FROM admin_users")) {
-        return { rows: [{ role: "admin" }], rowCount: 1 };
+      if (sql.includes("FROM admin_users WHERE id = $1 FOR UPDATE")) {
+        return { rows: [{ role: "admin", is_active: false }], rowCount: 1 };
       }
       if (sql.includes("UPDATE admin_users SET is_active")) {
         return { rows: [recoveredUser], rowCount: 1 };
@@ -638,141 +672,217 @@ test("emergency reactivation types a null actor as UUID", async () => {
   assert.equal(audit.parameters[2], "admin_user.reactivated");
 });
 
-test("normal APIs cannot deactivate the Admin account", async () => {
-  const client = {
-    async query(sql) {
-      if (sql === "BEGIN" || sql === "ROLLBACK") return { rowCount: 0 };
-      if (sql.includes("SELECT role FROM admin_users"))
-        return { rows: [{ role: "admin" }], rowCount: 1 };
-      throw new Error(`Unexpected query: ${sql}`);
-    },
-    release() {},
+/* The final-Admin rule, at the service boundary. The database trigger from
+   migration 001 is the real guarantee; this is what turns it into a 409 the
+   UI can explain instead of a raised plpgsql exception. */
+function finalAdminPool({ otherActiveAdmins = 0, target }) {
+  const queries = [];
+  return {
+    queries,
+    connect: async () => ({
+      async query(sql, parameters) {
+        queries.push({ sql, parameters });
+        if (/^(BEGIN|COMMIT|ROLLBACK)/.test(sql))
+          return { rowCount: 0, rows: [] };
+        if (sql.includes("FROM admin_users WHERE id = $1 FOR UPDATE"))
+          return { rows: [target], rowCount: 1 };
+        if (sql.includes("AND is_active LIMIT 1"))
+          return {
+            rows: Array.from({ length: otherActiveAdmins }, () => ({
+              value: 1,
+            })),
+            rowCount: otherActiveAdmins,
+          };
+        return { rows: [target], rowCount: 1 };
+      },
+      release() {},
+    }),
   };
-  const service = createAdminUserService({
-    pool: { connect: async () => client },
+}
+
+const userService = (pool) =>
+  createAdminUserService({
+    pool,
     clientUrl: "http://localhost:5173",
     authConfig: { passwordTokenTtlMilliseconds: 60_000, bcryptCost: 4 },
   });
-  await assert.rejects(
-    service.setActive({
-      userId: "33333333-3333-4333-8333-333333333333",
-      isActive: false,
-      actorUserId: "admin-user",
-    }),
-    (error) => error.code === "ADMIN_ACCOUNT_PROTECTED"
-  );
+
+const TARGET_ID = "33333333-3333-4333-8333-333333333333";
+
+test("the last active Admin cannot be deactivated or demoted", async () => {
+  for (const call of [
+    (service) =>
+      service.setActive({
+        userId: TARGET_ID,
+        isActive: false,
+        actorUserId: "admin-user",
+      }),
+    (service) =>
+      service.changeRole({
+        userId: TARGET_ID,
+        role: "staff",
+        actorUserId: "admin-user",
+      }),
+  ]) {
+    const pool = finalAdminPool({
+      otherActiveAdmins: 0,
+      target: { id: TARGET_ID, role: "admin", is_active: true },
+    });
+    await assert.rejects(
+      call(userService(pool)),
+      (error) => error.status === 409 && error.code === "FINAL_ADMIN_PROTECTED"
+    );
+    // The advisory lock is taken before the count, so two concurrent
+    // demotions serialise here exactly as the trigger makes them serialise.
+    assert.equal(
+      pool.queries.some(({ sql }) => sql.includes("pg_advisory_xact_lock")),
+      true
+    );
+    assert.equal(
+      pool.queries.some(({ sql }) => sql.includes("UPDATE admin_users SET")),
+      false
+    );
+    assert.equal(pool.queries.at(-1).sql, "ROLLBACK");
+  }
 });
 
-test("setting a pending Staff password activates safely and invalidates setup state", async () => {
-  const queries = [];
-  const updatedUser = {
-    id: "pending-staff",
-    name: "Pending Staff",
-    username: "pending.staff",
-    email: "pending@example.test",
-    role: "staff",
-    is_active: true,
-    password_set_at: new Date(),
-  };
-  const client = {
-    async query(sql, parameters) {
-      queries.push({ sql, parameters });
-      if (sql === "BEGIN" || sql === "COMMIT") return { rowCount: 0 };
-      if (sql.includes("SELECT id, role, password_hash"))
-        return {
-          rows: [{ id: "pending-staff", role: "staff", password_hash: null }],
-          rowCount: 1,
-        };
-      if (sql.includes("UPDATE admin_password_tokens"))
-        return { rows: [{ id: "token-id" }], rowCount: 1 };
-      if (sql.includes("UPDATE admin_users"))
-        return { rows: [updatedUser], rowCount: 1 };
-      return { rows: [], rowCount: 1 };
-    },
-    release() {},
-  };
-  const service = createAdminUserService({
-    pool: { connect: async () => client },
-    clientUrl: "http://localhost:5173",
-    authConfig: { passwordTokenTtlMilliseconds: 60_000, bcryptCost: 4 },
+test("an Admin can be deactivated or demoted while another active Admin remains", async () => {
+  const deactivate = finalAdminPool({
+    otherActiveAdmins: 1,
+    target: { id: TARGET_ID, role: "admin", is_active: true },
   });
-  const result = await service.setPendingStaffPassword({
-    userId: "44444444-4444-4444-8444-444444444444",
-    password: "ValidPassword123",
-    confirmPassword: "ValidPassword123",
+  await userService(deactivate).setActive({
+    userId: TARGET_ID,
+    isActive: false,
     actorUserId: "admin-user",
   });
-  assert.equal(result.user, updatedUser);
-  const update = queries.find(({ sql }) =>
-    sql.includes("SET password_hash=$1")
-  );
-  assert.equal(
-    await bcrypt.compare("ValidPassword123", update.parameters[0]),
-    true
-  );
-  assert.match(update.sql, /is_active=true/);
-  assert.ok(queries.some(({ sql }) => sql.includes("payload_ciphertext=NULL")));
-  assert.ok(queries.some(({ sql }) => sql.includes("password_set_by_admin")));
-  assert.equal(JSON.stringify(queries).includes("ValidPassword123"), false);
-});
+  assert.equal(deactivate.queries.at(-1).sql, "COMMIT");
 
-test("pending password rejects mismatch before database access", async () => {
-  let connected = false;
-  const service = createAdminUserService({
-    pool: {
-      async connect() {
-        connected = true;
-        throw new Error("must not connect");
-      },
-    },
-    clientUrl: "http://localhost:5173",
-    authConfig: { passwordTokenTtlMilliseconds: 60_000, bcryptCost: 4 },
+  const demote = finalAdminPool({
+    otherActiveAdmins: 1,
+    target: { id: TARGET_ID, role: "admin", is_active: true },
   });
-  await assert.rejects(
-    service.setPendingStaffPassword({
-      userId: "44444444-4444-4444-8444-444444444444",
-      password: "ValidPassword123",
-      confirmPassword: "DifferentPass123",
-      actorUserId: "admin-user",
-    }),
-    (error) => error.code === "PASSWORD_CONFIRMATION_MISMATCH"
-  );
-  assert.equal(connected, false);
-});
-
-test("pending password cannot overwrite a concurrently configured account", async () => {
-  const queries = [];
-  const client = {
-    async query(sql) {
-      queries.push(sql);
-      if (sql === "BEGIN" || sql === "ROLLBACK") return { rowCount: 0 };
-      if (sql.includes("SELECT id, role, password_hash"))
-        return {
-          rows: [{ id: "staff-user", role: "staff", password_hash: "set" }],
-          rowCount: 1,
-        };
-      throw new Error(`Unexpected query: ${sql}`);
-    },
-    release() {},
-  };
-  const service = createAdminUserService({
-    pool: { connect: async () => client },
-    clientUrl: "http://localhost:5173",
-    authConfig: { passwordTokenTtlMilliseconds: 60_000, bcryptCost: 4 },
+  await userService(demote).changeRole({
+    userId: TARGET_ID,
+    role: "staff",
+    actorUserId: "admin-user",
   });
-  await assert.rejects(
-    service.setPendingStaffPassword({
-      userId: "55555555-5555-4555-8555-555555555555",
-      password: "ValidPassword123",
-      confirmPassword: "ValidPassword123",
-      actorUserId: "admin-user",
-    }),
-    (error) => error.code === "PASSWORD_ALREADY_SET"
+  const update = demote.queries.find(({ sql }) =>
+    sql.includes("UPDATE admin_users SET role")
   );
+  assert.equal(update.parameters[0], "staff");
+  // Sessions are NOT revoked: validateSession re-reads role per request, so
+  // the demotion already binds on the target's next action.
   assert.equal(
-    queries.some((sql) => sql.includes("UPDATE admin_users")),
+    demote.queries.some(({ sql }) => sql.includes("admin_sessions")),
     false
   );
+  assert.equal(demote.queries.at(-1).sql, "COMMIT");
+});
+
+test("promoting Staff to Admin needs no final-Admin check and is audited", async () => {
+  const pool = finalAdminPool({
+    otherActiveAdmins: 0,
+    target: { id: TARGET_ID, role: "staff", is_active: true },
+  });
+  await userService(pool).changeRole({
+    userId: TARGET_ID,
+    role: "admin",
+    actorUserId: "admin-user",
+  });
+  assert.equal(
+    pool.queries.some(({ sql }) => sql.includes("pg_advisory_xact_lock")),
+    false
+  );
+  const audit = pool.queries.find(({ sql }) =>
+    sql.includes("INSERT INTO audit_events")
+  );
+  assert.equal(audit.parameters[2], "admin_user.role_changed");
+  assert.deepEqual(audit.parameters[5], { from: "staff", to: "admin" });
+});
+
+test("an Admin cannot change or deactivate their own account", async () => {
+  const roleChange = finalAdminPool({
+    otherActiveAdmins: 5,
+    target: { id: TARGET_ID, role: "admin", is_active: true },
+  });
+  await assert.rejects(
+    userService(roleChange).changeRole({
+      userId: TARGET_ID,
+      role: "staff",
+      actorUserId: TARGET_ID,
+    }),
+    (error) =>
+      error.status === 409 && error.code === "ROLE_SELF_CHANGE_FORBIDDEN"
+  );
+  // Refused before a connection is even opened.
+  assert.deepEqual(roleChange.queries, []);
+
+  const deactivate = finalAdminPool({
+    otherActiveAdmins: 5,
+    target: { id: TARGET_ID, role: "admin", is_active: true },
+  });
+  await assert.rejects(
+    userService(deactivate).setActive({
+      userId: TARGET_ID,
+      isActive: false,
+      actorUserId: TARGET_ID,
+    }),
+    (error) =>
+      error.status === 409 && error.code === "SELF_DEACTIVATION_FORBIDDEN"
+  );
+  assert.equal(
+    deactivate.queries.some(({ sql }) =>
+      sql.includes("UPDATE admin_users SET")
+    ),
+    false
+  );
+});
+
+test("a redundant role change is refused rather than silently rewritten", async () => {
+  const pool = finalAdminPool({
+    otherActiveAdmins: 2,
+    target: { id: TARGET_ID, role: "staff", is_active: true },
+  });
+  await assert.rejects(
+    userService(pool).changeRole({
+      userId: TARGET_ID,
+      role: "staff",
+      actorUserId: "admin-user",
+    }),
+    (error) => error.status === 409 && error.code === "USER_ROLE_UNCHANGED"
+  );
+  assert.equal(
+    pool.queries.some(({ sql }) => sql.includes("UPDATE admin_users SET")),
+    false
+  );
+});
+
+test("role changes validate the role and the user id before any transaction", async () => {
+  let connected = false;
+  const service = userService({
+    async connect() {
+      connected = true;
+      throw new Error("must not connect");
+    },
+  });
+  await assert.rejects(
+    service.changeRole({
+      userId: TARGET_ID,
+      role: "superuser",
+      actorUserId: "actor",
+    }),
+    (error) => error.status === 422 && error.code === "VALIDATION_ERROR"
+  );
+  await assert.rejects(
+    service.changeRole({
+      userId: "not-a-uuid",
+      role: "admin",
+      actorUserId: "actor",
+    }),
+    (error) => error.status === 404
+  );
+  assert.equal(connected, false);
 });
 
 test("self username change clears the session cookie", async () => {
@@ -864,13 +974,6 @@ test("a malformed userId is rejected with a controlled 404 before any transactio
       service.setActive({
         userId: malformed,
         isActive: true,
-        actorUserId: "actor",
-      }),
-    () =>
-      service.setPendingStaffPassword({
-        userId: malformed,
-        password: "ValidPassword123",
-        confirmPassword: "ValidPassword123",
         actorUserId: "actor",
       }),
     () =>
@@ -993,4 +1096,124 @@ test("generatePasswordLink returns a url for a valid active user", async () => {
     actorUserId: "actor",
   });
   assert.match(result.url, /\/admin\/reset-password#token=/);
+});
+
+/* RBAC is enforced by the router, not by each handler, so it is asserted
+   against the real route table: every Users endpoint must sit behind the
+   Admin-only guard, and Staff must never reach one. */
+test("every Users route is Admin-only, including create and role change", async () => {
+  const seen = [];
+  const attempted = [];
+  const router = createAdminUserRoutes({
+    adminUserService: {
+      listUsers: async () => [],
+      createUser: async () => {
+        attempted.push("create");
+        return { user: {}, message: "" };
+      },
+      changeRole: async () => {
+        attempted.push("role");
+        return {};
+      },
+    },
+    authenticateAdmin: (request, _response, next) => {
+      request.adminUser = { id: "actor", role: request.get("X-Role") };
+      next();
+    },
+    csrfProtection: (_request, _response, next) => next(),
+    requireTrustedOrigin: (_request, _response, next) => next(),
+    authConfig: { cookieSecure: false, cookieSameSite: "lax" },
+  });
+  for (const layer of router.stack) {
+    if (layer.route)
+      seen.push(
+        `${Object.keys(layer.route.methods)[0].toUpperCase()} ${layer.route.path}`
+      );
+  }
+  // The create and role endpoints the UI needs actually exist.
+  assert.ok(seen.includes("POST /"));
+  assert.ok(seen.includes("PATCH /:id/role"));
+
+  const app = express();
+  app.use(express.json());
+  app.use("/api/admin/users", router);
+  app.use(errorHandler);
+  const server = await new Promise((resolve, reject) => {
+    const listener = app.listen(0, "127.0.0.1", () => resolve(listener));
+    listener.once("error", reject);
+  });
+  try {
+    const base = `http://127.0.0.1:${server.address().port}/api/admin/users`;
+    const calls = [
+      ["POST", base, { name: "n", username: "u", email: "e", role: "admin" }],
+      ["PATCH", `${base}/${TARGET_ID}/role`, { role: "admin" }],
+      ["GET", base, null],
+    ];
+    for (const [method, url, body] of calls) {
+      const staff = await fetch(url, {
+        method,
+        headers: { "X-Role": "staff", "Content-Type": "application/json" },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      assert.equal(staff.status, 403, `${method} ${url} must refuse Staff`);
+    }
+    // Staff never reached the service at all -- the guard is the router's.
+    assert.deepEqual(attempted, []);
+
+    // The same calls are accepted for an Admin.
+    const adminCreate = await fetch(base, {
+      method: "POST",
+      headers: { "X-Role": "admin", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "n",
+        username: "u",
+        email: "e",
+        role: "admin",
+      }),
+    });
+    assert.equal(adminCreate.status, 201);
+    assert.deepEqual(attempted, ["create"]);
+  } finally {
+    await new Promise((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve()))
+    );
+  }
+});
+
+/* The role the Admin picked must actually reach the service. A create that
+   silently downgraded every account to Staff would satisfy every other test
+   here while quietly making the feature a no-op. */
+test("the requested role is forwarded from the request body to the service", async () => {
+  const received = [];
+  const controller = createAdminUserController({
+    adminUserService: {
+      createUser: async (input) => {
+        received.push(input);
+        return { user: { id: "new" }, message: "Account created." };
+      },
+    },
+    authConfig: { cookieSecure: false, cookieSameSite: "lax" },
+  });
+  for (const role of ["admin", "staff"]) {
+    await controller.create(
+      {
+        body: { name: "N", username: "u", email: "e@example.test", role },
+        adminUser: { id: "actor-user" },
+      },
+      { status: () => ({ json: () => {} }) },
+      (error) => {
+        throw error;
+      }
+    );
+  }
+  assert.deepEqual(
+    received.map(({ role }) => role),
+    ["admin", "staff"]
+  );
+  assert.equal(received[0].actorUserId, "actor-user");
+  // No password is ever forwarded, whatever the client sends.
+  assert.equal(
+    received.some((input) => "password" in input),
+    false
+  );
 });

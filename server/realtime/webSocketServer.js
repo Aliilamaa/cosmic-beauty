@@ -8,6 +8,7 @@ export const ADMIN_REALTIME_PATH = "/api/admin/realtime";
 export const STOREFRONT_REALTIME_PATH = "/api/storefront/realtime";
 
 const CLOSE_POLICY_VIOLATION = 1008;
+const CLOSE_AUTH_EXPIRED = 4001;
 const HEARTBEAT_MILLISECONDS = 30_000;
 const MAX_INBOUND_PAYLOAD_BYTES = 1_024;
 
@@ -150,7 +151,7 @@ export function createRealtimeWebSocketServer({
         return;
       }
       const token = cookieValue(request.headers.cookie, sessionCookieName);
-      const session = await authenticateSession(token);
+      const session = await authenticateSession(token, { passive: true });
       // Shutdown may have begun while authentication was in flight.
       if (closing) {
         rejectUpgrade(socket, 503, "Service Unavailable");
@@ -176,7 +177,10 @@ export function createRealtimeWebSocketServer({
 
   async function refreshSession(socket, connection) {
     try {
-      if (!(connection.expiresAt > now())) throw new Error("Expired session");
+      if (!(connection.expiresAt > now())) {
+        socket.close(CLOSE_AUTH_EXPIRED, "Authentication required");
+        return null;
+      }
       const session = await validateSession(connection.sessionId);
       if (
         !session ||
@@ -184,8 +188,10 @@ export function createRealtimeWebSocketServer({
         session.user?.id !== connection.userId ||
         ![ADMIN_ROLES.ADMIN, ADMIN_ROLES.STAFF].includes(session.user.role) ||
         !(new Date(session.expiresAt) > now())
-      )
-        throw new Error("Invalid session");
+      ) {
+        socket.close(CLOSE_AUTH_EXPIRED, "Authentication required");
+        return null;
+      }
       connection.role = session.user.role;
       connection.expiresAt = new Date(session.expiresAt);
       return session;
@@ -246,7 +252,7 @@ export function createRealtimeWebSocketServer({
         socket.ping();
       }
       for (const [socket, connection] of adminConnections) {
-        if (!socket.isAlive || connection.expiresAt <= now()) {
+        if (!socket.isAlive) {
           socket.terminate();
           continue;
         }

@@ -13,6 +13,7 @@ import {
 import { processContentImage } from "../utils/imageProcessing.js";
 import { createContentService } from "../services/contentService.js";
 import { createStorefrontController } from "../controllers/storefrontController.js";
+import { createPublicContentController } from "../controllers/publicContentController.js";
 import { createContentImageService } from "../services/contentImageService.js";
 import { createContentImageCleanupService } from "../services/contentImageCleanupService.js";
 
@@ -261,6 +262,88 @@ test("Public policy reads expose only the approved projection", async () => {
     "createdAt",
   ]);
   assert.equal(JSON.stringify(policy).includes("private"), false);
+});
+
+test("Public policy links read the pinned immutable version, never the latest", async () => {
+  const queries = [];
+  const policy = {
+    slug: "terms",
+    version: 2,
+    title: "Terms",
+    body: "The text shown when consent was requested",
+    created_at: "2026-09-01T00:00:00.000Z",
+  };
+  const service = createContentService({
+    pool: {
+      async query(sql, values) {
+        queries.push({ sql, values });
+        return { rows: [policy], rowCount: 1 };
+      },
+    },
+  });
+  const controller = createPublicContentController({ contentService: service });
+  let payload;
+  const headers = {};
+  await controller.policy(
+    { params: { slug: "terms" }, query: { version: "2" } },
+    {
+      set(key, value) {
+        headers[key] = value;
+        return this;
+      },
+      json(value) {
+        payload = value;
+      },
+    },
+    (error) => {
+      throw error;
+    }
+  );
+  assert.equal(payload.policy.version, 2);
+  assert.equal(payload.policy.body, policy.body);
+  assert.deepEqual(queries[0].values, ["terms", 2]);
+  assert.match(queries[0].sql, /WHERE slug=\$1 AND version=\$2/);
+  assert.equal(headers["Cache-Control"], "no-store");
+});
+
+test("Public policy version pins reject malformed or unpublished versions without latest fallback", async () => {
+  const queries = [];
+  const service = createContentService({
+    pool: {
+      async query(sql, values) {
+        queries.push({ sql, values });
+        return { rows: [], rowCount: 0 };
+      },
+    },
+  });
+  for (const version of [
+    "",
+    "0",
+    "-1",
+    "1.5",
+    "1e2",
+    "01",
+    " 1",
+    "9007199254740992",
+    ["1"],
+    {},
+  ]) {
+    await assert.rejects(service.getPublicPolicy("terms", version), {
+      status: 404,
+      code: "CONTENT_POLICY_VERSION_NOT_FOUND",
+    });
+  }
+  assert.equal(queries.length, 0);
+  await assert.rejects(service.getPublicPolicy("terms", "99"), {
+    status: 404,
+    code: "CONTENT_POLICY_VERSION_NOT_FOUND",
+  });
+  assert.equal(queries.length, 1);
+  assert.deepEqual(queries[0].values, ["terms", 99]);
+  await assert.rejects(service.getPublicPolicy("terms"), {
+    status: 404,
+    code: "CONTENT_POLICY_UNPUBLISHED",
+  });
 });
 
 test("Competing first Homepage save becomes a deterministic content conflict", async () => {

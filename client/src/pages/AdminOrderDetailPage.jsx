@@ -5,6 +5,7 @@ import ConfirmActionDialog from "../components/ConfirmActionDialog.jsx";
 import OrderStatusBadge from "../components/OrderStatusBadge.jsx";
 import { useAuth } from "../hooks/useAuth.js";
 import { useRealtime } from "../hooks/useRealtime.js";
+import { PASSIVE_REQUEST } from "../services/api.js";
 import { ToastContext } from "../hooks/useToast.js";
 import * as ordersApi from "../services/adminOrdersApi.js";
 import { formatLocalDateTime } from "../utils/dateTime.js";
@@ -79,9 +80,18 @@ const HISTORY_TONE = {
 
 function historyLabel(event) {
   const payment = event.event_type === "payment_status";
-  const format = payment ? paymentStatusLabel : orderStatusLabel;
+  const inventory = event.event_type === "inventory_status";
+  const format = inventory
+    ? inventoryStatusLabel
+    : payment
+      ? paymentStatusLabel
+      : orderStatusLabel;
   return {
-    kind: payment ? "Payment" : "Order status",
+    kind: inventory
+      ? "Inventory (internal)"
+      : payment
+        ? "Payment"
+        : "Order status",
     from: event.from_value ? format(event.from_value) : "",
     to: format(event.to_value),
     tone: HISTORY_TONE[event.event_type]?.[event.to_value] ?? "is-plum",
@@ -105,27 +115,34 @@ export default function AdminOrderDetailPage() {
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [confirmDeliveryFailed, setConfirmDeliveryFailed] = useState(false);
+  const [confirmReturnStock, setConfirmReturnStock] = useState(false);
   const [confirmRefund, setConfirmRefund] = useState(false);
+  const [confirmProgress, setConfirmProgress] = useState(null);
+  const mutationPending = useRef(false);
   const request = useRef(0);
   const errorRef = useRef(null);
 
-  const load = useCallback(async () => {
-    const sequence = ++request.current;
-    setLoading(true);
-    try {
-      const response = await ordersApi.getOrder(id);
-      if (sequence !== request.current) return;
-      setDetail(response);
-      setError("");
-      return true;
-    } catch (requestError) {
-      if (sequence === request.current)
-        setError(requestError.message || "Order could not be loaded.");
-      return false;
-    } finally {
-      if (sequence === request.current) setLoading(false);
-    }
-  }, [id]);
+  const load = useCallback(
+    async (options) => {
+      const sequence = ++request.current;
+      setLoading(true);
+      try {
+        const response = await ordersApi.getOrder(id, options);
+        if (sequence !== request.current) return;
+        setDetail(response);
+        setError("");
+        return true;
+      } catch (requestError) {
+        if (sequence === request.current)
+          setError(requestError.message || "Order could not be loaded.");
+        return false;
+      } finally {
+        if (sequence === request.current) setLoading(false);
+      }
+    },
+    [id]
+  );
 
   useEffect(() => {
     const timer = window.setTimeout(() => void load(), 0);
@@ -137,11 +154,17 @@ export default function AdminOrderDetailPage() {
 
   // A push for this specific Order (matched by entityId) reloads it; the
   // event itself carries no data. A push for a different Order is ignored --
-  // this page never refetches on someone else's update.
+  // this page never refetches on someone else's update. While a local
+  // mutation is in flight (including its own post-mutation load()),
+  // mutationPending is already true for exactly that window, so a push is
+  // suppressed here rather than racing the mutation's own authoritative
+  // reload -- that reload already fetches the latest state, and normal
+  // passive reloads resume as soon as it (and mutationPending) settles.
   useEffect(
     () =>
       subscribe("order.updated", (event) => {
-        if (event.entityId === id) void load();
+        if (event.entityId === id && !mutationPending.current)
+          void load(PASSIVE_REQUEST);
       }),
     [subscribe, id, load]
   );
@@ -161,7 +184,8 @@ export default function AdminOrderDetailPage() {
      `action` is the verb phrase used when the mutation fails, written to
      read after "Couldn't". */
   async function mutate(work, successMessage, action = "update the Order") {
-    if (pending || !detail) return false;
+    if (mutationPending.current || !detail) return false;
+    mutationPending.current = true;
     const key = `order:${id}:mutate`;
     setPending(true);
     setError("");
@@ -199,6 +223,7 @@ export default function AdminOrderDetailPage() {
       }
       return false;
     } finally {
+      mutationPending.current = false;
       setPending(false);
     }
   }
@@ -228,10 +253,22 @@ export default function AdminOrderDetailPage() {
      exactly -- PATCH /orders/:id/status now allows admin+staff, while
      /payment and /refund still do not -- so the UI never offers an action
      the API would refuse. Deny is retired for new Orders: Cancel replaces
-     it, reachable only from `confirmed`, where an Order is always unpaid
-     and dispatch has not started. */
+     it, reachable from `placed` or `confirmed` -- before dispatch, where an
+     Order is always unpaid. Once it is out for delivery the answer to "it
+     didn't work out" is Delivery Failed, not Cancel. */
   const mayFulfil = isAdmin || user?.role === "staff";
-  const mayCancel = mayFulfil && order.status === "confirmed";
+  const mayCancel = mayFulfil && ["placed", "confirmed"].includes(order.status);
+  const mayMarkDeliveryFailed =
+    mayFulfil && order.status === "out_for_delivery";
+  /* Internal inventory action, not a fulfilment step: it never appears until
+     the courier has failed a delivery, and it disappears again the moment
+     its own reload reports the stock already restocked -- so a second click
+     is never possible, not even by racing the request twice. It does not
+     touch order.status; the customer's Order stays Delivery Failed. */
+  const mayReturnStock =
+    mayFulfil &&
+    order.status === "delivery_failed" &&
+    order.inventoryStatus === "deducted";
   const mayMarkPaid =
     isAdmin &&
     order.paymentMethod === "cash_on_delivery" &&
@@ -249,7 +286,12 @@ export default function AdminOrderDetailPage() {
     order.paymentStatus === "paid" &&
     ["delivered", "denied"].includes(order.status);
   const hasActions = Boolean(
-    (mayFulfil && next) || mayCancel || mayMarkPaid || mayRefund
+    (mayFulfil && next) ||
+    mayCancel ||
+    mayMarkDeliveryFailed ||
+    mayReturnStock ||
+    mayMarkPaid ||
+    mayRefund
   );
 
   return (
@@ -284,7 +326,8 @@ export default function AdminOrderDetailPage() {
               labeled, since support/lookup genuinely needs it -- not as a
               second competing "order name". */}
           <p className="admin-order-tracking-id">
-            Tracking ID: <span className="admin-id-chip">{order.trackingId}</span>
+            Tracking ID:{" "}
+            <span className="admin-id-chip">{order.trackingId}</span>
           </p>
           <p className="admin-order-placed">
             Placed{" "}
@@ -304,18 +347,40 @@ export default function AdminOrderDetailPage() {
                 type="button"
                 disabled={pending}
                 onClick={() =>
-                  mutate(
-                    (version) =>
-                      ordersApi.updateOrderStatus(id, {
-                        expectedVersion: version,
-                        status: next[0],
-                      }),
-                    `Order is now ${orderStatusLabel(next[0])}.`,
-                    `move this Order to ${orderStatusLabel(next[0])}`
-                  )
+                  next[0] !== "confirmed"
+                    ? setConfirmProgress(next[0])
+                    : mutate(
+                        (version) =>
+                          ordersApi.updateOrderStatus(id, {
+                            expectedVersion: version,
+                            status: next[0],
+                          }),
+                        `Order is now ${orderStatusLabel(next[0])}.`,
+                        `move this Order to ${orderStatusLabel(next[0])}`
+                      )
                 }
               >
                 {pending ? next[2] : next[1]}
+              </button>
+            ) : null}
+            {mayMarkDeliveryFailed ? (
+              <button
+                type="button"
+                className="secondary"
+                disabled={pending}
+                onClick={() => setConfirmDeliveryFailed(true)}
+              >
+                Delivery Failed
+              </button>
+            ) : null}
+            {mayReturnStock ? (
+              <button
+                type="button"
+                className="secondary"
+                disabled={pending}
+                onClick={() => setConfirmReturnStock(true)}
+              >
+                Confirm Returned Stock
               </button>
             ) : null}
             {mayMarkPaid ? (
@@ -323,17 +388,7 @@ export default function AdminOrderDetailPage() {
                 type="button"
                 className="secondary"
                 disabled={pending}
-                onClick={() =>
-                  mutate(
-                    (version) =>
-                      ordersApi.updateOrderPayment(id, {
-                        expectedVersion: version,
-                        status: "paid",
-                      }),
-                    "Payment marked Paid.",
-                    "mark this payment Paid"
-                  )
-                }
+                onClick={() => setConfirmProgress("paid")}
               >
                 {pending ? "Marking Paid…" : "Mark Paid"}
               </button>
@@ -364,7 +419,14 @@ export default function AdminOrderDetailPage() {
               </button>
             ) : null}
           </div>
-        ) : !hasActions && !isAdmin ? (
+        ) : null}
+        {mayReturnStock ? (
+          <p className="block-muted admin-order-internal-note">
+            Internal: confirms the stock physically came back. It does not
+            change the Order status shown to the customer.
+          </p>
+        ) : null}
+        {!hasActions && !isAdmin ? (
           /* Staff are no longer blanket read-only -- they drive fulfilment
              on the route above -- so this only ever appears once there is
              genuinely nothing left to do (e.g. a terminal Order), and its
@@ -616,6 +678,50 @@ export default function AdminOrderDetailPage() {
           <p className="admin-order-history-empty">No history available.</p>
         )}
       </section>
+      {confirmProgress ? (
+        <ConfirmActionDialog
+          title={
+            confirmProgress === "paid"
+              ? "Mark payment as paid?"
+              : `Mark ${orderStatusLabel(confirmProgress)}?`
+          }
+          message={
+            confirmProgress === "paid"
+              ? "Only confirm once the Cash on Delivery payment has been received. This records payment and cannot be undone here."
+              : confirmProgress === "delivered"
+                ? "Only confirm once the customer has received the Order. This finalizes its inventory and cannot be undone. Payment is recorded separately."
+                : "Only confirm once the Order has been dispatched. It can no longer be cancelled; an unsuccessful delivery must be marked Delivery Failed."
+          }
+          confirmLabel={
+            pending
+              ? "Updating…"
+              : confirmProgress === "paid"
+                ? "Mark Paid"
+                : `Mark ${orderStatusLabel(confirmProgress)}`
+          }
+          pending={pending}
+          onCancel={() => !pending && setConfirmProgress(null)}
+          onConfirm={async () => {
+            const payment = confirmProgress === "paid";
+            await mutate(
+              (version) =>
+                (payment
+                  ? ordersApi.updateOrderPayment
+                  : ordersApi.updateOrderStatus)(id, {
+                  expectedVersion: version,
+                  status: confirmProgress,
+                }),
+              payment
+                ? "Payment marked Paid."
+                : `Order is now ${orderStatusLabel(confirmProgress)}.`,
+              payment
+                ? "mark this payment Paid"
+                : `move this Order to ${orderStatusLabel(confirmProgress)}`
+            );
+            setConfirmProgress(null);
+          }}
+        />
+      ) : null}
       {confirmCancel ? (
         <ConfirmActionDialog
           title="Cancel this Order?"
@@ -641,6 +747,56 @@ export default function AdminOrderDetailPage() {
         />
       ) : null}
 
+      {confirmDeliveryFailed ? (
+        <ConfirmActionDialog
+          title="Mark this delivery as failed?"
+          message="The Order becomes terminal. Its stock stays out of inventory until Confirm Returned Stock is used once the items are physically back."
+          confirmLabel={pending ? "Marking…" : "Delivery Failed"}
+          danger
+          pending={pending}
+          reasonLabel="Reason (optional)"
+          onCancel={() => !pending && setConfirmDeliveryFailed(false)}
+          onConfirm={async (reason) => {
+            await mutate(
+              (version) =>
+                ordersApi.updateOrderStatus(id, {
+                  expectedVersion: version,
+                  status: "delivery_failed",
+                  ...(reason ? { reason } : {}),
+                }),
+              "Order marked Delivery failed.",
+              "mark this delivery failed"
+            );
+            setConfirmDeliveryFailed(false);
+          }}
+        />
+      ) : null}
+
+      {/* Internal inventory action: it never touches order.status, so its
+          own success message says only what actually changed. */}
+      {confirmReturnStock ? (
+        <ConfirmActionDialog
+          title="Confirm Returned Stock?"
+          message="Only confirm once the items have physically come back. This credits inventory and does not change the Order status shown to the customer."
+          confirmLabel={pending ? "Confirming…" : "Confirm Returned Stock"}
+          pending={pending}
+          reasonLabel="Reason (optional)"
+          onCancel={() => !pending && setConfirmReturnStock(false)}
+          onConfirm={async (reason) => {
+            await mutate(
+              (version) =>
+                ordersApi.confirmReturnedStock(id, {
+                  expectedVersion: version,
+                  ...(reason ? { reason } : {}),
+                }),
+              "Stock returned to inventory.",
+              "confirm returned stock"
+            );
+            setConfirmReturnStock(false);
+          }}
+        />
+      ) : null}
+
       {/* The amount is stated so "full refund" is a figure rather than a
           claim, and it is read from the Order the server returned -- there is
           no amount input, because the reversal is calculated from the payment
@@ -648,7 +804,7 @@ export default function AdminOrderDetailPage() {
       {confirmRefund ? (
         <ConfirmActionDialog
           title="Refund this Order?"
-          message={`This refunds the full ${money(order.totalCents)} payment for ${order.trackingId}. The Order and its payment will both show Refunded. This cannot be undone.`}
+          message={`This refunds the full ${money(order.totalCents)} payment for ${order.trackingId}. Its fulfilment status stays ${orderStatusLabel(order.status)}; only the payment will show Refunded. This cannot be undone.`}
           confirmLabel={pending ? "Refunding…" : "Refund Order"}
           danger
           pending={pending}

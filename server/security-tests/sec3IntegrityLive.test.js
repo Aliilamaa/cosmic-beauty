@@ -160,7 +160,6 @@ async function fixture() {
     email: `${marker}@example.test`,
     address: "SEC3 Main Street 10",
     area: "Beirut",
-    notes: "",
   };
   const productService = createCatalogProductService({ pool });
   const inventoryService = createInventoryService({ pool });
@@ -506,12 +505,53 @@ test(
           BigInt(revenueBefore.summary.refundCents),
         BigInt(before.order.subtotal_cents)
       );
-      assert.equal(after.order.status, "refunded");
+      // Refund leaves fulfilment unchanged: the Order keeps the fulfilment
+      // status it actually reached (orderService.js's refundOrder leaves
+      // `status` untouched by design), so it stays "delivered" here, never
+      // "refunded" -- only payment_status moves.
+      assert.equal(after.order.status, "delivered");
       assert.equal(after.order.payment_status, "refunded");
       assert.equal(after.order.version, before.order.version + 1);
-      assert.equal(after.history.length, before.history.length + 2);
-      assert.deepEqual(after.inventory, before.inventory);
-      assert.deepEqual(after.allocations, before.allocations);
+      // One new history row: refundOrder writes exactly one
+      // order_status_history entry (event_type='payment_status'). The
+      // losing concurrent attempt throws ORDER_CONFLICT before any INSERT
+      // and rolls back, so it contributes nothing.
+      assert.equal(after.history.length, before.history.length + 1);
+      // The delivered fixture returns its two units exactly once.
+      assert.equal(after.order.inventory_status, "restocked");
+      assert.ok(after.order.inventory_restocked_at);
+      const returned = after.inventory.history.filter(
+        (entry) => entry.source === "refund_return"
+      );
+      assert.equal(returned.length, 1);
+      assert.equal(returned[0].on_hand_change, 2);
+      assert.equal(returned[0].reserved_change, 0);
+      assert.equal(returned[0].source_reference_id, orderId);
+      assert.equal(returned[0].actor_user_id, actorId);
+      assert.deepEqual(
+        after.inventory.history.filter((entry) => entry.id !== returned[0].id),
+        before.inventory.history
+      );
+      assert.deepEqual(after.inventory.inventory, {
+        ...before.inventory.inventory,
+        on_hand_quantity: before.inventory.inventory.on_hand_quantity + 2,
+        available_quantity: before.inventory.inventory.available_quantity + 2,
+        version: before.inventory.inventory.version + 1,
+        last_history_id: returned[0].id,
+        updated_by_user_id: actorId,
+        updated_at: after.inventory.inventory.updated_at,
+      });
+      assert.equal(before.allocations.length, 1);
+      assert.equal(before.allocations[0].state, "consumed");
+      assert.deepEqual(after.allocations, [
+        {
+          ...before.allocations[0],
+          state: "restocked",
+          reversal_history_id: returned[0].id,
+          updated_at: after.allocations[0].updated_at,
+        },
+      ]);
+      assert.deepEqual(after.inventory.allocations, after.allocations);
       await assert.rejects(
         orderService.refundOrder(
           orderId,
@@ -533,21 +573,36 @@ test(
   liveOptions,
   () =>
     withSafeFailure(async () => {
-      const { orderId, productId, month } = await placeAndPay();
+      const { orderId, actorId, productId, month } = await placeAndPay();
       const before = await refundState(orderId, productId);
       const revenueBefore = await revenueService.getMonthlyRevenue({ month });
-      // The Order UPDATE has no actor FK. An absent actor fails the subsequent
-      // refund INSERT, proving the earlier payment/order mutation rolls back too.
+      const sentinel = new Error("SEC3 synthetic pre-commit refund failure");
+      const failingService = createOrderService({
+        pool: {
+          query: (sql, values) => pool.query(sql, values),
+          async connect() {
+            const client = await pool.connect();
+            return {
+              async query(sql, values) {
+                // All refund writes have completed on this client: restock,
+                // Order, ledger, payment history, audit and email queue.
+                // Throw before sending COMMIT; production rolls back this client.
+                if (sql === "COMMIT") throw sentinel;
+                return client.query(sql, values);
+              },
+              release: () => client.release(),
+            };
+          },
+        },
+        emailDeliveryService,
+      });
       await assert.rejects(
-        orderService.refundOrder(
+        failingService.refundOrder(
           orderId,
           { expectedVersion: before.order.version },
-          randomUUID()
+          actorId
         ),
-        (error) =>
-          error.code === "23503" &&
-          error.table === "transactions" &&
-          error.constraint === "transactions_actor_user_id_fkey"
+        (error) => error === sentinel
       );
       assert.deepEqual(await refundState(orderId, productId), before);
       assert.deepEqual(

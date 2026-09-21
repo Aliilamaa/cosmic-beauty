@@ -3,6 +3,7 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import BackToOverviewLink from "../components/BackToOverviewLink.jsx";
 import OrderStatusBadge from "../components/OrderStatusBadge.jsx";
 import { useRealtime } from "../hooks/useRealtime.js";
+import { PASSIVE_REQUEST } from "../services/api.js";
 import * as ordersApi from "../services/adminOrdersApi.js";
 import { formatLocalDateTime } from "../utils/dateTime.js";
 import { formatDisplayOrderNumber } from "../utils/orderDisplay.js";
@@ -40,6 +41,8 @@ export default function AdminOrdersPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
+  const [backgroundRevision, setBackgroundRevision] = useState(0);
+  const lastInteractiveRequest = useRef(null);
   const sequence = useRef(0);
   // Set right before a WS-triggered retry and read (then cleared) at the
   // start of the fetch effect below, so that one refetch skips the loading
@@ -54,11 +57,11 @@ export default function AdminOrdersPage() {
   useEffect(() => {
     const unsubscribeCreated = subscribe("order.created", () => {
       silentRefresh.current = true;
-      setRetry((count) => count + 1);
+      setBackgroundRevision((count) => count + 1);
     });
     const unsubscribeUpdated = subscribe("order.updated", () => {
       silentRefresh.current = true;
-      setRetry((count) => count + 1);
+      setBackgroundRevision((count) => count + 1);
     });
     return () => {
       unsubscribeCreated();
@@ -91,10 +94,24 @@ export default function AdminOrdersPage() {
     const request = ++sequence.current;
     const silent = silentRefresh.current;
     silentRefresh.current = false;
+    const previous = lastInteractiveRequest.current;
+    if (
+      !previous ||
+      previous.filters !== filters ||
+      previous.page !== page ||
+      previous.retry !== retry
+    )
+      lastInteractiveRequest.current = { filters, page, retry, active: true };
     const timer = setTimeout(() => {
+      // A queued push never turns a changed user selection/retry passive.
+      const passive = !lastInteractiveRequest.current.active;
+      lastInteractiveRequest.current.active = false;
       if (!silent) setLoading(true);
       ordersApi
-        .listOrders({ ...filters, page, limit: LIMIT })
+        .listOrders(
+          { ...filters, page, limit: LIMIT },
+          passive ? PASSIVE_REQUEST : undefined
+        )
         .then(
           (response) => {
             if (request !== sequence.current) return;
@@ -112,7 +129,7 @@ export default function AdminOrdersPage() {
         });
     }, 250);
     return () => clearTimeout(timer);
-  }, [filters, page, retry]);
+  }, [filters, page, retry, backgroundRevision]);
 
   const total = pagination.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / LIMIT));
@@ -143,7 +160,10 @@ export default function AdminOrdersPage() {
   }
 
   return (
-    <section className="panel admin-orders-page admin-wide" aria-labelledby="orders-title">
+    <section
+      className="panel admin-orders-page admin-wide"
+      aria-labelledby="orders-title"
+    >
       <BackToOverviewLink />
       <div className="section-heading">
         <div>
@@ -184,13 +204,13 @@ export default function AdminOrdersPage() {
             onChange={(event) => filter("status", event.target.value)}
           >
             <option value="">All statuses</option>
-            {ORDER_STATUS_VALUES.filter((status) => status !== "denied").map(
-              (status) => (
-                <option key={status} value={status}>
-                  {orderStatusLabel(status)}
-                </option>
-              )
-            )}
+            {ORDER_STATUS_VALUES.filter(
+              (status) => !["denied", "refunded"].includes(status)
+            ).map((status) => (
+              <option key={status} value={status}>
+                {orderStatusLabel(status)}
+              </option>
+            ))}
           </select>
         </label>
         <label>

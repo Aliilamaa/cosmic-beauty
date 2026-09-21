@@ -149,7 +149,8 @@ describe("Orders list and detail", () => {
   it("renders immutable snapshots and Custom Set components, and lets Staff fulfil but not touch money", async () => {
     // Staff now drive fulfilment (Confirm/Cancel/dispatch/delivery); only
     // Mark Paid and Refund stay Admin-only. The fixture Order is `placed`,
-    // so Staff should see Confirm and nothing money-related.
+    // where Staff should see both Confirm and Cancel and nothing
+    // money-related -- Cancel is reachable from Placed as well as Confirmed.
     renderDetail("staff");
     expect(await screen.findByText("Moon Serum")).toBeInTheDocument();
     expect(screen.getByText("Size: 100 ml")).toBeInTheDocument();
@@ -160,7 +161,9 @@ describe("Orders list and detail", () => {
     expect(
       await screen.findByRole("button", { name: "Confirm" })
     ).toBeEnabled();
-    expect(screen.queryByRole("button", { name: "Cancel Order" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Cancel Order" })
+    ).toBeEnabled();
     expect(screen.queryByRole("button", { name: "Mark Paid" })).toBeNull();
     expect(screen.queryByRole("button", { name: /Refund/i })).toBeNull();
     expect(screen.queryByText(/Read-only access/i)).toBeNull();
@@ -179,7 +182,7 @@ describe("Orders list and detail", () => {
     );
   });
 
-  it("offers Cancel Order only once confirmed, and submits an optional trimmed reason", async () => {
+  it("offers Cancel Order once confirmed, and submits an optional trimmed reason", async () => {
     const user = userEvent.setup();
     renderDetail("admin", {
       ...detail,

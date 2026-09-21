@@ -4,11 +4,7 @@ import CartRemoveButton from "../components/CartRemoveButton.jsx";
 import PageTitle from "../components/PageTitle.jsx";
 import { useCart } from "../context/CartContext.jsx";
 import * as storefrontApi from "../services/storefrontApi.js";
-import {
-  quantityState,
-  remainingLabel,
-  shouldShowRemaining,
-} from "../utils/cartQuantity.js";
+import { quantityState } from "../utils/cartQuantity.js";
 import { centsToDollars } from "../utils/money.js";
 import {
   clearPlacement,
@@ -22,7 +18,6 @@ const blank = {
   email: "",
   address: "",
   area: "",
-  notes: "",
 };
 const money = (value) =>
   Number.isSafeInteger(value) ? `USD ${centsToDollars(value)}` : "—";
@@ -34,21 +29,8 @@ const PAYMENT_METHOD = "cash_on_delivery";
 // basket. The signature records which basket the held summary belongs to.
 const signatureOf = (items, identity) => items.map(identity).join("|");
 
-/** What a customer is told when availability moved under their Checkout. */
-function stockChangeMessage(rows) {
-  const [row] = rows;
-  if (
-    rows.length === 1 &&
-    row.status === "valid" &&
-    Number.isInteger(row.effectiveQuantity)
-  )
-    return `Only ${row.effectiveQuantity} ${
-      row.effectiveQuantity === 1 ? "item is" : "items are"
-    } currently available for ${
-      row.product?.name || "an item in your Cart"
-    }. Your quantity has been updated — review your Cart and place the Order again.`;
-  return "Availability changed while you were checking out. Your Cart has been updated — review it and place the Order again.";
-}
+const STOCK_CHANGE_MESSAGE =
+  "Availability changed while you were checking out. Your Cart has been updated — review it and place the Order again.";
 
 export default function StorefrontCheckoutPage() {
   const navigate = useNavigate();
@@ -59,8 +41,7 @@ export default function StorefrontCheckoutPage() {
     identity,
     reconcileValidatedCart,
     removePurchasedItems,
-    maxQuantityFor,
-    remainingFor,
+    canIncrementFor,
   } = useCart();
   const [customer, setCustomer] = useState(blank);
   const [deliveryArea, setDeliveryArea] = useState(null);
@@ -200,7 +181,7 @@ export default function StorefrontCheckoutPage() {
           loading: false,
           status: "settled",
         }));
-        failPlacement(stockChangeMessage(corrected), false);
+        failPlacement(STOCK_CHANGE_MESSAGE, false);
         return;
       }
       const submittedItems = fresh.items.map((row) => ({
@@ -453,7 +434,9 @@ export default function StorefrontCheckoutPage() {
                     onChange={setField("area")}
                     aria-invalid={Boolean(visibleFieldErrors.area)}
                     aria-describedby={
-                      visibleFieldErrors.area ? "checkout-area-error" : undefined
+                      visibleFieldErrors.area
+                        ? "checkout-area-error"
+                        : undefined
                     }
                   />
                 </label>
@@ -466,9 +449,8 @@ export default function StorefrontCheckoutPage() {
                   </p>
                 ) : null}
               </div>
-              {/* An address is long-form and a delivery note is free text, so
-                  both keep a full row at every width rather than being halved
-                  alongside a short field. */}
+              {/* An address is long-form, so it keeps a full row at every
+                  width rather than being halved alongside a short field. */}
               <div className="storefront-field storefront-field-wide">
                 <label>
                   <span className="storefront-field-label">
@@ -498,29 +480,6 @@ export default function StorefrontCheckoutPage() {
                     className="storefront-field-error"
                   >
                     {visibleFieldErrors.address}
-                  </p>
-                ) : null}
-              </div>
-              <div className="storefront-field storefront-field-wide storefront-field-notes">
-                <label>
-                  <span className="storefront-field-label">
-                    Delivery Notes
-                  </span>
-                  <textarea
-                    name="delivery-notes"
-                    value={customer.notes}
-                    disabled={placing}
-                    maxLength="500"
-                    onChange={setField("notes")}
-                    aria-invalid={Boolean(visibleFieldErrors.notes)}
-                    aria-describedby={
-                      visibleFieldErrors.notes ? "checkout-notes-error" : undefined
-                    }
-                  />
-                </label>
-                {visibleFieldErrors.notes ? (
-                  <p id="checkout-notes-error" className="storefront-field-error">
-                    {visibleFieldErrors.notes}
                   </p>
                 ) : null}
               </div>
@@ -658,8 +617,7 @@ export default function StorefrontCheckoutPage() {
                               key,
                               quantity: item.quantity,
                               row,
-                              maxQuantityFor,
-                              remainingFor,
+                              canIncrementFor,
                             }).atMax
                           }
                           onClick={() => updateQuantity(key, item.quantity + 1)}
@@ -672,16 +630,6 @@ export default function StorefrontCheckoutPage() {
                           <span className="visually-hidden">Line total: </span>
                           {money(row.lineTotalCents)}
                         </small>
-                      ) : null}
-                      {shouldShowRemaining(remainingFor(key, item.quantity)) ? (
-                        <p
-                          className="storefront-quantity-remaining"
-                          aria-live="polite"
-                        >
-                          <strong>
-                            {remainingLabel(remainingFor(key, item.quantity))}
-                          </strong>
-                        </p>
                       ) : null}
                       {row?.status === "unavailable" ? (
                         <small className="storefront-field-error">

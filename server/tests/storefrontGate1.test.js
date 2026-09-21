@@ -117,7 +117,6 @@ function checkoutInput(overrides = {}) {
       email: "  GUEST@EXAMPLE.COM ",
       address: "  Beirut address  ",
       area: "  Beirut  ",
-      notes: "  Leave at door  ",
     },
     deliveryArea: "beirut",
     paymentMethod: "cash_on_delivery",
@@ -364,7 +363,7 @@ test("Cart authoritatively prices a Custom Set and aggregates repeated physical 
 
   assert.equal(result.items[0].unitPriceCents, 5000);
   assert.equal(result.items[0].regularPriceCents, 5000);
-  assert.equal(result.items[0].remainingQuantity, 0);
+  assert.equal(Object.hasOwn(result.items[0], "remainingQuantity"), false);
   assert.deepEqual(
     result.items[0].componentSelections.map(({ groupId, sku }) => ({
       groupId,
@@ -417,7 +416,7 @@ test("Cart resolves an exact Configurable selection authoritatively", async () =
   assert.deepEqual(query.values, [configurable.id, [TYPE_ID], [VALUE_ID], 1]);
 });
 
-test("Cart reports stale items and safely clamps positive remaining quantity", async () => {
+test("Cart refuses a stale line above availability instead of silently clamping it", async () => {
   const pool = cartPool({
     products: [product("low", { available_quantity: 1 })],
   });
@@ -429,50 +428,87 @@ test("Cart reports stale items and safely clamps positive remaining quantity", a
   });
   assert.deepEqual(
     result.items.map(({ code }) => code),
-    ["CART_ITEM_UNAVAILABLE", null]
+    ["CART_ITEM_UNAVAILABLE", "CART_QUANTITY_EXCEEDS_AVAILABLE"]
   );
   assert.equal(result.allPurchasable, false);
-  assert.equal(result.items[1].effectiveQuantity, 1);
-  assert.equal(result.items[1].quantityAdjusted, true);
+  assert.equal(result.items[1].status, "unavailable");
+  // No corrected quantity and no line total: a quantity above what's on
+  // hand is refused outright, never silently reduced to the real count.
+  assert.equal(result.items[1].effectiveQuantity, null);
+  assert.equal(result.items[1].lineTotalCents, null);
+  assert.equal(result.items[1].quantityAdjusted, false);
   assert.equal(result.items[1].canIncrement, false);
-  // Clamped to what is available, so nothing further may be added.
-  assert.equal(result.items[1].remainingQuantity, 0);
-  assert.equal(result.subtotalCents, 2500);
+  assert.equal(Object.hasOwn(result.items[1], "remainingQuantity"), false);
+  assert.equal(result.subtotalCents, 0);
 });
 
-test("Cart reports how many further units of a held line may still be added", async () => {
-  const pool = cartPool({
-    products: [product("held-line", { available_quantity: 3 })],
-  });
-  const result = await createStorefrontCartService({ pool }).validateCart({
-    items: [{ slug: "held-line", quantity: 1, selections: [] }],
-  });
-  const row = result.items[0];
-  // Relative to the quantity already held: 3 purchasable, 1 in the basket.
-  assert.equal(row.effectiveQuantity, 1);
-  assert.equal(row.remainingQuantity, 2);
-  assert.equal(row.canIncrement, true);
-  // The two together recover the absolute ceiling, which is what lets the
-  // client refuse an over-increment without waiting for a round trip.
-  assert.equal(row.effectiveQuantity + row.remainingQuantity, 3);
-  // It is a headroom figure for a line the customer already holds, never the
-  // stock level, and it never appears on a browse or detail surface.
-  for (const forbidden of ["availableQuantity", "stock", "threshold", "sku"])
-    assert.equal(
-      JSON.stringify(result).toLowerCase().includes(forbidden.toLowerCase()),
-      false
+test("a quantity-99 probe cannot recover the real stock count through any numeric field", async () => {
+  // Several different real stock levels: whatever the true count is, the
+  // response for an over-quantity request must look identical -- no number
+  // anywhere (a corrected quantity, a line total to divide by unit price,
+  // or a renamed equivalent of either) may vary with it.
+  for (const availableQuantity of [1, 7, 42, 98]) {
+    const pool = cartPool({
+      products: [product("probe", { available_quantity: availableQuantity })],
+    });
+    const result = await createStorefrontCartService({ pool }).validateCart({
+      items: [{ slug: "probe", quantity: 99, selections: [] }],
+    });
+    const row = result.items[0];
+    assert.equal(row.status, "unavailable");
+    assert.equal(row.code, "CART_QUANTITY_EXCEEDS_AVAILABLE");
+    assert.equal(row.effectiveQuantity, null);
+    assert.equal(row.lineTotalCents, null);
+    assert.equal(row.quantityAdjusted, false);
+    assert.equal(row.canIncrement, false);
+    assert.equal(result.subtotalCents, 0);
+    assert.equal(result.allPurchasable, false);
+    const serialized = JSON.stringify(result);
+    for (const forbidden of [
+      "availableQuantity",
+      "available_quantity",
+      "onHandQuantity",
+      "reservedQuantity",
+      "remainingQuantity",
+      "maxQuantity",
+      "stock",
+      "threshold",
+    ])
+      assert.equal(
+        serialized.toLowerCase().includes(forbidden.toLowerCase()),
+        false,
+        `must not mention ${forbidden}`
+      );
+  }
+});
+
+test("Cart exposes action booleans without numeric stock and preserves requested quantities", async () => {
+  for (const quantity of [1, 3]) {
+    const pool = cartPool({
+      products: [product("held-line", { available_quantity: 3 })],
+    });
+    const result = await createStorefrontCartService({ pool }).validateCart({
+      items: [{ slug: "held-line", quantity, selections: [] }],
+    });
+    assert.equal(result.items[0].reference.quantity, quantity);
+    assert.equal(result.items[0].effectiveQuantity, quantity);
+    assert.equal(result.items[0].canIncrement, quantity < 3);
+    assert.doesNotMatch(
+      JSON.stringify(result),
+      /"(?:maxQuantity|remainingQuantity|availableQuantity|available_quantity|onHandQuantity|reservedQuantity)"/
     );
+  }
 });
 
-test("Cart never reports headroom beyond the per-line maximum", async () => {
+test("Cart enforces the per-line maximum without reporting stock headroom", async () => {
   const pool = cartPool({
     products: [product("deep", { available_quantity: 5000 })],
   });
   const result = await createStorefrontCartService({ pool }).validateCart({
-    items: [{ slug: "deep", quantity: 1, selections: [] }],
+    items: [{ slug: "deep", quantity: 99, selections: [] }],
   });
-  // Capped at the basket rule (99), not at the warehouse.
-  assert.equal(result.items[0].remainingQuantity, 98);
+  assert.equal(result.items[0].canIncrement, false);
+  assert.equal(Object.hasOwn(result.items[0], "remainingQuantity"), false);
 });
 
 test("Cart retains zero-availability products as Sold Out without stock leakage", async () => {
@@ -488,7 +524,14 @@ test("Cart retains zero-availability products as Sold Out without stock leakage"
   assert.equal(result.items[0].canIncrement, false);
   assert.equal(result.subtotalCents, 0);
   assert.equal(result.allPurchasable, false);
-  for (const forbidden of ["availableQuantity", "stock", "threshold", "sku"])
+  for (const forbidden of [
+    "availableQuantity",
+    "maxQuantity",
+    "remainingQuantity",
+    "stock",
+    "threshold",
+    "sku",
+  ])
     assert.equal(
       JSON.stringify(result).toLowerCase().includes(forbidden.toLowerCase()),
       false
@@ -574,7 +617,6 @@ test("Checkout normalizes customers and calculates both delivery/payment paths",
       email: "guest@example.com",
       address: "Beirut address",
       area: "Beirut",
-      notes: "Leave at door",
     });
     assert.equal(result.subtotalCents, 5000);
     assert.equal(result.deliveryFeeCents, fee);
@@ -599,7 +641,6 @@ test("Checkout requires valid customer, delivery, payment, and purchasable Cart"
         email: "bad",
         address: "x",
         area: "x",
-        notes: "x".repeat(501),
       },
       deliveryArea: null,
       paymentMethod: null,
@@ -613,7 +654,6 @@ test("Checkout requires valid customer, delivery, payment, and purchasable Cart"
     "deliveryArea",
     "email",
     "fullName",
-    "notes",
     "paymentMethod",
     "phone",
   ]);

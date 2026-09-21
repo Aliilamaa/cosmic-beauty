@@ -27,13 +27,6 @@ export function createAdminUserRoutes({
     controller.create
   );
   router.patch(
-    "/:id/password",
-    requireTrustedOrigin,
-    requireJson,
-    csrfProtection,
-    controller.setPassword
-  );
-  router.patch(
     "/:id/username",
     requireTrustedOrigin,
     requireJson,

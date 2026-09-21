@@ -13,11 +13,7 @@ import { useCart } from "../context/CartContext.jsx";
 import { useScrollLock } from "../hooks/useScrollLock.js";
 import * as storefrontApi from "../services/storefrontApi.js";
 import { centsToDollars } from "../utils/money.js";
-import {
-  quantityState,
-  remainingLabel,
-  shouldShowRemaining,
-} from "../utils/cartQuantity.js";
+import { quantityState } from "../utils/cartQuantity.js";
 
 const money = (value) =>
   Number.isSafeInteger(value) ? `USD ${centsToDollars(value)}` : "—";
@@ -47,11 +43,11 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
     updateQuantity,
     removeItem,
     addItem,
+    canAddItem,
     identity,
     validation,
     retryValidation,
-    maxQuantityFor,
-    remainingFor,
+    canIncrementFor,
   } = useCart();
   const drawerRef = useRef(null);
   const closingRef = useRef(false);
@@ -229,12 +225,11 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
               {items.map((item, index) => {
                 const row = rows.find((candidate) => candidate.index === index);
                 const key = identity(item);
-                const { atMax, remaining } = quantityState({
+                const { atMax } = quantityState({
                   key,
                   quantity: item.quantity,
                   row,
-                  maxQuantityFor,
-                  remainingFor,
+                  canIncrementFor,
                 });
                 return (
                   <article
@@ -317,16 +312,6 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
                           +
                         </button>
                       </div>
-                      {/* Counted from the quantity on screen, so it moves with
-                          the stepper rather than with the network. */}
-                      {shouldShowRemaining(remaining) ? (
-                        <p
-                          className="storefront-quantity-remaining"
-                          aria-live="polite"
-                        >
-                          <strong>{remainingLabel(remaining)}</strong>
-                        </p>
-                      ) : null}
                     </div>
                     <CartRemoveButton
                       productName={row?.product?.name}
@@ -399,11 +384,17 @@ export default function CartDrawer({ open, onClose, triggerRef }) {
                       type="button"
                       className="storefront-cart-recommendation-add"
                       aria-label={`Add ${product.name} to cart`}
+                      disabled={
+                        !canAddItem({
+                          slug: product.slug,
+                          quantity: 1,
+                          selections: [],
+                        })
+                      }
                       onClick={() =>
                         addItem(
                           { slug: product.slug, quantity: 1, selections: [] },
-                          product.name,
-                          { maxQuantity: product.maxQuantity }
+                          product.name
                         )
                       }
                     >

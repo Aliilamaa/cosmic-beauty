@@ -28,7 +28,6 @@ vi.mock("../services/adminUsersApi.js", () => ({
   changeUserRole: vi.fn(),
   deactivateUser: vi.fn(),
   reactivateUser: vi.fn(),
-  setStaffPassword: vi.fn(),
   sendResetEmail: vi.fn(),
 }));
 
@@ -117,21 +116,13 @@ async function beginEdit(user, name = "Synthetic Staff") {
 }
 
 async function fillCreateUser(user, username) {
-  const trigger = await screen.findByRole("button", { name: "Create Staff" });
+  const trigger = await screen.findByRole("button", { name: "Create user" });
   await waitFor(() => expect(trigger).toBeEnabled());
   await user.click(trigger);
-  const dialog = screen.getByRole("dialog", { name: "Create Staff" });
+  const dialog = screen.getByRole("dialog", { name: "Create user" });
   await user.type(within(dialog).getByLabelText("Name"), "New Staff");
   await user.type(within(dialog).getByLabelText("Email"), "new@example.test");
   await user.type(within(dialog).getByLabelText("Username"), username);
-  await user.type(
-    within(dialog).getByLabelText("Password"),
-    "ValidPassword123"
-  );
-  await user.type(
-    within(dialog).getByLabelText("Confirm Password"),
-    "ValidPassword123"
-  );
   return dialog;
 }
 
@@ -484,15 +475,14 @@ describe("username account creation", () => {
     renderUsers();
     const dialog = await fillCreateUser(user, "  New.Staff  ");
     await user.click(
-      within(dialog).getByRole("button", { name: "Create Staff" })
+      within(dialog).getByRole("button", { name: "Create user" })
     );
     await waitFor(() =>
       expect(usersApi.createUser).toHaveBeenCalledWith({
         name: "New Staff",
         username: "new.staff",
         email: "new@example.test",
-        password: "ValidPassword123",
-        confirmPassword: "ValidPassword123",
+        role: "staff",
       })
     );
   });
@@ -505,7 +495,7 @@ describe("username account creation", () => {
     renderUsers();
     const dialog = await fillCreateUser(user, username);
     await user.click(
-      within(dialog).getByRole("button", { name: "Create Staff" })
+      within(dialog).getByRole("button", { name: "Create user" })
     );
     expect(await screen.findByText(message)).toBeInTheDocument();
     expect(screen.getByLabelText("Username")).toHaveFocus();
@@ -522,7 +512,7 @@ describe("username account creation", () => {
     renderUsers();
     const dialog = await fillCreateUser(user, "taken.name");
     await user.click(
-      within(dialog).getByRole("button", { name: "Create Staff" })
+      within(dialog).getByRole("button", { name: "Create user" })
     );
     expect(
       await screen.findByText("A user with that username already exists")

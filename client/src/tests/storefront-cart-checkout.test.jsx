@@ -257,7 +257,6 @@ describe("guest cart and checkout", () => {
           email: payload.customer.email,
           address: payload.customer.address,
           area: payload.customer.area,
-          notes: payload.customer.notes,
         },
       };
     });
@@ -296,6 +295,10 @@ describe("guest cart and checkout", () => {
       deliveryArea: "beirut",
       paymentMethod: "cash_on_delivery",
     });
+    // The retired field is gone from the wire, not merely hidden.
+    expect(
+      storefrontApi.placeOrder.mock.calls[0][0].customer
+    ).not.toHaveProperty("notes");
     expect(storefrontApi.placeOrder.mock.calls[0][1]).toMatch(
       /^[0-9a-f-]{36}$/i
     );
@@ -445,7 +448,8 @@ describe("guest cart and checkout", () => {
           .quantity
       ).toBe(2)
     );
-    expect(screen.getByRole("button", { name: "Place Order" })).toBeDisabled();
+    // Submission validates customer fields; consent no longer disables it.
+    expect(screen.getByRole("button", { name: "Place Order" })).toBeEnabled();
   });
 
   it("opens the accessible cart drawer, adds a recommendation, and restores focus", async () => {
@@ -648,13 +652,15 @@ describe("guest cart and checkout", () => {
     storefrontApi.validateCheckout.mockRejectedValueOnce(
       new Error("Connection lost.")
     );
-    await user.type(screen.getByLabelText(/Delivery Notes/), "Door");
+    await user.type(screen.getByLabelText(/Delivery Address/), "12 Cedar St");
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Connection lost."
     );
     expect(screen.getByRole("button", { name: "Place Order" })).toBeDisabled();
     expect(screen.getByLabelText(/Full Name/)).toHaveValue("Luna Moon");
-    expect(screen.getByLabelText(/Delivery Notes/)).toHaveValue("Door");
+    expect(screen.getByLabelText(/Delivery Address/)).toHaveValue(
+      "12 Cedar St"
+    );
 
     storefrontApi.validateCheckout.mockImplementation(async (payload) =>
       checkoutResult(payload)
@@ -737,9 +743,7 @@ describe("guest cart and checkout", () => {
     const menu = await screen.findByRole("dialog", { name: "Main navigation" });
     // A button: the drawer's category controls drive Shop's filter through
     // useNavigate rather than posing as documents.
-    expect(
-      within(menu).getByRole("button", { name: "Makeup" })
-    ).toBeVisible();
+    expect(within(menu).getByRole("button", { name: "Makeup" })).toBeVisible();
   });
 
   it("recovers from malformed storage and ignores invalid references", async () => {
@@ -875,148 +879,221 @@ describe("guest cart and checkout", () => {
   });
 });
 
-/** Reaches the quantity handler directly, past any disabled attribute. */
-function CeilingProbe() {
-  const { items, updateQuantity, identity, maxQuantityFor } = useCart();
+/** Invokes shared guards directly, including repeated calls in one render. */
+function PendingProbe() {
+  const {
+    items,
+    updateQuantity,
+    addItem,
+    identity,
+    canIncrementFor,
+    canAddItem,
+    reconcileValidatedCart,
+  } = useCart();
   const key = items[0] ? identity(items[0]) : "";
   return (
     <>
-      <button type="button" onClick={() => updateQuantity(key, 9)}>
-        Force nine
+      <button
+        onClick={() => {
+          for (let i = 1; i <= 5; i += 1)
+            updateQuantity(key, items[0].quantity + i);
+        }}
+      >
+        Burst increments
       </button>
-      <output aria-label="Live quantity">{items[0]?.quantity ?? 0}</output>
-      <output aria-label="Known ceiling">{String(maxQuantityFor(key))}</output>
+      <button
+        onClick={() => {
+          for (let i = 0; i < 5; i += 1) addItem(item);
+        }}
+      >
+        Burst additions
+      </button>
+      <button onClick={() => reconcileValidatedCart({ items: [row] })}>
+        Reconcile old
+      </button>
+      <output aria-label="Can increment">{String(canIncrementFor(key))}</output>
+      <output aria-label="Can add">{String(canAddItem(item))}</output>
+      <output aria-label="Can add new item">
+        {String(canAddItem({ ...item, slug: "rose-mist" }))}
+      </output>
     </>
   );
 }
 
-describe("cart quantity ceiling", () => {
-  const ceilingOf = (ceiling) => async (references) => ({
+describe("cart stock privacy", () => {
+  const validated = (references, stock = 3) => ({
     ...shell,
     items: references.map((reference, index) => ({
       ...row,
       index,
       reference,
-      effectiveQuantity: Math.min(reference.quantity, ceiling),
-      remainingQuantity: Math.max(
-        0,
-        ceiling - Math.min(reference.quantity, ceiling)
-      ),
-      canIncrement: reference.quantity < ceiling,
-      quantityAdjusted: reference.quantity > ceiling,
-      lineTotalCents: 2500 * Math.min(reference.quantity, ceiling),
+      status: stock ? "valid" : "unavailable",
+      message: stock ? null : "Sold Out.",
+      effectiveQuantity: stock ? Math.min(reference.quantity, stock) : null,
+      quantityAdjusted: stock > 0 && reference.quantity > stock,
+      canIncrement: reference.quantity < stock,
+      lineTotalCents: 2500 * Math.min(reference.quantity, stock),
     })),
     subtotalCents: 2500,
-    allPurchasable: true,
+    allPurchasable: stock > 0,
   });
   const increase = () =>
     screen.getByRole("button", { name: /Increase .*quantity/i });
-
+  const noCounts = () =>
+    expect(
+      screen.queryByText(/only \d+|\d+ items? (?:remaining|left|available)/i)
+    ).toBeNull();
   beforeEach(() => {
     localStorage.clear();
     vi.clearAllMocks();
     localStorage.setItem("cosmicBeauty.guestCart.v1", JSON.stringify([item]));
     storefrontApi.getLanding.mockResolvedValue(shell);
     storefrontApi.getProducts.mockResolvedValue({ products: [] });
+    storefrontApi.validateCart.mockImplementation(async (references) =>
+      validated(references)
+    );
   });
 
-  it("stops at the ceiling and never renders the unit beyond it", async () => {
-    const user = userEvent.setup();
-    storefrontApi.validateCart.mockImplementation(ceilingOf(3));
+  it("shows cart quantities and generic correction without stock counts", async () => {
     renderPage(<StorefrontCartPage />);
-    expect(await screen.findByText("Moon Serum")).toBeVisible();
-    expect(await screen.findByText("2 items remaining")).toBeVisible();
-
-    await user.click(increase());
-    expect(await screen.findByText("1 item remaining")).toBeVisible();
-    await user.click(increase());
-    expect(await screen.findByText("0 items remaining")).toBeVisible();
-    await waitFor(() => expect(increase()).toBeDisabled());
-    expect(screen.getByLabelText(/Quantity for/)).toHaveValue("3");
-  });
-
-  it("hides healthy stock on the Cart page while retaining the hard ceiling", async () => {
-    const user = userEvent.setup();
-    storefrontApi.validateCart.mockImplementation(ceilingOf(5));
-    renderPage(<StorefrontCartPage />);
-    expect(await screen.findByText("Moon Serum")).toBeVisible();
-    expect(screen.queryByText(/items? remaining/)).toBeNull();
-    expect(increase()).toBeEnabled();
-
-    await user.click(increase());
-    expect(await screen.findByText("3 items remaining")).toBeVisible();
-    for (let click = 0; click < 6; click += 1)
-      if (!increase().disabled) await user.click(increase());
-    await waitFor(() => expect(increase()).toBeDisabled());
-    expect(screen.getByLabelText(/Quantity for/)).toHaveValue("5");
-    expect(screen.getByText("0 items remaining")).toBeVisible();
-  });
-
-  it("clamps a burst of clicks to the ceiling", async () => {
-    const user = userEvent.setup();
-    storefrontApi.validateCart.mockImplementation(ceilingOf(3));
-    renderPage(<StorefrontCartPage />);
-    expect(await screen.findByText("2 items remaining")).toBeVisible();
-    for (let click = 0; click < 6; click += 1)
-      if (!increase().disabled) await user.click(increase());
+    await waitFor(() => expect(increase()).toBeEnabled());
+    noCounts();
+    fireEvent.change(screen.getByLabelText(/Quantity for/), {
+      target: { value: "9" },
+    });
+    expect(increase()).toBeDisabled();
     await waitFor(() =>
       expect(screen.getByLabelText(/Quantity for/)).toHaveValue("3")
     );
-    expect(screen.queryByDisplayValue("4")).toBeNull();
-  });
-
-  it("refuses an overshoot in the handler, not only on the button", async () => {
-    const user = userEvent.setup();
-    storefrontApi.validateCart.mockImplementation(ceilingOf(3));
-    renderPage(
-      <>
-        <StorefrontCartPage />
-        <CeilingProbe />
-      </>
-    );
-    await waitFor(() =>
-      expect(screen.getByLabelText("Known ceiling")).toHaveTextContent("3")
-    );
-    await user.click(screen.getByRole("button", { name: "Force nine" }));
-    expect(screen.getByLabelText("Live quantity")).toHaveTextContent("3");
-  });
-
-  it("refuses an increase while no ceiling has been authorised", async () => {
-    const user = userEvent.setup();
-    // The first validation never answers, so nothing has authorised a unit.
-    storefrontApi.validateCart.mockReturnValue(new Promise(() => {}));
-    renderPage(
-      <>
-        <StorefrontCartPage />
-        <CeilingProbe />
-      </>
-    );
-    await waitFor(() =>
-      expect(screen.getByLabelText("Known ceiling")).toHaveTextContent("null")
-    );
-    await user.click(screen.getByRole("button", { name: "Force nine" }));
-    expect(screen.getByLabelText("Live quantity")).toHaveTextContent("1");
+    expect(
+      await screen.findByText("Quantity adjusted because availability changed.")
+    ).toBeInTheDocument();
     expect(increase()).toBeDisabled();
+    expect(storefrontApi.validateCart.mock.calls.at(-1)[0][0].quantity).toBe(9);
+    noCounts();
   });
 
-  it("applies a ceiling the server later lowers", async () => {
-    const user = userEvent.setup();
-    storefrontApi.validateCart.mockImplementation(ceilingOf(3));
-    renderPage(<StorefrontCartPage />);
-    expect(await screen.findByText("2 items remaining")).toBeVisible();
-    await user.click(increase());
-    await waitFor(() =>
-      expect(screen.getByLabelText(/Quantity for/)).toHaveValue("2")
-    );
+  it.each(["Burst increments", "Burst additions"])(
+    "blocks %s synchronously until the request settles",
+    async (action) => {
+      renderPage(
+        <>
+          <StorefrontCartPage />
+          <PendingProbe />
+        </>
+      );
+      await waitFor(() => expect(increase()).toBeEnabled());
+      let resolve;
+      storefrontApi.validateCart.mockImplementationOnce(
+        (references) =>
+          new Promise((done) => {
+            resolve = () => done(validated(references));
+          })
+      );
+      fireEvent.click(screen.getByRole("button", { name: action }));
+      expect(screen.getByLabelText(/Quantity for/)).toHaveValue("2");
+      expect(increase()).toBeDisabled();
+      fireEvent.click(screen.getByRole("button", { name: action }));
+      fireEvent.click(screen.getByRole("button", { name: "Reconcile old" }));
+      expect(screen.getByLabelText("Can increment")).toHaveTextContent("false");
+      expect(screen.getByLabelText(/Quantity for/)).toHaveValue("2");
+      await waitFor(() => expect(resolve).toBeTypeOf("function"));
+      resolve();
+      await waitFor(() => expect(increase()).toBeEnabled());
+      fireEvent.click(increase());
+      await waitFor(() =>
+        expect(screen.getByLabelText(/Quantity for/)).toHaveValue("3")
+      );
+      await waitFor(() => expect(increase()).toBeDisabled());
+    }
+  );
 
-    // Stock fell to one unit while the basket sat open.
-    storefrontApi.validateCart.mockImplementation(ceilingOf(1));
-    await user.click(screen.getByRole("button", { name: /Decrease/i }));
-    await waitFor(() =>
-      expect(screen.getByLabelText(/Quantity for/)).toHaveValue("1")
+  it("releases a failed request lock for manual retry and preserves server availability", async () => {
+    renderPage(
+      <>
+        <StorefrontCartPage />
+        <PendingProbe />
+      </>
     );
-    await waitFor(() => expect(increase()).toBeDisabled());
-    expect(screen.getByText("0 items remaining")).toBeVisible();
+    await waitFor(() => expect(increase()).toBeEnabled());
+    let reject;
+    storefrontApi.validateCart.mockImplementationOnce(
+      () =>
+        new Promise((_, fail) => {
+          reject = fail;
+        })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Burst increments" }));
+    fireEvent.click(screen.getByRole("button", { name: "Burst additions" }));
+    expect(screen.getByLabelText(/Quantity for/)).toHaveValue("2");
+    expect(increase()).toBeDisabled();
+    expect(screen.getByLabelText("Can add")).toHaveTextContent("false");
+    await waitFor(() => expect(reject).toBeTypeOf("function"));
+    reject(new Error("Connection lost"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Connection lost"
+    );
+    await waitFor(() => expect(increase()).toBeEnabled());
+    expect(screen.getByLabelText("Can add")).toHaveTextContent("true");
+
+    let resolve;
+    storefrontApi.validateCart.mockImplementationOnce(
+      (references) =>
+        new Promise((done) => {
+          resolve = () => done(validated(references));
+        })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Burst additions" }));
+    fireEvent.click(screen.getByRole("button", { name: "Burst increments" }));
+    expect(screen.getByLabelText(/Quantity for/)).toHaveValue("3");
+    expect(increase()).toBeDisabled();
+    await waitFor(() => expect(resolve).toBeTypeOf("function"));
+    resolve();
+    // This line has reached the server's limit, but the global pending lock is gone.
+    await waitFor(() =>
+      expect(screen.getByLabelText("Can add new item")).toHaveTextContent(
+        "true"
+      )
+    );
+    expect(increase()).toBeDisabled();
+    expect(screen.getByLabelText("Can add")).toHaveTextContent("false");
+    expect(storefrontApi.validateCart).toHaveBeenCalledTimes(3);
+    expect(
+      JSON.parse(localStorage.getItem("cosmicBeauty.guestCart.v1"))[0].quantity
+    ).toBe(3);
+  });
+
+  it("blocks increases before validation and after failure until a successful retry", async () => {
+    storefrontApi.validateCart.mockRejectedValueOnce(
+      new Error("Connection lost")
+    );
+    renderPage(
+      <>
+        <StorefrontCartPage />
+        <PendingProbe />
+      </>
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Burst increments" }));
+    expect(screen.getByLabelText(/Quantity for/)).toHaveValue("1");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Connection lost"
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Burst additions" }));
+    expect(screen.getByLabelText(/Quantity for/)).toHaveValue("1");
+    expect(increase()).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(increase()).toBeEnabled());
+  });
+
+  it("preserves SOLD OUT and requested quantities without a numeric limit", async () => {
+    storefrontApi.validateCart.mockImplementation(async (references) =>
+      validated(references, 0)
+    );
+    renderPage(<StorefrontCartPage />);
+    expect(await screen.findByText("Sold Out.")).toBeVisible();
+    expect(increase()).toBeDisabled();
+    expect(screen.getByLabelText(/Quantity for/)).toHaveValue("1");
+    noCounts();
   });
 });
 
@@ -1055,7 +1132,6 @@ describe("checkout stock corrections", () => {
       email: "luna@example.test",
       address: "Main Street 10",
       area: "Beirut",
-      notes: "",
     },
     ...overrides,
   });
@@ -1073,7 +1149,6 @@ describe("checkout stock corrections", () => {
         index,
         reference,
         effectiveQuantity: reference.quantity,
-        remainingQuantity: 5,
         canIncrement: true,
       })),
       subtotalCents: 2500,
@@ -1095,10 +1170,6 @@ describe("checkout stock corrections", () => {
           ...row,
           reference: payload.items[0],
           effectiveQuantity: Math.min(payload.items[0].quantity, stock),
-          remainingQuantity: Math.max(
-            0,
-            stock - Math.min(payload.items[0].quantity, stock)
-          ),
           quantityAdjusted: payload.items[0].quantity > stock,
           canIncrement: payload.items[0].quantity < stock,
         },
@@ -1115,7 +1186,7 @@ describe("checkout stock corrections", () => {
     await user.click(screen.getByRole("button", { name: "Place Order" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Only 1 item is currently available"
+      "Availability changed while you were checking out."
     );
     expect(storefrontApi.placeOrder).not.toHaveBeenCalled();
     await waitFor(() =>
@@ -1145,7 +1216,6 @@ describe("checkout stock corrections", () => {
           ...row,
           reference: payload.items[0],
           effectiveQuantity: payload.items[0].quantity,
-          remainingQuantity: 2,
           canIncrement: true,
         },
       ])

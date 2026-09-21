@@ -6,11 +6,7 @@ import PageTitle from "../components/PageTitle.jsx";
 import StorefrontProductCard from "../components/StorefrontProductCard.jsx";
 import * as storefrontApi from "../services/storefrontApi.js";
 import { centsToDollars } from "../utils/money.js";
-import {
-  MAX_LINE_QUANTITY,
-  remainingLabel,
-  shouldShowRemaining,
-} from "../utils/cartQuantity.js";
+import { MAX_LINE_QUANTITY } from "../utils/cartQuantity.js";
 import { useCart } from "../context/CartContext.jsx";
 
 function money(cents) {
@@ -30,12 +26,9 @@ function validQuantity(value) {
   return /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value));
 }
 
-/** Never below one, never above the basket cap or the authoritative ceiling. */
-function clampQuantity(value, ceiling) {
-  const limit = Number.isInteger(ceiling)
-    ? Math.min(MAX_LINE_QUANTITY, ceiling)
-    : MAX_LINE_QUANTITY;
-  return Math.max(1, Math.min(value, Math.max(1, limit)));
+/** A basket limit, independent of inventory. */
+function clampQuantity(value) {
+  return Math.max(1, Math.min(value, MAX_LINE_QUANTITY));
 }
 
 function customSetPrice(product, selected) {
@@ -203,7 +196,7 @@ function ProductDescription({ description }) {
 }
 
 export default function StorefrontProductPage() {
-  const { addItem } = useCart();
+  const { addItem, canAddItem } = useCart();
   const { slug } = useParams();
   const navigate = useNavigate();
   const [state, setState] = useState({ key: null, data: null, error: null });
@@ -362,50 +355,16 @@ export default function StorefrontProductPage() {
     !soldOut &&
     (product.sellableMode !== "configurable" ||
       exactVariation?.available === true);
-  /**
-   * The absolute quantity this page may offer for whatever is selected right
-   * now, or null while the selection is still incomplete.
-   *
-   * One rule per sellable kind, each reading the inventory that actually owns
-   * the units: a Configurable line is bounded by its chosen Variation and
-   * never by the parent, and a Custom Set by the scarcest component it was
-   * built from, after each group's requiredQuantity has been applied.
-   */
-  const quantityCeiling = (() => {
-    if (product.sellableMode === "configurable")
-      return exactVariation ? (exactVariation.maxQuantity ?? null) : null;
-    if (product.setType === "custom") {
-      if (!customSetGroups.length || !selectionComplete) return null;
-      const chosen = customSetGroups.map((group) =>
-        group.choices.find(
-          (choice) => choice.sku === componentSelections[group.id]
-        )
-      );
-      if (chosen.some((choice) => !Number.isInteger(choice?.maxQuantity)))
-        return null;
-      return Math.min(...chosen.map((choice) => choice.maxQuantity));
-    }
-    return Number.isInteger(product.maxQuantity) ? product.maxQuantity : null;
-  })();
-  /* A quantity the ceiling already refuses is never rendered: changing the
-     selected Variation or component corrects what is on screen at once,
-     rather than leaving an impossible figure for the Cart to pull back. */
   const displayQuantity =
     validQuantity(quantity) &&
-    Number(quantity) !== clampQuantity(Number(quantity), quantityCeiling)
-      ? String(clampQuantity(Number(quantity), quantityCeiling))
+    Number(quantity) !== clampQuantity(Number(quantity))
+      ? String(clampQuantity(Number(quantity)))
       : quantity;
   const liveQuantity = validQuantity(displayQuantity)
     ? Number(displayQuantity)
     : null;
   const atQuantityCeiling =
-    liveQuantity !== null &&
-    (liveQuantity >= MAX_LINE_QUANTITY ||
-      (Number.isInteger(quantityCeiling) && liveQuantity >= quantityCeiling));
-  const quantityRemaining =
-    Number.isInteger(quantityCeiling) && liveQuantity !== null
-      ? Math.max(0, quantityCeiling - liveQuantity)
-      : null;
+    liveQuantity !== null && liveQuantity >= MAX_LINE_QUANTITY;
   const quantityError = validQuantity(displayQuantity)
     ? ""
     : "Enter a whole number of 1 or more.";
@@ -414,47 +373,30 @@ export default function StorefrontProductPage() {
     if ((window.history.state?.idx ?? 0) > 0) navigate(-1);
     else navigate("/shop");
   }
-  /* The ceiling is enforced in the handler, not only on the disabled
-     attribute: a burst of clicks resolves against the newest quantity through
-     the functional update, so it can reach the ceiling and never pass it. */
   function changeQuantity(change) {
     setQuantity((current) =>
       String(
-        clampQuantity(
-          (validQuantity(current) ? Number(current) : 1) + change,
-          quantityCeiling
-        )
+        clampQuantity((validQuantity(current) ? Number(current) : 1) + change)
       )
     );
   }
+  const cartItem = {
+    slug: product.slug,
+    quantity: Number(displayQuantity),
+    selections: Object.entries(exactVariation?.selections ?? {}).map(
+      ([optionTypeId, optionValueId]) => ({ optionTypeId, optionValueId })
+    ),
+    ...(product.setType === "custom"
+      ? {
+          componentSelections: Object.entries(componentSelections).map(
+            ([groupId, sku]) => ({ groupId, sku })
+          ),
+        }
+      : {}),
+  };
   function addToCart() {
-    const selected =
-      product.sellableMode === "configurable"
-        ? Object.entries(exactVariation.selections).map(
-            ([optionTypeId, optionValueId]) => ({ optionTypeId, optionValueId })
-          )
-        : [];
-    addItem(
-      {
-        slug: product.slug,
-        quantity: clampQuantity(Number(quantity), quantityCeiling),
-        selections: selected,
-        ...(product.setType === "custom"
-          ? {
-              componentSelections: Object.entries(componentSelections).map(
-                ([groupId, sku]) => ({ groupId, sku })
-              ),
-            }
-          : {}),
-      },
-      product.name,
-      // The exact ceiling for the exact thing being added -- the selected
-      // Variation or the chosen components, never the parent row -- so the
-      // same most-restrictive-wins rule CartContext applies to a Shop card's
-      // listing figure applies here too, for whichever configurable or
-      // Custom Set selection this happens to be.
-      { maxQuantity: quantityCeiling }
-    );
+    if (quantityError || !selectionComplete || !available) return;
+    addItem(cartItem, product.name);
   }
   return (
     <>
@@ -625,7 +567,7 @@ export default function StorefrontProductPage() {
                       : "An included item is currently unavailable."}
                 </p>
               ) : null}
-              {/* Quantity, the stock note and the priced action read as one
+              {/* Quantity and the priced action read as one
                   decision, so they share a block rather than floating apart. */}
               <div className="storefront-purchase-block">
                 <div className="storefront-product-quantity-row">
@@ -650,19 +592,17 @@ export default function StorefrontProductPage() {
                     <button
                       type="button"
                       aria-label="Increase quantity"
-                      disabled={atQuantityCeiling}
+                      disabled={atQuantityCeiling || !canAddItem(cartItem)}
                       onClick={() => changeQuantity(1)}
                     >
                       +
                     </button>
                   </div>
                 </div>
-                {shouldShowRemaining(quantityRemaining) ? (
-                  <p className="storefront-quantity-remaining" aria-live="polite">
-                    <strong>{remainingLabel(quantityRemaining)}</strong>
-                  </p>
-                ) : null}
-                <p id="product-quantity-error" className="storefront-field-error">
+                <p
+                  id="product-quantity-error"
+                  className="storefront-field-error"
+                >
                   {quantityError}
                 </p>
                 <button
@@ -672,7 +612,7 @@ export default function StorefrontProductPage() {
                     Boolean(quantityError) ||
                     !selectionComplete ||
                     !available ||
-                    quantityCeiling === 0
+                    !canAddItem(cartItem)
                   }
                   onClick={addToCart}
                   aria-label={

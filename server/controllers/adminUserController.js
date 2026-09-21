@@ -110,22 +110,6 @@ export function createAdminUserController({ adminUserService, authConfig }) {
         next(error);
       }
     },
-    async setPassword(request, response, next) {
-      try {
-        const result = await adminUserService.setPendingStaffPassword({
-          userId: request.params.id,
-          password: request.body.password,
-          confirmPassword: request.body.confirmPassword,
-          actorUserId: request.adminUser.id,
-        });
-        response.status(200).json({
-          user: publicUser(result.user),
-          message: result.message,
-        });
-      } catch (error) {
-        next(error);
-      }
-    },
     async deactivate(request, response, next) {
       try {
         const user = await adminUserService.setActive({

@@ -327,7 +327,10 @@ test("a genuinely cancelled Order (new status) is terminal, same as legacy denie
   assert.equal(order.statusLabel, "Cancelled");
   assert.ok(!order.timeline.some(({ step }) => step === "delivered"));
   assert.ok(!order.timeline.some(({ state }) => state === "upcoming"));
-  assert.doesNotMatch(JSON.stringify(order), /restock|inventory|cancellation_return/i);
+  assert.doesNotMatch(
+    JSON.stringify(order),
+    /restock|inventory|cancellation_return/i
+  );
 });
 
 test("lookups are throttled before the Order is read", async () => {
@@ -460,4 +463,62 @@ test("the public route is bounded, JSON-only, and never cached", async () => {
   } finally {
     await close(server);
   }
+});
+
+/* Batch 1 reconciliation: a refund is a financial event, not a fulfilment
+   one. A delivered Order that was later refunded was still delivered, and the
+   customer's timeline must keep saying so -- the refund shows up as a payment
+   status, which is where a customer would look for it. */
+test("a delivered Order that was refunded still tracks as Delivered", async () => {
+  const pool = stubPool({
+    order: {
+      ...ORDER_ROW,
+      status: "delivered",
+      payment_status: "refunded",
+    },
+  });
+  const { service: tracker } = service(pool);
+  const { order } = await tracker.trackOrder(
+    { trackingId: TRACKING_ID, phone: "70 123-456" },
+    "127.0.0.1"
+  );
+  const timeline = order.timeline;
+
+  assert.equal(order.status, "delivered");
+  assert.equal(order.statusLabel, "Delivered");
+  // The money is reported where money belongs.
+  assert.equal(order.paymentStatus, "refunded");
+  assert.equal(order.paymentStatusLabel, "Refunded");
+
+  // The full progression is shown, ending on Delivered as the current step --
+  // not truncated the way a genuinely terminal state like Cancelled is.
+  assert.deepEqual(
+    timeline.map(({ step }) => step),
+    ["placed", "confirmed", "out_for_delivery", "delivered"]
+  );
+  assert.equal(timeline.at(-1).state, "current");
+  assert.equal(
+    timeline.some(({ step }) => step === "refunded"),
+    false,
+    "refunded must never appear as a fulfilment step"
+  );
+});
+
+/* Legacy compatibility: Orders refunded under the old behaviour still carry
+   `refunded` as their order status. They must keep rendering, with the
+   terminal treatment they were written with. */
+test("a legacy Order stored as refunded still renders as a terminal step", async () => {
+  const pool = stubPool({
+    order: { ...ORDER_ROW, status: "refunded", payment_status: "refunded" },
+  });
+  const { service: tracker } = service(pool);
+  const { order } = await tracker.trackOrder(
+    { trackingId: TRACKING_ID, phone: "70 123-456" },
+    "127.0.0.1"
+  );
+  const timeline = order.timeline;
+
+  assert.equal(order.statusLabel, "Refunded");
+  assert.equal(timeline.at(-1).step, "refunded");
+  assert.equal(timeline.at(-1).state, "complete");
 });

@@ -5,6 +5,7 @@ import CatalogFilters from "../components/CatalogFilters.jsx";
 import CatalogStatusBadge from "../components/CatalogStatusBadge.jsx";
 import ProductThumbnail from "../components/ProductThumbnail.jsx";
 import { useRealtime } from "../hooks/useRealtime.js";
+import { PASSIVE_REQUEST } from "../services/api.js";
 import { ToastContext } from "../hooks/useToast.js";
 import { successToast } from "../utils/mutationFeedback.js";
 import {
@@ -72,6 +73,7 @@ export default function AdminProductsPage({ drawerProductId = null }) {
     [error, setError] = useState(""),
     [refreshToken, setRefreshToken] = useState(0),
     requestSequence = useRef(0),
+    lastInteractiveRequest = useRef(null),
     restoredScrollRef = useRef(restoredState?.scrollY ?? null),
     scrollPositionRef = useRef(0),
     // Set right before a WS-triggered refresh and read (then cleared) at the
@@ -149,9 +151,17 @@ export default function AdminProductsPage({ drawerProductId = null }) {
     const sequence = ++requestSequence.current,
       silent = silentRefresh.current;
     silentRefresh.current = false;
+    const previous = lastInteractiveRequest.current;
+    if (!previous || previous.filters !== filters || previous.page !== page)
+      lastInteractiveRequest.current = { filters, page, active: true };
     const timer = setTimeout(() => {
+      const passive = !lastInteractiveRequest.current.active;
+      lastInteractiveRequest.current.active = false;
       if (!silent) setLoading(true);
-      void listProducts({ ...filters, page, pageSize: PAGE_SIZE }).then(
+      void listProducts(
+        { ...filters, page, pageSize: PAGE_SIZE },
+        passive ? PASSIVE_REQUEST : undefined
+      ).then(
         (response) => {
           if (sequence !== requestSequence.current) return;
           setProducts(response.products);
@@ -162,6 +172,12 @@ export default function AdminProductsPage({ drawerProductId = null }) {
           };
           setPagination(nextPagination);
           if (nextPagination.totalPages && page > nextPagination.totalPages) {
+            if (passive)
+              lastInteractiveRequest.current = {
+                filters,
+                page: nextPagination.totalPages,
+                active: false,
+              };
             setPage(nextPagination.totalPages);
           }
           setError("");
@@ -192,10 +208,7 @@ export default function AdminProductsPage({ drawerProductId = null }) {
             activation.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => navigate("/admin/products/new")}
-        >
+        <button type="button" onClick={() => navigate("/admin/products/new")}>
           New product
         </button>
       </div>

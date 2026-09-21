@@ -2626,9 +2626,6 @@
   min-height: 60px;
   resize: none;
 }
-.storefront-field-notes textarea {
-  min-height: 44px;
-}
 .storefront-phone-input {
   display: grid;
   grid-template-columns: auto 1fr;
@@ -3301,7 +3298,10 @@
   .storefront-cart-drawer-image {
     width: 58px;
   }
-  .storefront-cart-drawer-scroll > section[aria-label="Cart items"] > article .storefront-cart-remove-button {
+  .storefront-cart-drawer-scroll
+    > section[aria-label="Cart items"]
+    > article
+    .storefront-cart-remove-button {
     grid-column: 2;
     justify-self: start;
   }

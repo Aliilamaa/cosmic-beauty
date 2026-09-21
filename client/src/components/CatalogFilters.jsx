@@ -156,6 +156,10 @@ export function AdminCategoryPicker({
     }
   }
 
+  const below = panelRect ? window.innerHeight - panelRect.bottom - 12 : 0;
+  const above = panelRect ? panelRect.top - 12 : 0;
+  const opensAbove = below < 160 && above > below;
+
   return (
     <div
       className="catalog-category-filter"
@@ -190,7 +194,12 @@ export function AdminCategoryPicker({
               aria-label={label}
               style={{
                 position: "fixed",
-                top: panelRect.bottom + 4,
+                top: opensAbove ? panelRect.top - 4 : panelRect.bottom + 4,
+                maxHeight: Math.max(
+                  0,
+                  Math.min(320, opensAbove ? above : below)
+                ),
+                transform: opensAbove ? "translateY(-100%)" : undefined,
                 left: panelRect.left,
                 width: panelRect.width,
                 /* Above both --z-drawer (300) and --z-modal (400): this

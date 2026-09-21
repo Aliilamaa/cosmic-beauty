@@ -15,14 +15,21 @@ const restoreOutbound = installNoOutboundGuards();
 after(restoreOutbound);
 const { sec3ConnectionConfig, withSafeFailure } =
   await import("./sec3IntegrityLive.test.js");
-const source = await readFile(
-  new URL("./sec3IntegrityLive.test.js", import.meta.url),
-  "utf8"
-);
-const orderServiceSource = await readFile(
-  new URL("../services/orderService.js", import.meta.url),
-  "utf8"
-);
+// Normalized once here so every exact-text assertion below is checkout-
+// independent: a Windows clone with core.autocrlf can check these files out
+// as CRLF, which would otherwise break a literal "\n" adjacency match.
+const source = (
+  await readFile(
+    new URL("./sec3IntegrityLive.test.js", import.meta.url),
+    "utf8"
+  )
+).replace(/\r\n/g, "\n");
+const orderServiceSource = (
+  await readFile(
+    new URL("../services/orderService.js", import.meta.url),
+    "utf8"
+  )
+).replace(/\r\n/g, "\n");
 const sentinel = "OFFLINE_ONLY_SECRET_SENTINEL";
 const dedicatedText = (overrides = {}) =>
   Object.entries({

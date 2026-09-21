@@ -1,10 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { forgotPassword } from "../services/authApi.js";
-import {
-  changeUsername,
-  sendResetEmail,
-  setStaffPassword,
-} from "../services/adminUsersApi.js";
+import { changeUsername, sendResetEmail } from "../services/adminUsersApi.js";
 import { clearLocalSession } from "../services/authApi.js";
 import { setCsrfToken } from "../services/api.js";
 
@@ -26,17 +22,11 @@ it("uses the public forgot-password JSON contract", async () => {
   expect(JSON.parse(options.body)).toEqual({ email: "person@example.test" });
 });
 
-it("uses direct Staff password and reset-email endpoints", async () => {
-  await setStaffPassword("user-id", {
-    password: "ValidPassword123",
-    confirmPassword: "ValidPassword123",
-  });
+it("uses the reset-email endpoint", async () => {
   await sendResetEmail("user-id");
-  expect(globalThis.fetch.mock.calls.map(([url]) => url)).toEqual([
-    expect.stringMatching(/\/api\/admin\/users\/user-id\/password$/),
-    expect.stringMatching(/\/api\/admin\/users\/user-id\/reset-email$/),
-  ]);
-  expect(globalThis.fetch.mock.calls[0][1].method).toBe("PATCH");
+  const [url, options] = globalThis.fetch.mock.calls[0];
+  expect(url).toMatch(/\/api\/admin\/users\/user-id\/reset-email$/);
+  expect(options.method).toBe("POST");
 });
 
 it("uses the optimistic username update contract", async () => {

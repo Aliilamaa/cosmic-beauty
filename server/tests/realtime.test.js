@@ -13,6 +13,56 @@ import {
 
 const ORIGIN = "http://localhost:5173";
 
+for (const trigger of ["heartbeat", "delivery"]) {
+  test(`idle timeout closes WebSocket on ${trigger} without refreshing activity`, async (t) => {
+    const server = createServer((_request, response) => response.end());
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const publisher = createRealtimePublisher();
+    let elapsed = 0;
+    let checks = 0;
+    const realtime = createRealtimeWebSocketServer({
+      server,
+      publisher,
+      clientUrl: ORIGIN,
+      sessionCookieName: "session",
+      authenticateSession: async (token, options) => {
+        assert.equal(token, "admin");
+        assert.deepEqual(options, { passive: true });
+        return sessionFor("admin");
+      },
+      validateSession: async (id) => {
+        assert.equal(id, "session-admin");
+        checks += 1;
+        return elapsed < 30 * 60_000 ? sessionFor("admin") : null;
+      },
+      heartbeatMilliseconds: trigger === "heartbeat" ? 20 : 60_000,
+    });
+    t.after(async () => {
+      await realtime.close();
+      server.close();
+    });
+    const { socket, firstMessage } = await openSocket(
+      `ws://127.0.0.1:${server.address().port}${ADMIN_REALTIME_PATH}`,
+      {
+        origin: ORIGIN,
+        headers: { Cookie: "session=admin" },
+      }
+    );
+    t.after(() => socket.terminate());
+    await firstMessage;
+    elapsed = 30 * 60_000 - 1;
+    const delivered = nextMessage(socket);
+    publisher.publishAdmin("order.updated", { entityId: "order-1" });
+    await delivered;
+    assert.ok(checks > 0);
+    const closed = nextClose(socket);
+    elapsed += 1;
+    if (trigger === "delivery")
+      publisher.publishAdmin("order.updated", { entityId: "order-2" });
+    assert.equal((await closed).code, 4001);
+  });
+}
+
 function nextMessage(socket) {
   return new Promise((resolve, reject) => {
     socket.once("message", (data) => resolve(JSON.parse(data.toString())));

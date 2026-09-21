@@ -4,6 +4,7 @@ import AdminDrawer from "./AdminDrawer.jsx";
 import AdminIcon from "./AdminIcon.jsx";
 import { ToastContext } from "../hooks/useToast.js";
 import { useRealtime } from "../hooks/useRealtime.js";
+import { PASSIVE_REQUEST } from "../services/api.js";
 import * as notificationsApi from "../services/adminNotificationsApi.js";
 import { formatLocalDateTime } from "../utils/dateTime.js";
 
@@ -69,7 +70,10 @@ export default function AdminNotificationBell({ userId }) {
   const [unreadCount, setUnreadCount] = useState(0);
   const [loading, setLoading] = useState(Boolean(userId));
   const [error, setError] = useState("");
-  const [refreshCount, setRefreshCount] = useState(0);
+  const [refreshCount, setRefreshCount] = useState({
+    revision: 0,
+    passive: true,
+  });
   const [filter, setFilter] = useState("all");
   const [itemMenu, setItemMenu] = useState(null);
   const bellRef = useRef(null);
@@ -84,10 +88,10 @@ export default function AdminNotificationBell({ userId }) {
   // person even for a single frame, and there is no reset effect to get wrong.
   useEffect(() => {
     if (!userId) return undefined;
-    const run = () => {
+    const run = (passive = true) => {
       const request = ++sequence.current;
       notificationsApi
-        .listNotifications(LIMIT)
+        .listNotifications(LIMIT, passive ? PASSIVE_REQUEST : undefined)
         .then(
           (result) => {
             // An older poll response must never overwrite newer state.
@@ -127,26 +131,33 @@ export default function AdminNotificationBell({ userId }) {
           if (request === sequence.current) setLoading(false);
         });
     };
-    run();
+    run(refreshCount.passive);
     const timer = setInterval(run, POLL_INTERVAL_MS);
     return () => clearInterval(timer);
   }, [userId, refreshCount, toast]);
 
-  function refresh() {
+  function refresh(passive = false) {
     setLoading(true);
     setError("");
-    setRefreshCount((count) => count + 1);
+    setRefreshCount((current) => ({
+      revision: current.revision + 1,
+      passive: passive === true,
+    }));
   }
 
   // The realtime event carries no notification data of its own -- it is
   // purely "a notification changed, refetch" -- so this reuses the exact
-  // refresh() the Retry button and the poll already call. The existing
+  // refresh() as Retry, but explicitly marks its refetch passive. The existing
   // sequence guard and knownIdsRef toast-once-per-id logic in the poll
   // effect above are what actually prevent duplicate toasts.
   useEffect(() => {
     if (!userId) return undefined;
-    const unsubscribeCreated = subscribe("notification.created", refresh);
-    const unsubscribeUpdated = subscribe("notification.updated", refresh);
+    const unsubscribeCreated = subscribe("notification.created", () =>
+      refresh(true)
+    );
+    const unsubscribeUpdated = subscribe("notification.updated", () =>
+      refresh(true)
+    );
     return () => {
       unsubscribeCreated();
       unsubscribeUpdated();

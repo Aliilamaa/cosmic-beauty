@@ -7,6 +7,7 @@ import {
   createPublicOrderRoutes,
 } from "../routes/orderRoutes.js";
 import { createOrderService } from "../services/orderService.js";
+import { placementPool } from "./fixtures/placementPool.js";
 import { createGetClientAddress } from "../utils/clientAddress.js";
 
 function listen(app) {
@@ -30,7 +31,6 @@ const checkout = {
     email: "guest@example.test",
     address: "Main Street 10",
     area: "Beirut",
-    notes: "",
   },
   deliveryArea: "beirut",
   paymentMethod: "cash_on_delivery",
@@ -121,163 +121,6 @@ test("placement without email delivery refuses before any database or rate-limit
   assert.equal(touched, false);
 });
 
-function placementPool({ failCommit = false } = {}) {
-  const productId = "33333333-3333-4333-8333-333333333333";
-  const relatedProductId = "44444444-4444-4444-8444-444444444444";
-  const statements = [];
-  let createdOrderId = null;
-  let createdTrackingId = null;
-  const orderRow = () => ({
-    id: createdOrderId,
-    tracking_id: createdTrackingId,
-    order_number: "12",
-    status: "placed",
-    payment_method: "cash_on_delivery",
-    payment_status: "pending",
-    placed_at: new Date("2026-09-09T12:00:00.000Z"),
-    delivery_area: "beirut",
-    delivery_fee_cents: 500,
-    subtotal_cents: 2000,
-    total_cents: 2500,
-  });
-  const query = async (sql, values = []) => {
-    statements.push({ sql, values });
-    if (sql === "COMMIT" && failCommit) throw new Error("commit failed");
-    if (
-      /^(BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT)/.test(
-        sql
-      )
-    )
-      return { rows: [], rowCount: 0 };
-    if (sql.includes("FROM orders WHERE idempotency_key=$1"))
-      return { rows: [], rowCount: 0 };
-    if (
-      sql.includes("SELECT id,slug,name,sellable_mode") &&
-      sql.includes("FOR UPDATE")
-    )
-      return {
-        rows: [
-          {
-            id: productId,
-            slug: "example",
-            name: "Example Product",
-            sellable_mode: "simple",
-            set_type: "none",
-            simple_sku: "EXAMPLE-1",
-          },
-        ],
-        rowCount: 1,
-      };
-    if (sql.includes("SELECT id,name FROM catalog_brands"))
-      return { rows: [], rowCount: 0 };
-    if (
-      sql.includes("SELECT product.id,product.slug") &&
-      sql.includes("WHERE product.slug=$1")
-    )
-      return {
-        rows: [
-          {
-            id: productId,
-            slug: "example",
-            name: "Example Product",
-            brand_id: null,
-            brand_name: null,
-            sellable_mode: "simple",
-            set_type: "none",
-            base_price_cents: 2000,
-            simple_sale_price_cents: null,
-            available_quantity: 5,
-            primary_image_id: null,
-          },
-        ],
-        rowCount: 1,
-      };
-    if (sql.includes("FROM store_details WHERE id=1 FOR SHARE"))
-      return {
-        rows: [
-          {
-            beirut_delivery_fee_cents: 500,
-            outside_beirut_delivery_fee_cents: 800,
-            order_notification_email: "orders@example.test",
-          },
-        ],
-        rowCount: 1,
-      };
-    if (
-      sql.includes("FROM simple_inventory_levels") &&
-      sql.includes("FOR UPDATE")
-    )
-      return {
-        rows: [
-          {
-            on_hand_quantity: 5,
-            reserved_quantity: 0,
-            available_quantity: 5,
-            version: 1,
-          },
-        ],
-        rowCount: 1,
-      };
-    if (sql.includes("INSERT INTO orders")) {
-      createdOrderId = values[0];
-      createdTrackingId = values[1];
-      return {
-        rows: [
-          {
-            tracking_id: createdTrackingId,
-            order_number: "12",
-            placed_at: new Date("2026-09-09T12:00:00.000Z"),
-          },
-        ],
-        rowCount: 1,
-      };
-    }
-    if (sql.includes("UPDATE simple_inventory_levels"))
-      return { rows: [{ version: 2 }], rowCount: 1 };
-    if (sql.includes("FROM custom_set_group_choices"))
-      return {
-        rows: [
-          { product_id: productId },
-          { product_id: relatedProductId },
-          { product_id: relatedProductId },
-        ],
-        rowCount: 3,
-      };
-    if (sql === "SELECT * FROM orders WHERE id=$1")
-      return { rows: [orderRow()], rowCount: 1 };
-    if (sql.includes("FROM order_items WHERE order_id=$1"))
-      return {
-        rows: [
-          {
-            product_name_snapshot: "Example Product",
-            sellable_mode_snapshot: "simple",
-            set_type_snapshot: "none",
-            selected_options_snapshot: [],
-            regular_price_cents: 2000,
-            sale_price_cents: null,
-            unit_price_cents: 2000,
-            quantity: 1,
-            line_total_cents: 2000,
-          },
-        ],
-        rowCount: 1,
-      };
-    return { rows: [], rowCount: 1 };
-  };
-  return {
-    statements,
-    productId,
-    relatedProductId,
-    get createdOrderId() {
-      return createdOrderId;
-    },
-    query,
-    async connect() {
-      return { query, release() {} };
-    },
-  };
-}
-
 function placementService(pool, events) {
   return createOrderService({
     pool,
@@ -342,6 +185,29 @@ test("successful placement publishes one deduplicated post-commit invalidation s
   }
 });
 
+test("stock privacy keeps placement quantity enforcement authoritative", async () => {
+  for (const quantity of [0, 6, 100]) {
+    const pool = placementPool();
+    await assert.rejects(
+      placementService(pool, []).placeOrder(
+        { ...checkout, items: [{ ...checkout.items[0], quantity }] },
+        "c90e1736-822d-4e88-82ed-5c1dde8ba003",
+        "127.0.0.1"
+      ),
+      (error) =>
+        error.code === (quantity === 6 ? "ORDER_CART_CHANGED" : "INVALID_CART")
+    );
+    assert.equal(
+      pool.statements.some(
+        ({ sql }) =>
+          sql.includes("INSERT INTO orders") ||
+          sql.includes("UPDATE simple_inventory_levels")
+      ),
+      false
+    );
+  }
+});
+
 test("a failed placement commit publishes no realtime invalidation", async () => {
   const pool = placementPool({ failCommit: true });
   const events = [];
@@ -369,6 +235,8 @@ const paidOrder = (overrides = {}) => ({
   id: ORDER_ID,
   tracking_id: "CB-0123456789ABCDEFGHJK",
   order_number: "12",
+  customer_name: "Guest Customer",
+  customer_email: "guest@example.test",
   status: "delivered",
   payment_method: "cash_on_delivery",
   payment_status: "paid",
@@ -411,7 +279,7 @@ function refundPool({
     if (sql.includes("UPDATE orders SET payment_status='refunded'"))
       return {
         rowCount: 1,
-        rows: [{ ...order, payment_status: "refunded", status: "refunded" }],
+        rows: [{ ...order, payment_status: "refunded" }],
       };
     return { rowCount: 0, rows: [] };
   };
@@ -424,10 +292,30 @@ function refundPool({
   };
 }
 
-const refundService = (pool, realtimePublisher = null) =>
+/* Cancellation and Refund both notify the customer, so the service can no
+   longer be built without an email queue. The stub records what would be
+   enqueued and, like the real one, is handed the live transaction client --
+   which is what lets a test assert the message was queued inside the
+   transaction rather than after it. */
+const emailQueueStub = () => {
+  const queued = [];
+  return {
+    queued,
+    enqueue: async (_queryable, message) => {
+      queued.push(message);
+      return { deliveryId: "delivery", state: "pending", created: true };
+    },
+  };
+};
+
+const refundService = (
+  pool,
+  realtimePublisher = null,
+  emailDeliveryService = emailQueueStub()
+) =>
   createOrderService({
     pool,
-    emailDeliveryService: null,
+    emailDeliveryService,
     orderRateLimitService: null,
     realtimePublisher,
   });
@@ -450,7 +338,21 @@ test("a refund reverses exactly the payment it names, from the ledger not the re
   );
 
   assert.equal(result.order.paymentStatus, "refunded");
-  assert.equal(result.order.status, "refunded");
+  // The fulfilment status is left exactly as it was: this Order was
+  // delivered, and a refund does not un-deliver it.
+  assert.equal(result.order.status, "delivered");
+  // Word-bounded: `payment_status='refunded'` is exactly what this refund
+  // should write, so a plain substring check would pass while the fulfilment
+  // status was being clobbered.
+  assert.equal(
+    pool.statements.some(({ sql }) =>
+      sql
+        .replace(/payment_status/g, "paymentStatus")
+        .includes("status='refunded'")
+    ),
+    false,
+    "no statement may write refunded to the Order status"
+  );
 
   const inserted = pool.statements.find(({ sql }) =>
     sql.includes("INSERT INTO transactions")
@@ -465,13 +367,14 @@ test("a refund reverses exactly the payment it names, from the ledger not the re
     "USD",
     PAYMENT_ID,
   ]);
-  // Both the money and the Order state are recorded, in one transaction.
-  assert.equal(
-    pool.statements.filter(({ sql }) =>
-      sql.includes("INSERT INTO order_status_history")
-    ).length,
-    2
+  // One history event, because one thing changed: the money came back. A
+  // second, order_status row would be recording a transition that never
+  // happened.
+  const historyEvents = pool.statements.filter(({ sql }) =>
+    sql.includes("INSERT INTO order_status_history")
   );
+  assert.equal(historyEvents.length, 1);
+  assert.match(historyEvents[0].sql, /'payment_status','paid','refunded'/);
   assert.equal(pool.statements.at(-1).sql, "COMMIT");
   assert.deepEqual(
     events.map(({ type, afterCommit }) => [type, afterCommit]),
@@ -856,9 +759,11 @@ test("Staff cannot reach a refund through the status route", async () => {
   }
 });
 
-/* The state machine. Deny is retired for new Orders; Cancel replaces it,
-   reachable only from `confirmed`. */
-test("Cancel is reachable only from confirmed", async () => {
+/* The state machine. Deny is retired for new Orders; Cancel replaces it, and
+   is available only before the goods leave -- from `placed` and `confirmed`.
+   Once an Order is out for delivery the answer is Delivery Failed, because
+   the stock is no longer on the shelf to credit back. */
+test("Cancel is refused once the Order has left, or is already settled", async () => {
   function attempt(fromStatus) {
     const rows = [
       {
@@ -890,11 +795,12 @@ test("Cancel is reachable only from confirmed", async () => {
   }
 
   for (const fromStatus of [
-    "placed",
     "out_for_delivery",
+    "delivery_failed",
     "delivered",
     "denied",
     "refunded",
+    "cancelled",
   ]) {
     await assert.rejects(
       attempt(fromStatus),

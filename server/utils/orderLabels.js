@@ -1,11 +1,17 @@
 // Customer-facing wording for Order lifecycle values. Raw database labels are
 // never sent to the storefront. `denied` deliberately reads as "Cancelled" for
-// customers; `refunded` is reserved by the schema but Refund is not implemented.
+// customers.
+//
+// `refunded` appears in BOTH maps below, meaning two different things. As a
+// payment status it is live and current: that is where a refund is recorded.
+// As an order status it is legacy only -- refunds no longer touch fulfilment,
+// so nothing new can carry it, and it stays purely so historical rows render.
 const ORDER_STATUS_LABELS = Object.freeze({
   placed: "Placed",
   confirmed: "Confirmed",
   out_for_delivery: "Out for delivery",
   delivered: "Delivered",
+  delivery_failed: "Delivery failed",
   denied: "Cancelled",
   cancelled: "Cancelled",
   refunded: "Refunded",

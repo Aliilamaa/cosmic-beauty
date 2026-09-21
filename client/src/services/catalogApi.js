@@ -69,13 +69,13 @@ export const removeBrandLogo = (id, expectedVersion) =>
     method: "DELETE",
     body: { expectedVersion },
   });
-export const listProducts = (filters = {}) => {
+export const listProducts = (filters = {}, options) => {
   const query = new URLSearchParams(
     Object.entries(filters).filter(
       ([, value]) => value !== "" && value !== null && value !== undefined
     )
   );
-  return apiRequest(`/api/admin/catalog/products?${query}`);
+  return apiRequest(`/api/admin/catalog/products?${query}`, options);
 };
 export const getProduct = (id) =>
   apiRequest(`/api/admin/catalog/products/${id}`);

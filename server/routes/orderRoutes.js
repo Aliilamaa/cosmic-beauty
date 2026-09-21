@@ -40,21 +40,30 @@ export function createAdminOrderRoutes({
   });
   router.get("/", controller.list);
   router.get("/:id", controller.detail);
-  /* Fulfilment, not money: Confirm, Cancel, dispatch and delivery all go
-     through this one route, and updateStatus itself hard-refuses the one
-     status that would move money (`refunded`) before touching anything --
-     see REFUND_REQUIRES_REFUND_ACTION in orderService.js. That refusal is
-     what makes it safe for this route to inherit the router's admin+staff
-     guard rather than carrying its own narrower one: the reachable target
-     set is exactly the four fulfilment transitions Staff are meant to
-     drive, and money stays behind the two routes below, which keep their
-     admin-only guard. */
+  /* Fulfilment, not money: Confirm, Cancel, dispatch, delivery and Delivery
+     Failed all go through this one route, and updateStatus itself hard-refuses
+     `refunded` before touching anything -- see REFUND_REQUIRES_REFUND_ACTION
+     in orderService.js. That refusal is what makes it safe for this route to
+     inherit the router's admin+staff guard rather than carrying its own
+     narrower one: the reachable target set is exactly the five fulfilment
+     states Staff are meant to drive, and money stays behind the two routes
+     below, which keep their admin-only guard. */
   router.patch(
     "/:id/status",
     requireTrustedOrigin,
     requireJson,
     csrfProtection,
     controller.status
+  );
+  /* Confirming returned stock is warehouse work, not money: it moves
+     inventory and nothing else, so it sits with the fulfilment route under
+     the router's admin+staff guard. */
+  router.patch(
+    "/:id/returned-stock",
+    requireTrustedOrigin,
+    requireJson,
+    csrfProtection,
+    controller.returnedStock
   );
   router.patch(
     "/:id/payment",

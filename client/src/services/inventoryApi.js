@@ -1,5 +1,5 @@
 import { apiRequest } from "./api.js";
-export const listInventory = (filters = {}) => {
+export const listInventory = (filters = {}, options) => {
   const normalized =
     typeof filters === "string" ? { search: filters } : filters;
   const query = new URLSearchParams(
@@ -7,7 +7,7 @@ export const listInventory = (filters = {}) => {
       ([, value]) => value !== "" && value !== null && value !== undefined
     )
   );
-  return apiRequest(`/api/admin/inventory?${query}`);
+  return apiRequest(`/api/admin/inventory?${query}`, options);
 };
 export const getInventoryHistory = (variantId, cursor = null) => {
   const query = new URLSearchParams();

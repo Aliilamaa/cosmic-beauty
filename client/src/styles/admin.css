@@ -533,6 +533,7 @@
 .badge-danger,
 .order-badge-order-denied,
 .order-badge-order-cancelled,
+.order-badge-order-delivery-failed,
 .order-badge-payment-failed,
 .order-badge-order-refunded,
 .order-badge-payment-refunded,
@@ -2781,8 +2782,22 @@
     flex-direction: column;
   }
   .catalog-category-filter {
+    flex-basis: auto;
     width: 100%;
+    min-width: 0;
     max-width: none;
+  }
+  .catalog-filters > label {
+    flex-basis: auto;
+    width: 100%;
+    min-width: 0;
+  }
+  .catalog-filters input,
+  .catalog-filters select,
+  .catalog-category-trigger {
+    width: 100%;
+    min-width: 0;
+    min-height: 44px;
   }
   /* Stacked into a column above, so the row-layout flex-basis these two
      carry (320px / 210px along a now-vertical main axis) would otherwise
@@ -4923,6 +4938,7 @@ a.admin-stat-card:hover {
   margin: 0;
   font-family: var(--font-ui);
 }
+
 
 /* =====================================================================
    Product editor.
@@ -8247,7 +8263,6 @@ form.product-editor-column {
     overflow-x: visible;
   }
 }
-
 
 /* =====================================================================
    Product Variants -- density pass.

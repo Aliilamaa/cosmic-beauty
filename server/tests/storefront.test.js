@@ -252,6 +252,9 @@ test("landing projection is generic and contains no sensitive catalog data", asy
   for (const forbidden of [
     "sku",
     "availableQuantity",
+    "maxQuantity",
+    "remainingQuantity",
+    "sellable_units",
     "lowStockThreshold",
     "orderNotificationEmail",
     "audit",
@@ -262,7 +265,10 @@ test("landing projection is generic and contains no sensitive catalog data", asy
     sql.includes("SELECT product.slug")
   );
   assert.match(productQuery, /product\.status='active'/);
-  assert.match(productQuery, /PUBLIC_AVAILABLE_QUANTITY_SQL|available_quantity/);
+  assert.match(
+    productQuery,
+    /PUBLIC_AVAILABLE_QUANTITY_SQL|available_quantity/
+  );
   assert.match(productQuery, /\) > 0/);
   assert.match(
     productQuery,
@@ -298,9 +304,7 @@ test("landing returns every eligible Featured product without a count cap", asyn
       featured.map(({ slug }) => slug)
     );
     assert.equal(
-      landing.featuredProducts.some(({ slug }) =>
-        slug.startsWith("ordinary-")
-      ),
+      landing.featuredProducts.some(({ slug }) => slug.startsWith("ordinary-")),
       false
     );
   }
@@ -808,7 +812,6 @@ test("product detail is a sanitized consistent projection for configurable produ
     regularPriceCents: 3200,
     salePriceCents: 2800,
     available: true,
-    maxQuantity: 3,
     imageId: "30000000-0000-4000-8000-000000000002",
   });
   for (const forbidden of [
@@ -816,6 +819,8 @@ test("product detail is a sanitized consistent projection for configurable produ
     "stock",
     "threshold",
     "availableQuantity",
+    "maxQuantity",
+    "remainingQuantity",
     "variantId",
   ])
     assert.equal(
@@ -886,6 +891,13 @@ test("simple, Ready Set, and Custom Set detail shapes preserve public boundaries
   const custom = await createStorefrontService({ pool: customPool }).getProduct(
     "moon-serum"
   );
+  for (const payload of [simple, ready, custom])
+    assert.doesNotMatch(
+      JSON.stringify(payload),
+      /"(?:maxQuantity|remainingQuantity|availableQuantity|available_quantity|sellable_units|onHandQuantity|reservedQuantity)"/
+    );
+  assert.equal(custom.product.customSetGroups[0].requiredQuantity, 2);
+  assert.equal(custom.product.customSetGroups[0].choices[0].available, true);
   assert.deepEqual(custom.product.setComponents, []);
   assert.equal(JSON.stringify(custom).includes("component_sku"), false);
   assert.equal(custom.product.customSetGroups[0].name, "Choose lip color");

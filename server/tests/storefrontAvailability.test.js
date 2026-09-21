@@ -45,35 +45,25 @@ test("availability is derived from the authoritative computed quantity", () => {
   assert.equal(productView(baseRow, new Map()).available, null);
 });
 
-test("listing publishes a basket ceiling, not a warehouse total, and only for simple/ready-set rows", () => {
-  // Simple (and Ready Set, which is stored as sellable_mode "simple"): the
-  // row figure is a purchasable quantity, capped at the basket's own rule --
-  // the same number product detail already publishes for these modes.
-  const simple = productView({ ...baseRow, available_quantity: 7 }, new Map());
-  assert.equal(simple.maxQuantity, 7);
-  assert.equal(Object.hasOwn(simple, "availableQuantity"), false);
-
-  const deep = productView(
-    { ...baseRow, available_quantity: 5000 },
-    new Map()
-  );
-  assert.equal(deep.maxQuantity, 99);
-
-  // Configurable and Custom Set publish none: their row figure is a rollup
-  // across variants or components, never a single purchasable quantity --
-  // exactly why detail also withholds it until a variant is matched or
-  // components are chosen.
-  const configurable = productView(
-    { ...baseRow, sellable_mode: "configurable", available_quantity: 12 },
-    new Map()
-  );
-  assert.equal(configurable.maxQuantity, null);
-
-  const customSet = productView(
-    { ...baseRow, set_type: "custom", available_quantity: 12 },
-    new Map()
-  );
-  assert.equal(customSet.maxQuantity, null);
+test("listing exposes availability without numeric inventory for every product kind", () => {
+  for (const overrides of [
+    {},
+    { set_type: "ready" },
+    { set_type: "custom" },
+    { sellable_mode: "configurable" },
+  ]) {
+    for (const available_quantity of [0, 1, 7, 5000]) {
+      const view = productView(
+        { ...baseRow, ...overrides, available_quantity },
+        new Map()
+      );
+      assert.equal(view.available, available_quantity > 0);
+      assert.doesNotMatch(
+        JSON.stringify(view),
+        /"(?:maxQuantity|remainingQuantity|availableQuantity|available_quantity|sellable_units|onHandQuantity|reservedQuantity)"/
+      );
+    }
+  }
 });
 
 test("every product view is fed a computed availability column", () => {

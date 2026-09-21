@@ -15,7 +15,10 @@ export function createPublicContentController({
     async policy(request, response, next) {
       try {
         response.set("Cache-Control", "no-store").json({
-          policy: await contentService.getPublicPolicy(request.params.slug),
+          policy: await contentService.getPublicPolicy(
+            request.params.slug,
+            request.query.version
+          ),
         });
       } catch (error) {
         next(error);

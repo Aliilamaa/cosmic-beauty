@@ -41,6 +41,7 @@ export const EXPECTED_MIGRATIONS = Object.freeze([
   "024_order_cancellation.js",
   "025_friendly_order_numbers.js",
   "026_category_images.js",
+  "027_delivery_failed_returns.js",
 ]);
 
 /* Each grant below is backed by the named production service. The only
@@ -228,9 +229,9 @@ export const EXECUTE_GRANTS = Object.freeze([
 ]);
 
 /* Expected trigger semantics are derived from the reviewed migration source in
- * server/db/migrations/001-026 -- never captured from a live database, which
+ * server/db/migrations/001-027 -- never captured from a live database, which
  * would let the database define its own expected security controls. This is the
- * net state after all 26 migrations: several triggers are created and later
+ * net state after all 27 migrations: several triggers are created and later
  * dropped or recreated (inventory_history_immutable_trigger is created in 005,
  * replaced in 010, replaced again in 011; product_variant_sku_history_trigger is
  * created in 005 and dropped in 011; the two taxonomy delete triggers from 003
@@ -843,7 +844,7 @@ export function validateMigrationEntries(entries) {
   assert.deepEqual(
     entries.map(({ name }) => name),
     EXPECTED_MIGRATIONS,
-    "only migrations 001-026 are accepted in exact order"
+    "only migrations 001-027 are accepted in exact order"
   );
 
   for (const { name, source } of entries) {

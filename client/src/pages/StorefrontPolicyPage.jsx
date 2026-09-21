@@ -1,53 +1,42 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import PageTitle from "../components/PageTitle.jsx";
 import * as storefrontApi from "../services/storefrontApi.js";
 
 export default function StorefrontPolicyPage({ slug, fallbackTitle }) {
-  const [policy, setPolicy] = useState(null);
-  const [unpublished, setUnpublished] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError("");
-    setUnpublished(false);
-    try {
-      const result = await storefrontApi.getPolicyContent(slug);
-      setPolicy(result.policy);
-    } catch (requestError) {
-      if (requestError.code === "CONTENT_POLICY_UNPUBLISHED") {
-        setUnpublished(true);
-      } else {
-        setError(requestError.message);
-      }
-    } finally {
-      setLoading(false);
-    }
-  }, [slug]);
+  const [searchParams] = useSearchParams();
+  const version = searchParams.get("version") ?? undefined;
+  const [retryCount, setRetryCount] = useState(0);
+  const [state, setState] = useState(null);
+  const requestKey = JSON.stringify([slug, version, retryCount]);
+  const loading = state?.requestKey !== requestKey;
+  const policy = loading ? null : state.policy;
+  const unpublished = !loading && state.unpublished;
+  const error = loading ? "" : state.error;
 
   useEffect(() => {
     let active = true;
-    storefrontApi.getPolicyContent(slug).then(
+    storefrontApi.getPolicyContent(slug, version).then(
       (result) => {
         if (!active) return;
-        setPolicy(result.policy);
-        setLoading(false);
+        setState({ requestKey, policy: result.policy });
       },
       (requestError) => {
         if (!active) return;
-        if (requestError.code === "CONTENT_POLICY_UNPUBLISHED") {
-          setUnpublished(true);
-        } else {
-          setError(requestError.message);
-        }
-        setLoading(false);
+        setState({
+          requestKey,
+          unpublished: requestError.code === "CONTENT_POLICY_UNPUBLISHED",
+          error:
+            requestError.code === "CONTENT_POLICY_UNPUBLISHED"
+              ? ""
+              : requestError.message,
+        });
       }
     );
     return () => {
       active = false;
     };
-  }, [slug]);
+  }, [slug, version, requestKey]);
 
   return (
     <>
@@ -67,7 +56,10 @@ export default function StorefrontPolicyPage({ slug, fallbackTitle }) {
           >
             <h1>Policy unavailable</h1>
             <p>{error}</p>
-            <button type="button" onClick={() => void load()}>
+            <button
+              type="button"
+              onClick={() => setRetryCount((count) => count + 1)}
+            >
               Try again
             </button>
           </section>

@@ -1,6 +1,5 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { shouldShowRemaining } from "../utils/cartQuantity.js";
 import { centsToDollars } from "../utils/money.js";
 import { getProduct, storefrontImageUrl } from "../services/storefrontApi.js";
 import { useCart } from "../context/CartContext.jsx";
@@ -15,9 +14,9 @@ function priceRange(minimum, maximum) {
 
 export default function StorefrontProductCard({ product, eager = false }) {
   const navigate = useNavigate();
-  const { addItem, items, identity, maxQuantityFor, remainingFor } =
-    useCart();
+  const { addItem, canAddItem } = useCart();
   const [resolvingSet, setResolvingSet] = useState(false);
+  const resolvingSetRef = useRef(false);
   const productPath = `/products/${product.slug}`;
   const customSet = product.setType === "custom";
   /* A listing row carries no component groups, so the only thing a card can
@@ -35,6 +34,8 @@ export default function StorefrontProductCard({ product, eager = false }) {
      Every group with exactly one sellable choice is chosen for the customer;
      anything still open hands them to the builder rather than guessing. */
   async function addSetOrBuild() {
+    if (resolvingSetRef.current || !canAddItem(cartItem)) return;
+    resolvingSetRef.current = true;
     setResolvingSet(true);
     try {
       const { product: detail } = await getProduct(product.slug);
@@ -57,18 +58,12 @@ export default function StorefrontProductCard({ product, eager = false }) {
             sku: chosen[index].sku,
           })),
         },
-        product.name,
-        {
-          maxQuantity: chosen.every((choice) =>
-            Number.isInteger(choice.maxQuantity)
-          )
-            ? Math.min(...chosen.map((choice) => choice.maxQuantity))
-            : null,
-        }
+        product.name
       );
     } catch {
       navigate(productPath);
     } finally {
+      resolvingSetRef.current = false;
       setResolvingSet(false);
     }
   }
@@ -78,19 +73,7 @@ export default function StorefrontProductCard({ product, eager = false }) {
      extra prop to keep the marking Shop-only. */
   const soldOut = product.available === false;
 
-  const key = identity({ slug: product.slug, selections: [] });
-  const cartQuantity =
-    items.find((item) => identity(item) === key)?.quantity ?? 0;
-  // Never shown before the product is actually in the cart. maxQuantityFor
-  // is the one ceiling CartContext knows for this line, whether learned
-  // from the last validateCart response or seeded here by addItem below;
-  // remainingFor subtracts the quantity already in the basket, so every
-  // surface this card renders on shows the same number.
-  const remaining =
-    cartQuantity > 0 && maxQuantityFor(key) !== null
-      ? remainingFor(key, cartQuantity)
-      : null;
-  const atMax = remaining === 0;
+  const cartItem = { slug: product.slug, quantity: 1, selections: [] };
 
   return (
     <article
@@ -133,14 +116,6 @@ export default function StorefrontProductCard({ product, eager = false }) {
             {product.name}
           </Link>
         </h3>
-        {/* Directly below the name, as specified -- ahead of price and the
-            action button, so it reads as a property of the product rather
-            than a note on the button. */}
-        {shouldShowRemaining(remaining) ? (
-          <p className="storefront-card-stock" aria-live="polite">
-            {atMax ? "Max in cart" : `Only ${remaining} left`}
-          </p>
-        ) : null}
         <div className="storefront-product-price">
           {product.onSale ? (
             <del>
@@ -176,7 +151,7 @@ export default function StorefrontProductCard({ product, eager = false }) {
           <button
             type="button"
             className="storefront-card-action"
-            disabled={resolvingSet}
+            disabled={resolvingSet || !canAddItem(cartItem)}
             onClick={addSetOrBuild}
             aria-label={
               setLooksPredetermined
@@ -198,21 +173,11 @@ export default function StorefrontProductCard({ product, eager = false }) {
           <button
             type="button"
             className="storefront-card-action"
-            disabled={atMax}
-            onClick={() =>
-              addItem(
-                { slug: product.slug, quantity: 1, selections: [] },
-                product.name,
-                { maxQuantity: product.maxQuantity }
-              )
-            }
-            aria-label={
-              atMax
-                ? `${product.name} is at the maximum quantity in your cart`
-                : `Add ${product.name} to cart`
-            }
+            disabled={!canAddItem(cartItem)}
+            onClick={() => addItem(cartItem, product.name)}
+            aria-label={`Add ${product.name} to cart`}
           >
-            {atMax ? "MAX IN CART" : "ADD TO CART"}
+            ADD TO CART
           </button>
         )}
       </div>

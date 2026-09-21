@@ -5,6 +5,7 @@ import OrderStatusBadge from "../components/OrderStatusBadge.jsx";
 import ProductThumbnail from "../components/ProductThumbnail.jsx";
 import { useAuth } from "../hooks/useAuth.js";
 import { useRealtime } from "../hooks/useRealtime.js";
+import { PASSIVE_REQUEST } from "../services/api.js";
 import * as overviewApi from "../services/adminOverviewApi.js";
 import { formatLocalDateTime } from "../utils/dateTime.js";
 import { formatDisplayOrderNumber } from "../utils/orderDisplay.js";
@@ -77,6 +78,8 @@ export default function AdminOverviewPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [refreshCount, setRefreshCount] = useState(0);
+  const [backgroundRevision, setBackgroundRevision] = useState(0);
+  const lastInteractiveRequest = useRef(null);
   const sequence = useRef(0);
   const errorRef = useRef(null);
 
@@ -88,8 +91,10 @@ export default function AdminOverviewPage() {
   useEffect(() => {
     const request = ++sequence.current;
     const isCurrent = () => request === sequence.current;
+    const passive = lastInteractiveRequest.current === refreshCount;
+    lastInteractiveRequest.current = refreshCount;
     overviewApi
-      .getOverview()
+      .getOverview(passive ? PASSIVE_REQUEST : undefined)
       .then(
         (response) => {
           if (!isCurrent()) return;
@@ -107,7 +112,7 @@ export default function AdminOverviewPage() {
       .finally(() => {
         if (isCurrent()) setLoading(false);
       });
-  }, [refreshCount]);
+  }, [refreshCount, backgroundRevision]);
 
   function refresh() {
     setLoading(true);
@@ -118,7 +123,7 @@ export default function AdminOverviewPage() {
   // Same refetch as refresh(), minus the loading flag flip -- for a
   // WS-triggered background refresh, never a user action.
   function refreshSilently() {
-    setRefreshCount((count) => count + 1);
+    setBackgroundRevision((count) => count + 1);
   }
 
   // Any of these means some figure on this dashboard is now stale; the

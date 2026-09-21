@@ -121,7 +121,6 @@ function createOperationDeadline(milliseconds) {
     controller.abort();
     expire(timeoutFailure());
   }, milliseconds);
-  timer.unref?.();
   return {
     signal: controller.signal,
     /* Monotonic as well as timer-driven: a long synchronous parse can carry the

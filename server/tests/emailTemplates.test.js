@@ -45,8 +45,15 @@ const PAYLOADS = {
 test("all approved transactional templates produce semantic v2 HTML and plain text", () => {
   assert.equal(EMAIL_MESSAGE_TYPES.length, 7);
   for (const messageType of EMAIL_MESSAGE_TYPES) {
-    assert.match(getEmailTemplateKey(messageType), /-v2$/);
-    const rendered = renderEmailTemplate(messageType, PAYLOADS[messageType]);
+    assert.match(
+      getEmailTemplateKey(messageType),
+      messageType === "order_confirmation" ? /-v3$/ : /-v2$/
+    );
+    const rendered = renderEmailTemplate(
+      messageType,
+      PAYLOADS[messageType],
+      getEmailTemplateKey(messageType).replace(/-v3$/, "-v2")
+    );
     assert.equal(typeof rendered.subject, "string");
     assert.match(rendered.html, /Cosmic Beauty/);
     assert.match(rendered.text, /Cosmic Beauty/);
@@ -61,7 +68,10 @@ test("all approved transactional templates produce semantic v2 HTML and plain te
 
 test("stored v1 keys retain complete legacy rendering", () => {
   for (const messageType of EMAIL_MESSAGE_TYPES) {
-    const legacyKey = getEmailTemplateKey(messageType).replace(/-v2$/, "-v1");
+    const legacyKey = getEmailTemplateKey(messageType).replace(
+      /-v[23]$/,
+      "-v1"
+    );
     const rendered = renderEmailTemplate(
       messageType,
       PAYLOADS[messageType],

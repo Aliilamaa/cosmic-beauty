@@ -92,6 +92,40 @@ function readClientUrl(value, appEnvironment) {
   return url.origin;
 }
 
+function readPublicApiUrl(value, appEnvironment, emailEnabled, port) {
+  const deployed =
+    appEnvironment === "staging" || appEnvironment === "production";
+  const stated = typeof value === "string" ? value.trim() : "";
+  if (typeof value === "string" && containsHeaderControl(value))
+    throw new Error("PUBLIC_API_URL must not contain control characters");
+  if (!stated && deployed) {
+    if (emailEnabled)
+      throw new Error("PUBLIC_API_URL is required for deployed email");
+    return null;
+  }
+  let url;
+  try {
+    url = new URL(stated || `http://localhost:${port}`);
+  } catch {
+    throw new Error("PUBLIC_API_URL must be an HTTP or HTTPS origin");
+  }
+  if (
+    /\s/.test(stated) ||
+    !["http:", "https:"].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.pathname !== "/" ||
+    url.search ||
+    url.hash
+  )
+    throw new Error(
+      "PUBLIC_API_URL must be an HTTP or HTTPS origin without credentials, path, query or fragment"
+    );
+  if (deployed && url.protocol !== "https:")
+    throw new Error("PUBLIC_API_URL must use https when deployed");
+  return url.origin;
+}
+
 /* Delegates to the one shared address rule so configuration and the staging
    recipient guard cannot drift apart. The raw value is passed through, because
    the control-character test must run before trim(). */
@@ -471,14 +505,27 @@ export function loadConfig(environment = process.env) {
     throw new Error("AUTH_RATE_LIMIT_HMAC_KEY must contain at least 32 bytes");
   }
 
+  const email = readEmailConfig(
+    environment,
+    nodeEnvironment,
+    databaseConfig.appEnvironment
+  );
+  const port = readPort(environment.PORT, "PORT", DEFAULT_PORT);
+
   return Object.freeze({
     nodeEnvironment,
     appEnvironment: databaseConfig.appEnvironment,
-    port: readPort(environment.PORT, "PORT", DEFAULT_PORT),
+    port,
     bindHost: readBindHost(environment, databaseConfig.appEnvironment),
     clientUrl: readClientUrl(
       environment.CLIENT_URL,
       databaseConfig.appEnvironment
+    ),
+    publicApiUrl: readPublicApiUrl(
+      environment.PUBLIC_API_URL,
+      databaseConfig.appEnvironment,
+      email.enabled,
+      port
     ),
     trustProxyMode: readTrustProxyMode(
       environment,
@@ -499,11 +546,7 @@ export function loadConfig(environment = process.env) {
     content: Object.freeze({
       imageStorageDirectory: contentImageStorageDirectory,
     }),
-    email: readEmailConfig(
-      environment,
-      nodeEnvironment,
-      databaseConfig.appEnvironment
-    ),
+    email,
     database: databaseConfig.database,
   });
 }

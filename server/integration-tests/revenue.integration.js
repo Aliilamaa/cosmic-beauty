@@ -91,6 +91,7 @@ const customer = {
 };
 
 const orderService = createOrderService({
+  clientUrl: "https://shop.example.test",
   pool,
   emailDeliveryService: createEmailDeliveryService({
     pool,

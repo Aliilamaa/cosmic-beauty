@@ -39,6 +39,7 @@ test("loadConfig normalizes valid configuration and applies defaults", () => {
     port: 5000,
     bindHost: "127.0.0.1",
     clientUrl: "http://localhost:5173",
+    publicApiUrl: "http://localhost:5000",
     trustProxyMode: "none",
     auth: {
       cookieSameSite: "lax",
@@ -110,6 +111,7 @@ const STAGING_RESEND = Object.freeze({
   APP_ENV: "staging",
   TRUST_PROXY_MODE: "loopback",
   CLIENT_URL: "https://staging.example.com",
+  PUBLIC_API_URL: "https://api.staging.example.com",
   EMAIL_PROVIDER: "resend",
   RESEND_API_KEY: "synthetic-api-key",
   EMAIL_FROM_NAME: "Cosmic Beauty",
@@ -117,6 +119,63 @@ const STAGING_RESEND = Object.freeze({
   EMAIL_REPLY_TO_ADDRESS: "support@example.test",
   EMAIL_PAYLOAD_ENCRYPTION_KEY: Buffer.alloc(32, 9).toString("base64"),
   RESEND_WEBHOOK_SIGNING_SECRET: "synthetic-webhook-secret",
+});
+
+test("public API origin is separate from CLIENT_URL and rejects unsafe URL parts", () => {
+  assert.equal(
+    loadConfig({ ...VALID_ENVIRONMENT, PORT: "8080" }).publicApiUrl,
+    "http://localhost:8080"
+  );
+  const config = loadConfig({
+    ...VALID_ENVIRONMENT,
+    CLIENT_URL: "https://shop.example.test",
+    PUBLIC_API_URL: "https://api.example.test/",
+  });
+  assert.equal(config.publicApiUrl, "https://api.example.test");
+  assert.equal(config.clientUrl, "https://shop.example.test");
+  for (const value of [
+    "javascript:alert(1)",
+    "ftp://example.test",
+    "https://user:secret@example.test",
+    "https://example.test/api",
+    "https://example.test/?token=secret",
+    "https://example.test/#secret",
+    "https://exam\nple.test",
+    "not a url",
+  ]) {
+    assert.throws(
+      () => loadConfig({ ...VALID_ENVIRONMENT, PUBLIC_API_URL: value }),
+      /PUBLIC_API_URL/
+    );
+  }
+});
+
+test("deployed email requires an explicit HTTPS public API origin", () => {
+  for (const appEnvironment of ["staging", "production"]) {
+    const config = {
+      ...STAGING_RESEND,
+      APP_ENV: appEnvironment,
+      STAGING_EMAIL_ALLOWED_RECIPIENTS: "qa@example.test",
+    };
+    assert.equal(
+      loadConfig(config).publicApiUrl,
+      STAGING_RESEND.PUBLIC_API_URL
+    );
+    assert.throws(
+      () => loadConfig({ ...config, PUBLIC_API_URL: "" }),
+      /PUBLIC_API_URL is required/
+    );
+    assert.throws(
+      () =>
+        loadConfig({ ...config, PUBLIC_API_URL: "http://api.example.test" }),
+      /PUBLIC_API_URL must use https/
+    );
+    assert.equal(
+      loadConfig({ ...config, EMAIL_PROVIDER: "disabled", PUBLIC_API_URL: "" })
+        .publicApiUrl,
+      null
+    );
+  }
 });
 
 test("staging Resend requires an explicit approved recipient list", () => {

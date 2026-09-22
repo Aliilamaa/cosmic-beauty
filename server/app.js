@@ -71,6 +71,7 @@ function createCorsOptions(clientUrl) {
 
 export function createApp({
   clientUrl,
+  publicApiUrl = null,
   pool,
   authConfig,
   imageStorage,
@@ -207,6 +208,8 @@ export function createApp({
   const cartService = createStorefrontCartService({ pool });
   const orderService = createOrderService({
     pool,
+    publicApiUrl,
+    clientUrl,
     emailDeliveryService,
     orderRateLimitService,
     adminNotificationService,

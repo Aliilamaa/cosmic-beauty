@@ -124,6 +124,7 @@ before(async () => {
       ),
     });
     orderService = createOrderService({
+      clientUrl: "https://shop.example.test",
       pool,
       emailDeliveryService,
       orderRateLimitService: {
@@ -390,6 +391,7 @@ test(
       ]);
       let edited = false;
       const racingService = createOrderService({
+        clientUrl: "https://shop.example.test",
         pool: {
           query: (sql, values) => pool.query(sql, values),
           async connect() {
@@ -578,6 +580,7 @@ test(
       const revenueBefore = await revenueService.getMonthlyRevenue({ month });
       const sentinel = new Error("SEC3 synthetic pre-commit refund failure");
       const failingService = createOrderService({
+        clientUrl: "https://shop.example.test",
         pool: {
           query: (sql, values) => pool.query(sql, values),
           async connect() {

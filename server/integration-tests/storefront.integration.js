@@ -237,6 +237,7 @@ test("current schema supports sanitized storefront, Cart, Checkout, and image re
       ),
     });
     const orderService = createOrderService({
+      clientUrl: "https://shop.example.test",
       pool: db,
       emailDeliveryService,
       orderRateLimitService: {

@@ -10,6 +10,7 @@ import {
 import { validateEmail } from "../utils/validation.js";
 import { priceCustomSet } from "../utils/customSetPricing.js";
 import { displayOrderNumber } from "../utils/orderNumbers.js";
+import { orderConfirmationSnapshot } from "../utils/orderConfirmationSnapshot.js";
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -710,6 +711,8 @@ function mapAdminOrder(row) {
 
 export function createOrderService({
   pool,
+  publicApiUrl = null,
+  clientUrl = null,
   emailDeliveryService,
   orderRateLimitService,
   adminNotificationService = null,
@@ -947,11 +950,17 @@ export function createOrderService({
       await emailDeliveryService.enqueue(client, {
         messageType: "order_confirmation",
         recipientEmail: intent.customer.email,
-        templateData: {
-          recipientName: intent.customer.fullName,
-          orderReference: trackingId,
-          summary: `Total: USD ${(total / 100).toFixed(2)}. Payment: Cash on Delivery.`,
-        },
+        templateData: orderConfirmationSnapshot({
+          customer: intent.customer,
+          createdOrder,
+          lines: resolvedLines.lines,
+          deliveryArea: intent.deliveryArea,
+          subtotalCents: cart.subtotalCents,
+          deliveryFeeCents: deliveryFee,
+          totalCents: total,
+          publicApiUrl,
+          clientUrl,
+        }),
         deduplicationKey: `order-confirmation/${orderId}`,
         sourceReferenceType: "order",
         sourceReferenceId: orderId,

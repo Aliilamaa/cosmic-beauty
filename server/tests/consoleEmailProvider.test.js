@@ -109,6 +109,7 @@ test("existing disabled and resend validation is unchanged", () => {
     NODE_ENV: "production",
     APP_ENV: "production",
     TRUST_PROXY_MODE: "none",
+    PUBLIC_API_URL: "https://api.example.test",
     EMAIL_PROVIDER: "resend",
     RESEND_API_KEY: "synthetic-api-key",
     EMAIL_FROM_NAME: "Cosmic Beauty",
@@ -244,14 +245,18 @@ test("console delivery is accepted once and never retried", async () => {
   assert.equal(replay.providerMessageId, accepted[0]);
 });
 
-test("Order confirmation renders and previews through the console provider", async () => {
+test("legacy Order confirmation renders and previews through the console provider", async () => {
   const logger = capturingLogger();
   const provider = createConsoleEmailProvider({ logger });
-  const rendered = renderEmailTemplate("order_confirmation", {
-    recipientName: "Cosmic Guest",
-    orderReference: "CB-0123456789ABCDEFGHJK",
-    summary: "Total: USD 30.00. Payment: Cash on Delivery.",
-  });
+  const rendered = renderEmailTemplate(
+    "order_confirmation",
+    {
+      recipientName: "Cosmic Guest",
+      orderReference: "CB-0123456789ABCDEFGHJK",
+      summary: "Total: USD 30.00. Payment: Cash on Delivery.",
+    },
+    "order-confirmation-v2"
+  );
   await provider.send({
     to: "guest@example.test",
     subject: rendered.subject,

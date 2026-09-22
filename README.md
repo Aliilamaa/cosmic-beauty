@@ -72,6 +72,14 @@ The approved deployment model is same-site, with
 `ADMIN_COOKIE_SAME_SITE=lax`. A genuinely cross-site client/API deployment is
 not supported or approved.
 
+`CLIENT_URL` is the browser origin, not a same-origin API routing contract.
+Order email snapshots use server-side `PUBLIC_API_URL` for public thumbnail
+links. Set it to the public API's HTTPS origin (no credentials, path, query or
+fragment); it is required when email is enabled in staging/production. Local
+development/test defaults to `http://localhost:<PORT>`. No storage/R2 URL belongs
+in this setting. New order confirmations use the structured v3 renderer; stored
+v1/v2 deliveries retain their original rendering.
+
 Client-address trust is controlled by `TRUST_PROXY_MODE`, and never by
 `APP_ENV`:
 

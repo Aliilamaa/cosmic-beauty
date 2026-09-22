@@ -122,7 +122,12 @@ export function createStorefrontController({
         );
         response
           .type("image/webp")
-          .set("Cross-Origin-Resource-Policy", "same-site")
+          .set(
+            "Cross-Origin-Resource-Policy",
+            request.params.rendition === "thumbnail"
+              ? "cross-origin"
+              : "same-site"
+          )
           .set("Cache-Control", "public, max-age=300")
           .send(body);
       } catch (error) {

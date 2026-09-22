@@ -227,6 +227,7 @@ test("COD Mark Paid writes exactly one immutable Transaction atomically", async 
     ),
   });
   const orderService = createOrderService({
+    clientUrl: "https://shop.example.test",
     pool,
     emailDeliveryService,
     orderRateLimitService: {

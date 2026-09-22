@@ -87,6 +87,7 @@ async function startServer() {
   const readiness = { ready: false, shuttingDown: false };
   const app = createApp({
     clientUrl: config.clientUrl,
+    publicApiUrl: config.publicApiUrl,
     pool,
     authConfig: config.auth,
     readiness,

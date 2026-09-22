@@ -196,6 +196,7 @@ test("Orders survive concurrency and roll back cleanly under stock pressure", as
     payloadCrypto,
   });
   const orderService = createOrderService({
+    clientUrl: "https://shop.example.test",
     pool,
     emailDeliveryService,
     orderRateLimitService: {

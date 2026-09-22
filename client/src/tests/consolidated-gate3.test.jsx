@@ -229,7 +229,7 @@ it("moves and restores menu focus with keyboard navigation", async () => {
 });
 
 async function createForm() {
-  await userEvent.click(screen.getByRole("button", { name: "Create user" }));
+  await userEvent.click(screen.getByRole("button", { name: "Create Staff" }));
   const dialog = within(screen.getByRole("dialog"));
   fireEvent.change(dialog.getByLabelText("Name"), {
     target: { value: "Test Person" },
@@ -254,7 +254,7 @@ it.each([
     users.createUser.mockRejectedValue(
       Object.assign(new Error("Request needs correction"), { code })
     );
-    await userEvent.click(dialog.getByRole("button", { name: "Create user" }));
+    await userEvent.click(dialog.getByRole("button", { name: "Create Staff" }));
     expect(await dialog.findByText("Request needs correction")).toBeVisible();
     expect(dialog.getByLabelText("Username")).not.toHaveAttribute(
       "aria-invalid",
@@ -275,7 +275,7 @@ it("validates Name and Email at their own fields", async () => {
   fireEvent.change(dialog.getByLabelText("Email"), {
     target: { value: "invalid" },
   });
-  await userEvent.click(dialog.getByRole("button", { name: "Create user" }));
+  await userEvent.click(dialog.getByRole("button", { name: "Create Staff" }));
   expect(dialog.getByRole("textbox", { name: /^Name/ })).toHaveAttribute(
     "aria-invalid",
     "true"
@@ -324,7 +324,7 @@ it("warns when creating succeeds but the list refresh fails", async () => {
   const dialog = await createForm();
   users.createUser.mockResolvedValue({ message: "Account created." });
   users.getUsers.mockRejectedValue(new Error("Refresh unavailable"));
-  await userEvent.click(dialog.getByRole("button", { name: "Create user" }));
+  await userEvent.click(dialog.getByRole("button", { name: "Create Staff" }));
   await waitFor(() =>
     expect(showToast).toHaveBeenCalledWith(
       expect.objectContaining({ tone: "warning" })

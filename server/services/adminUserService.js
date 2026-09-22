@@ -233,7 +233,7 @@ export function createAdminUserService({
   }
 
   /**
-   * The Admin-facing "add a user" action, for either role.
+   * The Admin-facing "add a user" action, for Staff accounts only.
    *
    * It deliberately takes no password. An account is created with no
    * password_hash at all and the person named on it sets their own through
@@ -246,6 +246,8 @@ export function createAdminUserService({
    * anything, an account can never exist with no way to claim it.
    */
   async function createUser(input) {
+    if (input?.role !== "staff")
+      throw new AppError(422, "Role must be staff", "VALIDATION_ERROR");
     return createUserRecord({
       name: input?.name,
       username: input?.username,
@@ -417,7 +419,7 @@ export function createAdminUserService({
   }
 
   /**
-   * Move a user between Admin and Staff.
+   * Demote an Admin to Staff.
    *
    * Sessions are not revoked: validateSession re-reads role and is_active
    * from admin_users on every request and every WebSocket heartbeat, so a
@@ -426,7 +428,9 @@ export function createAdminUserService({
    */
   async function changeRole({ userId, role, actorUserId }) {
     assertValidUserId(userId);
-    const nextRole = validateRole(role);
+    if (role !== "staff")
+      throw new AppError(422, "Role must be staff", "VALIDATION_ERROR");
+    const nextRole = role;
     // An Admin cannot change their own role. Self-demotion would drop the
     // actor out of Users mid-task, and the requirement is about managing
     // other people's access, not one's own.

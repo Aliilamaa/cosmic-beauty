@@ -67,10 +67,10 @@ function renderAdminUsers() {
 }
 
 async function openCreateStaff(user) {
-  const trigger = screen.getByRole("button", { name: "Create user" });
+  const trigger = screen.getByRole("button", { name: "Create Staff" });
   await waitFor(() => expect(trigger).toBeEnabled());
   await user.click(trigger);
-  return screen.getByRole("dialog", { name: "Create user" });
+  return screen.getByRole("dialog", { name: "Create Staff account" });
 }
 
 async function openUserActions(user, name) {
@@ -180,7 +180,10 @@ it("creates a Staff account through the setup-email flow, with no password field
   await user.type(within(dialog).getByLabelText("Name"), "Synthetic Staff");
   await user.type(within(dialog).getByLabelText("Email"), "staff@example.test");
   await user.type(within(dialog).getByLabelText("Username"), "synthetic.staff");
-  await user.click(within(dialog).getByRole("button", { name: "Create user" }));
+  expect(within(dialog).queryByLabelText("Role")).toBeNull();
+  await user.click(
+    within(dialog).getByRole("button", { name: "Create Staff" })
+  );
 
   await waitFor(() =>
     expect(usersApi.createUser).toHaveBeenCalledWith({
@@ -194,33 +197,6 @@ it("creates a Staff account through the setup-email flow, with no password field
     screen.getByText("Account created and setup email queued.")
   ).toBeInTheDocument();
   expect(screen.queryByText(/one-time link/i)).not.toBeInTheDocument();
-});
-
-it("creates an Admin account when the Admin role is selected", async () => {
-  const user = userEvent.setup();
-  usersApi.createUser.mockResolvedValue({
-    user: { id: "created-admin" },
-    message: "Account created and setup email queued.",
-  });
-  renderAdminUsers();
-  const dialog = await openCreateStaff(user);
-  await user.type(within(dialog).getByLabelText("Name"), "Second Admin");
-  await user.type(
-    within(dialog).getByLabelText("Email"),
-    "admin2@example.test"
-  );
-  await user.type(within(dialog).getByLabelText("Username"), "second.admin");
-  await user.selectOptions(within(dialog).getByLabelText("Role"), "admin");
-  await user.click(within(dialog).getByRole("button", { name: "Create user" }));
-
-  await waitFor(() =>
-    expect(usersApi.createUser).toHaveBeenCalledWith({
-      name: "Second Admin",
-      username: "second.admin",
-      email: "admin2@example.test",
-      role: "admin",
-    })
-  );
 });
 
 it("offers no Admin-chosen password for a pending account, only a setup resend", async () => {

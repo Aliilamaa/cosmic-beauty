@@ -116,10 +116,10 @@ async function beginEdit(user, name = "Synthetic Staff") {
 }
 
 async function fillCreateUser(user, username) {
-  const trigger = await screen.findByRole("button", { name: "Create user" });
+  const trigger = await screen.findByRole("button", { name: "Create Staff" });
   await waitFor(() => expect(trigger).toBeEnabled());
   await user.click(trigger);
-  const dialog = screen.getByRole("dialog", { name: "Create user" });
+  const dialog = screen.getByRole("dialog", { name: "Create Staff account" });
   await user.type(within(dialog).getByLabelText("Name"), "New Staff");
   await user.type(within(dialog).getByLabelText("Email"), "new@example.test");
   await user.type(within(dialog).getByLabelText("Username"), username);
@@ -466,17 +466,26 @@ describe("inline username management", () => {
 });
 
 describe("username account creation", () => {
-  it("canonicalizes a valid username while retaining name, email, and role", async () => {
+  it("creates Staff with a fixed role and no role selector", async () => {
     const user = userEvent.setup();
-    usersApi.createUser.mockResolvedValue({
-      user: { id: "new-user" },
-      message: "Staff account created.",
-    });
+    let resolveCreate;
+    usersApi.createUser.mockReturnValue(
+      new Promise((resolve) => {
+        resolveCreate = resolve;
+      })
+    );
     renderUsers();
     const dialog = await fillCreateUser(user, "  New.Staff  ");
+    expect(within(dialog).queryByLabelText("Role")).toBeNull();
+    expect(
+      within(dialog).getByText("Staff can manage the catalog and orders.")
+    ).toBeVisible();
     await user.click(
-      within(dialog).getByRole("button", { name: "Create user" })
+      within(dialog).getByRole("button", { name: "Create Staff" })
     );
+    expect(
+      within(dialog).getByRole("button", { name: "Creating Staff…" })
+    ).toBeDisabled();
     await waitFor(() =>
       expect(usersApi.createUser).toHaveBeenCalledWith({
         name: "New Staff",
@@ -485,6 +494,11 @@ describe("username account creation", () => {
         role: "staff",
       })
     );
+    resolveCreate({
+      user: { id: "new-user" },
+      message: "Staff account created.",
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it.each([
@@ -495,7 +509,7 @@ describe("username account creation", () => {
     renderUsers();
     const dialog = await fillCreateUser(user, username);
     await user.click(
-      within(dialog).getByRole("button", { name: "Create user" })
+      within(dialog).getByRole("button", { name: "Create Staff" })
     );
     expect(await screen.findByText(message)).toBeInTheDocument();
     expect(screen.getByLabelText("Username")).toHaveFocus();
@@ -512,7 +526,7 @@ describe("username account creation", () => {
     renderUsers();
     const dialog = await fillCreateUser(user, "taken.name");
     await user.click(
-      within(dialog).getByRole("button", { name: "Create user" })
+      within(dialog).getByRole("button", { name: "Create Staff" })
     );
     expect(
       await screen.findByText("A user with that username already exists")

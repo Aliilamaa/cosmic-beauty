@@ -67,12 +67,14 @@ export default function StorefrontPolicyPage({ slug, fallbackTitle }) {
         {policy ? (
           <article className="storefront-policy">
             <h1>{policy.title}</h1>
-            <p className="storefront-policy-date">
-              Last updated{" "}
-              <time dateTime={policy.createdAt}>
-                {new Date(policy.createdAt).toLocaleDateString()}
-              </time>
-            </p>
+            {slug === "privacy" ? (
+              <p className="storefront-policy-date">
+                Last updated{" "}
+                <time dateTime={policy.createdAt}>
+                  {new Date(policy.createdAt).toLocaleDateString()}
+                </time>
+              </p>
+            ) : null}
             <div className="plain-text-content">{policy.body}</div>
           </article>
         ) : null}

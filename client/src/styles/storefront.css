@@ -1556,9 +1556,6 @@
   border-radius: 16px;
   background: var(--surface);
 }
-.storefront-state button {
-  background: var(--storefront-plum);
-}
 .storefront-state h1,
 .storefront-state h2 {
   margin: 0 0 0.6rem;

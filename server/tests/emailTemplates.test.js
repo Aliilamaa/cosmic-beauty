@@ -105,6 +105,27 @@ test("v2 password templates include accessible actions and visible fallback URLs
   }
 });
 
+test("setup wording is role-neutral while password reset wording is unchanged", () => {
+  const setup = renderEmailTemplate(
+    "admin_account_setup",
+    PAYLOADS.admin_account_setup
+  );
+  assert.equal(setup.subject, "Set up your Cosmic Beauty password");
+  assert.match(setup.html, />Set up your password<\/h1>/);
+  assert.match(setup.text, /Your Cosmic Beauty account is ready\./);
+
+  const reset = renderEmailTemplate(
+    "admin_password_reset",
+    PAYLOADS.admin_password_reset
+  );
+  assert.equal(reset.subject, "Reset your Cosmic Beauty Admin password");
+  assert.match(reset.html, />Reset your password<\/h1>/);
+  assert.match(
+    reset.text,
+    /A password reset was requested for your Cosmic Beauty Admin account\./
+  );
+});
+
 test("template values are escaped and never become message headers", () => {
   const rendered = renderEmailTemplate("customer_order_placed", {
     recipientName: '<script>alert("x")</script>',

@@ -76,61 +76,61 @@ test("user creation refuses before the database when transactional email is off"
   assert.equal(connected, false);
 });
 
-test("an Admin account can now be created, and the role is validated", async () => {
+test("normal user creation accepts only an explicit Staff role", async () => {
   const created = [];
-  const service = () =>
-    createAdminUserService({
-      pool: {
-        async connect() {
-          return {
-            async query(sql, parameters) {
-              if (sql.includes("INSERT INTO admin_users"))
-                created.push(parameters[4]);
-              return { rows: [], rowCount: 1 };
-            },
-            release() {},
-          };
-        },
-      },
-      clientUrl: "http://localhost:5173",
-      authConfig: { passwordTokenTtlMilliseconds: 60_000, bcryptCost: 4 },
-      emailDeliveryService: { enqueue: async () => ({}) },
-    });
-
-  for (const role of ["admin", "staff"]) {
-    await service().createUser({
-      name: "Synthetic Person",
-      username: `synthetic.${role}`,
-      email: `${role}@example.test`,
-      role,
-      actorUserId: "actor-user",
-    });
-  }
-  assert.deepEqual(created, ["admin", "staff"]);
-
-  // Anything outside the two roles is refused before a connection is opened.
-  let connected = false;
-  const strict = createAdminUserService({
+  let connections = 0;
+  const service = createAdminUserService({
     pool: {
       async connect() {
-        connected = true;
-        throw new Error("must not connect");
+        connections += 1;
+        return {
+          async query(sql, parameters) {
+            if (sql.includes("INSERT INTO admin_users"))
+              created.push(parameters[4]);
+            return { rows: [], rowCount: 1 };
+          },
+          release() {},
+        };
       },
     },
     clientUrl: "http://localhost:5173",
-    authConfig: { passwordTokenTtlMilliseconds: 60_000 },
+    authConfig: { passwordTokenTtlMilliseconds: 60_000, bcryptCost: 4 },
+    emailDeliveryService: { enqueue: async () => ({}) },
   });
+
+  await service.createUser({
+    name: "Synthetic Staff",
+    username: "synthetic.staff",
+    email: "staff@example.test",
+    role: "staff",
+    actorUserId: "actor-user",
+  });
+  assert.deepEqual(created, ["staff"]);
+  const connectionsAfterStaff = connections;
+
+  for (const role of ["admin", "superuser"]) {
+    await assert.rejects(
+      service.createUser({
+        name: "Synthetic Person",
+        username: "synthetic.person",
+        email: "person@example.test",
+        role,
+        actorUserId: "actor",
+      }),
+      (error) => error.status === 422 && error.code === "VALIDATION_ERROR"
+    );
+  }
+  assert.equal(connections, connectionsAfterStaff);
   await assert.rejects(
-    strict.createUser({
+    service.createUser({
       name: "Synthetic Person",
       username: "synthetic.person",
       email: "person@example.test",
-      role: "superuser",
       actorUserId: "actor",
     }),
     (error) => error.status === 422 && error.code === "VALIDATION_ERROR"
   );
-  assert.equal(connected, false);
+  assert.equal(connections, connectionsAfterStaff);
 });
 
 test("user creation stores canonical username, retains email, and sets no password", async () => {
@@ -780,25 +780,20 @@ test("an Admin can be deactivated or demoted while another active Admin remains"
   assert.equal(demote.queries.at(-1).sql, "COMMIT");
 });
 
-test("promoting Staff to Admin needs no final-Admin check and is audited", async () => {
+test("promoting Staff to Admin is rejected before a transaction", async () => {
   const pool = finalAdminPool({
     otherActiveAdmins: 0,
     target: { id: TARGET_ID, role: "staff", is_active: true },
   });
-  await userService(pool).changeRole({
-    userId: TARGET_ID,
-    role: "admin",
-    actorUserId: "admin-user",
-  });
-  assert.equal(
-    pool.queries.some(({ sql }) => sql.includes("pg_advisory_xact_lock")),
-    false
+  await assert.rejects(
+    userService(pool).changeRole({
+      userId: TARGET_ID,
+      role: "admin",
+      actorUserId: "admin-user",
+    }),
+    (error) => error.status === 422 && error.code === "VALIDATION_ERROR"
   );
-  const audit = pool.queries.find(({ sql }) =>
-    sql.includes("INSERT INTO audit_events")
-  );
-  assert.equal(audit.parameters[2], "admin_user.role_changed");
-  assert.deepEqual(audit.parameters[5], { from: "staff", to: "admin" });
+  assert.deepEqual(pool.queries, []);
 });
 
 test("an Admin cannot change or deactivate their own account", async () => {
@@ -1160,7 +1155,7 @@ test("every Users route is Admin-only, including create and role change", async 
     // Staff never reached the service at all -- the guard is the router's.
     assert.deepEqual(attempted, []);
 
-    // The same calls are accepted for an Admin.
+    // The same Staff creation call is accepted for an Admin.
     const adminCreate = await fetch(base, {
       method: "POST",
       headers: { "X-Role": "admin", "Content-Type": "application/json" },
@@ -1168,7 +1163,7 @@ test("every Users route is Admin-only, including create and role change", async 
         name: "n",
         username: "u",
         email: "e",
-        role: "admin",
+        role: "staff",
       }),
     });
     assert.equal(adminCreate.status, 201);
@@ -1180,10 +1175,7 @@ test("every Users route is Admin-only, including create and role change", async 
   }
 });
 
-/* The role the Admin picked must actually reach the service. A create that
-   silently downgraded every account to Staff would satisfy every other test
-   here while quietly making the feature a no-op. */
-test("the requested role is forwarded from the request body to the service", async () => {
+test("the Staff role is forwarded from the request body to the service", async () => {
   const received = [];
   const controller = createAdminUserController({
     adminUserService: {
@@ -1194,22 +1186,22 @@ test("the requested role is forwarded from the request body to the service", asy
     },
     authConfig: { cookieSecure: false, cookieSameSite: "lax" },
   });
-  for (const role of ["admin", "staff"]) {
-    await controller.create(
-      {
-        body: { name: "N", username: "u", email: "e@example.test", role },
-        adminUser: { id: "actor-user" },
+  await controller.create(
+    {
+      body: {
+        name: "N",
+        username: "u",
+        email: "e@example.test",
+        role: "staff",
       },
-      { status: () => ({ json: () => {} }) },
-      (error) => {
-        throw error;
-      }
-    );
-  }
-  assert.deepEqual(
-    received.map(({ role }) => role),
-    ["admin", "staff"]
+      adminUser: { id: "actor-user" },
+    },
+    { status: () => ({ json: () => {} }) },
+    (error) => {
+      throw error;
+    }
   );
+  assert.equal(received[0].role, "staff");
   assert.equal(received[0].actorUserId, "actor-user");
   // No password is ever forwarded, whatever the client sends.
   assert.equal(

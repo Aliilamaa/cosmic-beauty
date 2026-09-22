@@ -81,46 +81,14 @@ async function openMenu(user, name) {
 }
 
 describe("role changes", () => {
-  it("promotes Staff to Admin only after the change is confirmed", async () => {
+  it("never offers promotion from Staff to Admin", async () => {
     const user = userEvent.setup();
-    usersApi.changeUserRole.mockResolvedValue({ user: person() });
     renderUsers({ users: [admin(), person()] });
 
     const menu = await openMenu(user, "Synthetic Staff");
-    await user.click(
-      within(menu).getByRole("menuitem", { name: "Make Admin" })
-    );
-
-    // A confirm step stands between the menu and the privilege change.
-    const dialog = await screen.findByRole("dialog", {
-      name: "Make this user an Admin",
-    });
     expect(
-      within(dialog).getByText(/will gain Admin access/i)
-    ).toBeInTheDocument();
-    expect(usersApi.changeUserRole).not.toHaveBeenCalled();
-
-    await user.click(
-      within(dialog).getByRole("button", { name: "Make Admin" })
-    );
-    await waitFor(() =>
-      expect(usersApi.changeUserRole).toHaveBeenCalledWith(
-        "staff-user",
-        "admin"
-      )
-    );
-  });
-
-  it("abandons the change when the confirm dialog is cancelled", async () => {
-    const user = userEvent.setup();
-    renderUsers({ users: [admin(), person()] });
-    const menu = await openMenu(user, "Synthetic Staff");
-    await user.click(
-      within(menu).getByRole("menuitem", { name: "Make Admin" })
-    );
-    const dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      within(menu).queryByRole("menuitem", { name: "Make Admin" })
+    ).toBeNull();
     expect(usersApi.changeUserRole).not.toHaveBeenCalled();
   });
 

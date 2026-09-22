@@ -178,16 +178,13 @@ function CreateUserDialog({
   const nameInputRef = useRef(null);
   return (
     <AdminModal
-      title="Create user"
+      title="Create Staff account"
       className="admin-create-staff-dialog"
       busy={creating}
       initialFocusRef={nameInputRef}
       onClose={onClose}
     >
-      <p className="field-hint">
-        Staff manage the catalog and orders. Admins additionally reach finance,
-        settings and this Users screen.
-      </p>
+      <p className="field-hint">Staff can manage the catalog and orders.</p>
       {/* No password field, by design: the new account is created without a
           password and its owner sets one from the setup email. Nobody else
           ever knows the credential. */}
@@ -252,19 +249,9 @@ function CreateUserDialog({
             onChange={(event) => onChange({ username: event.target.value })}
           />
         </FormField>
-        <FormField label="Role">
-          <select
-            disabled={creating}
-            value={form.role}
-            onChange={(event) => onChange({ role: event.target.value })}
-          >
-            <option value="staff">Staff</option>
-            <option value="admin">Admin</option>
-          </select>
-        </FormField>
         <div className="button-row">
           <button type="submit" disabled={creating}>
-            {creating ? "Creating user…" : "Create user"}
+            {creating ? "Creating Staff…" : "Create Staff"}
           </button>
           <button
             type="button"
@@ -295,7 +282,6 @@ export default function AdminUsersPage() {
     name: "",
     username: "",
     email: "",
-    role: "staff",
   });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -526,8 +512,9 @@ export default function AdminUsersPage() {
       const result = await usersApi.createUser({
         ...form,
         username: normalizeUsername(form.username),
+        role: "staff",
       });
-      setForm({ name: "", username: "", email: "", role: "staff" });
+      setForm({ name: "", username: "", email: "" });
       setCreateUsernameError("");
       setCreatingStaffOpen(false);
       createStaffTriggerRef.current?.focus();
@@ -811,16 +798,14 @@ export default function AdminUsersPage() {
     }
   }
 
-  /* Role changes go through the shared confirm dialog rather than firing
-     straight off the menu: this one grants or removes access to finance,
-     settings and Users itself, which is not something to do on a mis-click. */
+  /* Demotion goes through the shared confirm dialog rather than firing
+     straight off the menu because it removes access to finance, settings
+     and Users itself. */
   function beginRoleChange(user) {
     setMutationError("");
     setRoleChange({
       userId: user.id,
       name: user.name,
-      from: user.role,
-      to: user.role === "admin" ? "staff" : "admin",
     });
   }
 
@@ -833,11 +818,11 @@ export default function AdminUsersPage() {
 
   async function confirmRoleChange() {
     if (!roleChange || changingRole) return;
-    const { userId, to } = roleChange;
+    const { userId } = roleChange;
     setChangingRole(true);
     try {
       await action(
-        () => usersApi.changeUserRole(userId, to),
+        () => usersApi.changeUserRole(userId, "staff"),
         userId,
         "change the role"
       );
@@ -878,7 +863,7 @@ export default function AdminUsersPage() {
   const errors = [loadError, refreshError, mutationError].filter(Boolean);
 
   return (
-    /* Users first, Create user behind a button and a centred modal --
+    /* Users first, Create Staff behind a button and a centred modal --
        there is no longer a permanently-open form above the list a merchant
        has to scroll past just to find the people already on the account. */
     <div className="admin-users-page">
@@ -899,7 +884,7 @@ export default function AdminUsersPage() {
               type="button"
               onClick={openCreateStaff}
             >
-              Create user
+              Create Staff
             </button>
           </div>
         </div>
@@ -1050,7 +1035,8 @@ export default function AdminUsersPage() {
                 : "Resend setup email"}
             </button>
           ) : null}
-          {authUser.id !== actionMenu.user.id &&
+          {actionMenu.user.role === "admin" &&
+          authUser.id !== actionMenu.user.id &&
           !isFinalActiveAdmin(actionMenu.user) ? (
             <button
               role="menuitem"
@@ -1059,7 +1045,7 @@ export default function AdminUsersPage() {
                 chooseAction(() => beginRoleChange(user));
               }}
             >
-              {actionMenu.user.role === "admin" ? "Make Staff" : "Make Admin"}
+              Make Staff
             </button>
           ) : null}
           {actionMenu.user.passwordSetAt &&
@@ -1128,18 +1114,10 @@ export default function AdminUsersPage() {
       ) : null}
       {roleChange ? (
         <ConfirmActionDialog
-          title={
-            roleChange.to === "admin"
-              ? "Make this user an Admin"
-              : "Make this user Staff"
-          }
-          message={
-            roleChange.to === "admin"
-              ? `${roleChange.name} will gain Admin access, including finance, settings and Users.`
-              : `${roleChange.name} will lose Admin access and keep catalog and order permissions only.`
-          }
-          confirmLabel={roleChange.to === "admin" ? "Make Admin" : "Make Staff"}
-          danger={roleChange.to === "staff"}
+          title="Make this user Staff"
+          message={`${roleChange.name} will lose Admin access and keep catalog and order permissions only.`}
+          confirmLabel="Make Staff"
+          danger
           pending={changingRole}
           onConfirm={() => void confirmRoleChange()}
           onCancel={closeRoleChange}

@@ -349,11 +349,11 @@ function templateContent(messageType, payload) {
     case "admin_account_setup": {
       const url = required(payload, "actionUrl");
       return {
-        subject: "Set up your Cosmic Beauty Admin password",
+        subject: "Set up your Cosmic Beauty password",
         heading: "Set up your password",
         greeting: `Hello ${name},`,
         paragraphs: [
-          "Your Cosmic Beauty Admin account is ready.",
+          "Your Cosmic Beauty account is ready.",
           "This secure link expires in one hour and can be used only once.",
         ],
         action: { label: "Set up password", url },
